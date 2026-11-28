@@ -33,6 +33,11 @@ pub const OBJECT_SETTINGS: &[&str] = &[
     "infill_overlap",
     "infill_combination",
     "infill_combination_max_layer_height",
+    "outer_wall_line_width",
+    "inner_wall_line_width",
+    "sparse_infill_line_width",
+    "solid_infill_line_width",
+    "top_surface_line_width",
     "supports",
     "outer_wall_speed",
     "inner_wall_speed",
@@ -90,6 +95,11 @@ pub const RANGE_SETTINGS: &[&str] = &[
     "infill_overlap",
     "infill_combination",
     "infill_combination_max_layer_height",
+    "outer_wall_line_width",
+    "inner_wall_line_width",
+    "sparse_infill_line_width",
+    "solid_infill_line_width",
+    "top_surface_line_width",
     "supports",
     "outer_wall_speed",
     "inner_wall_speed",
@@ -500,6 +510,11 @@ pub fn object_settings(plate: &Settings, own: &Settings) -> Settings {
         infill_overlap: own.infill_overlap,
         infill_combination: own.infill_combination,
         infill_combination_max_layer_height: own.infill_combination_max_layer_height,
+        outer_wall_line_width: own.outer_wall_line_width,
+        inner_wall_line_width: own.inner_wall_line_width,
+        sparse_infill_line_width: own.sparse_infill_line_width,
+        solid_infill_line_width: own.solid_infill_line_width,
+        top_surface_line_width: own.top_surface_line_width,
         supports: own.supports,
         ..plate.clone()
     };
@@ -1073,6 +1088,49 @@ mod tests {
     }
 
     #[test]
+    fn objects_print_with_their_own_line_widths() {
+        let settings = Settings {
+            skirt_loops: 0,
+            label_objects: true,
+            ..Settings::default()
+        };
+        let objects = [cube(20.0), cube(140.0)];
+        let wide = Settings {
+            outer_wall_line_width: 0.6,
+            sparse_infill_line_width: 0.7,
+            ..Settings::default()
+        };
+        let (toolpaths, _) = slice(&objects, &[None, Some(wide)], &settings);
+        let widths = |object: u32, kind: PathKind| {
+            let mut found: Vec<Option<f64>> = toolpaths.layers[50]
+                .paths
+                .iter()
+                .filter(|p| p.object == object && p.kind == kind)
+                .map(|p| p.width)
+                .collect();
+            found.dedup();
+            found
+        };
+        assert_eq!(widths(0, PathKind::OuterWall), [None]);
+        assert_eq!(widths(0, PathKind::SparseInfill), [None]);
+        assert_eq!(widths(1, PathKind::OuterWall), [Some(0.6)]);
+        assert_eq!(widths(1, PathKind::SparseInfill), [Some(0.7)]);
+        assert_eq!(widths(1, PathKind::InnerWall), [None]);
+        // The wider outer wall pushes the inner one further in.
+        let lowest_x = |object: u32| {
+            toolpaths.layers[50]
+                .paths
+                .iter()
+                .filter(|p| p.object == object && p.kind == PathKind::InnerWall)
+                .flat_map(|p| p.points.iter())
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min)
+        };
+        let shift = (lowest_x(1) - 140.0) - (lowest_x(0) - 20.0);
+        assert!((shift - 0.15).abs() < 0.01, "{shift}");
+    }
+
+    #[test]
     fn objects_without_own_values_print_as_before() {
         let settings = Settings::default();
         let objects = [cube(20.0), tee(140.0)];
@@ -1269,6 +1327,11 @@ mod tests {
             infill_overlap: 30.0,
             infill_combination: true,
             infill_combination_max_layer_height: 0.3,
+            outer_wall_line_width: 0.42,
+            inner_wall_line_width: 0.5,
+            sparse_infill_line_width: 0.6,
+            solid_infill_line_width: 0.55,
+            top_surface_line_width: 0.4,
             supports: true,
             outer_wall_speed: 21.0,
             inner_wall_speed: 22.0,

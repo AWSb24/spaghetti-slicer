@@ -1154,7 +1154,7 @@ pub fn generate_plate_with_own_settings(
                 layer_settings,
                 &inside,
             );
-            add_work(&mut groups, extruder, work);
+            add_work(&mut groups, extruder, with_widths(work, layer_settings));
             if groups.len() > 1 {
                 groups.retain(|(_, work)| !work.is_empty());
             }
@@ -1178,7 +1178,7 @@ pub fn generate_plate_with_own_settings(
                 &inside,
             );
             thin |= region_thin;
-            add_work(&mut groups, *e, work);
+            add_work(&mut groups, *e, with_widths(work, layer_settings));
         }
         groups.retain(|(_, work)| !work.is_empty());
         (groups, thin)
@@ -1262,17 +1262,8 @@ pub fn generate_plate_with_own_settings(
                 for piece in work {
                     push_work(piece, &mut position, &mut paths);
                 }
-                // Line types with widths of their own, except on a first
-                // layer that has its own width for everything; before the
-                // overhanging walls are split off the walls.
-                // ponytail: the plate's widths for every object, like
-                // `line_width`.
-                let own = !(index == 0 && first_width.is_some());
                 for path in &mut paths[start..] {
                     path.extruder = e;
-                    if own && path.width.is_none() {
-                        path.width = own_width(settings, path.kind);
-                    }
                 }
             }
             let spiral = settings.spiral_vase && index >= settings.bottom_layers as usize;
@@ -1617,6 +1608,17 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>) {
             }
             for path in &mut paths[start..] {
                 path.height = Some(height);
+            }
+        }
+        Work::Widths(pieces, widths) => {
+            let start = paths.len();
+            for piece in pieces {
+                push_work(piece, position, paths);
+            }
+            for path in &mut paths[start..] {
+                if path.width.is_none() {
+                    path.width = widths.get(path.kind);
+                }
             }
         }
         Work::Ordered(lines, kind) => {
@@ -2428,6 +2430,53 @@ enum Work {
     /// Work whose lines are as thick as several layers: the height of all
     /// of them in mm.
     Combined(Vec<Work>, f64),
+    /// The work of a region, whose line types may have widths of their own.
+    Widths(Vec<Work>, LineWidths),
+}
+
+/// The widths of their own that the settings of a region give its line
+/// types (`outer_wall_line_width` and the like), kept with its work: outer
+/// wall, inner wall, sparse infill, solid infill, top surface; 0 for none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LineWidths([f64; 5]);
+
+impl LineWidths {
+    /// The widths `settings` give.
+    fn of(settings: &Settings) -> Self {
+        Self([
+            settings.outer_wall_line_width,
+            settings.inner_wall_line_width,
+            settings.sparse_infill_line_width,
+            settings.solid_infill_line_width,
+            settings.top_surface_line_width,
+        ])
+    }
+
+    /// The width of its own of `kind`, if it has one.
+    fn get(&self, kind: PathKind) -> Option<f64> {
+        let width = match kind {
+            PathKind::OuterWall => self.0[0],
+            PathKind::InnerWall => self.0[1],
+            PathKind::SparseInfill => self.0[2],
+            PathKind::SolidInfill | PathKind::BottomSurface => self.0[3],
+            PathKind::TopSurface => self.0[4],
+            _ => 0.0,
+        };
+        (width > 0.0).then_some(width)
+    }
+}
+
+/// `work` of a region printed with `settings`, kept with the widths its
+/// line types have of their own; nothing for no work. On a first layer with
+/// a width of its own for everything, `settings` give none (see
+/// [`widened`]). The paths get their widths before the overhanging walls
+/// are split off the walls.
+fn with_widths(work: Vec<Work>, settings: &Settings) -> Vec<Work> {
+    if work.is_empty() {
+        work
+    } else {
+        vec![Work::Widths(work, LineWidths::of(settings))]
+    }
 }
 
 impl Work {
@@ -2439,7 +2488,9 @@ impl Work {
             Work::Polylines(lines, ..) => lines.is_empty(),
             Work::Centred(lines, ..) => lines.is_empty(),
             Work::Islands(islands, ..) => islands.is_empty(),
-            Work::Combined(pieces, _) => pieces.iter().all(Work::is_empty),
+            Work::Combined(pieces, _) | Work::Widths(pieces, _) => {
+                pieces.iter().all(Work::is_empty)
+            }
         }
     }
 }
@@ -3280,15 +3331,7 @@ fn top_strips(open: &Shapes, settings: &Settings) -> Shapes {
 /// own (`outer_wall_line_width` and the like); `None` prints them at
 /// `line_width`.
 fn own_width(settings: &Settings, kind: PathKind) -> Option<f64> {
-    let width = match kind {
-        PathKind::OuterWall => settings.outer_wall_line_width,
-        PathKind::InnerWall => settings.inner_wall_line_width,
-        PathKind::SparseInfill => settings.sparse_infill_line_width,
-        PathKind::SolidInfill | PathKind::BottomSurface => settings.solid_infill_line_width,
-        PathKind::TopSurface => settings.top_surface_line_width,
-        _ => 0.0,
-    };
-    (width > 0.0).then_some(width)
+    LineWidths::of(settings).get(kind)
 }
 
 /// Width of the lines of `kind`: their own or `line_width`.
