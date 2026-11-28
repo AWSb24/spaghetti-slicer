@@ -2744,6 +2744,39 @@ fn region_work(
     // lost. Report only a noticeable share.
     let thin = total - covered > (0.02 * total).max(outer * outer);
 
+    // With only one wall on top surfaces, the inner walls and the gaps
+    // between them give way to the top surface where nothing lies above;
+    // the fill area reaches out to the outer wall there.
+    let top = match model.get(index + 1) {
+        _ if !settings.only_one_wall_top || walls < 2 || index == 0 => Vec::new(),
+        Some(above) => top_strips(&polygon::difference(slice, above), width),
+        None => top_strips(slice, width),
+    };
+    let keep = if top.is_empty() {
+        Vec::new()
+    } else {
+        polygon::difference(&polygon::offset(slice, width), &top)
+    };
+    if !top.is_empty() {
+        gap_lines = gap_lines
+            .into_iter()
+            .flat_map(|(mut points, closed, width)| {
+                if closed {
+                    points.push(points[0]);
+                }
+                polygon::clip_polylines(&keep, &[points])
+                    .into_iter()
+                    .map(move |piece| (piece, false, width))
+            })
+            .collect();
+    }
+    let fill_area = if top.is_empty() {
+        fill_area
+    } else {
+        let one_wall = polygon::offset(slice, -(outer + (0.5 - overlap) * solid_width));
+        polygon::union(&fill_area, &polygon::intersection(&one_wall, &top))
+    };
+
     // Wall 0 is the outer one.
     let mut order: Vec<usize> = (0..walls).collect();
     if settings.wall_order == WallOrder::InnerOuter {
@@ -2778,7 +2811,28 @@ fn region_work(
                 .collect();
         }
         let width = wall_width(k);
+        // Inner walls that cross a top surface keep only their parts off it.
+        let mut pieces = Vec::new();
+        if k > 0 && !top.is_empty() {
+            loops.retain(|contour| {
+                let mut line = contour.clone();
+                line.push(contour[0]);
+                let line = [line];
+                if polygon::clip_polylines(&top, &line).is_empty() {
+                    return true;
+                }
+                pieces.extend(
+                    polygon::clip_polylines(&keep, &line)
+                        .into_iter()
+                        .filter(|piece| line_length(piece, false) >= width),
+                );
+                false
+            });
+        }
         work.push(Work::Loops(loops, kind, width, settings.seam_position));
+        if !pieces.is_empty() {
+            work.push(Work::Polylines(pieces, kind, 0.0));
+        }
         if k == 0 && !thin_lines.is_empty() {
             work.push(Work::Centred(std::mem::take(&mut thin_lines), kind));
         }
@@ -3173,6 +3227,19 @@ fn fill_area(slice: &Shapes, settings: &Settings) -> Shapes {
     // overlaps the walls a little more or less.
     let inset = (walls + 0.5 - overlap) * solid + wider;
     polygon::offset(slice, -inset)
+}
+
+/// The parts of `open`, the area of a layer with nothing above it, that
+/// get only the outer wall with `only_one_wall_top`: all but the strips
+/// narrower than three line widths `width`, which keep their walls.
+fn top_strips(open: &Shapes, width: f64) -> Shapes {
+    let reach = 1.5 * width;
+    let wide = polygon::offset(&polygon::offset(open, -reach), reach);
+    if wide.is_empty() {
+        return wide;
+    }
+    // Growing back once more restores the corners the opening rounded off.
+    polygon::intersection(open, &polygon::offset(&wide, reach))
 }
 
 /// Width of the lines of `kind` when the settings give them one of their
@@ -4362,6 +4429,61 @@ mod tests {
         let length = |layer: &Layer| extruded_length(layer, PathKind::SparseInfill);
         let ratio = length(middle) / length(&plain.layers[last / 2]);
         assert!((ratio - 0.45 / 0.6).abs() < 0.1, "{ratio}");
+    }
+
+    #[test]
+    fn top_surfaces_may_get_only_the_outer_wall() {
+        // A plate with a column on it: the plate's top surface around the
+        // column and the column's top get only the outer wall.
+        let mut mesh = Mesh::cuboid(20.0, 20.0, 2.0);
+        let mut column = Mesh::cuboid(6.0, 6.0, 2.0);
+        column.translate([7.0, 7.0, 2.0]);
+        mesh.merge(&column);
+        let settings = Settings {
+            wall_loops: 3,
+            only_one_wall_top: true,
+            ..Settings::default()
+        };
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let plain = generate(
+            &mesh,
+            &Settings {
+                only_one_wall_top: false,
+                ..settings.clone()
+            },
+        )
+        .unwrap();
+        let count =
+            |layer: &Layer, kind: PathKind| layer.paths.iter().filter(|p| p.kind == kind).count();
+        let plate_top = toolpaths.layers.iter().rposition(|l| l.z < 2.001).unwrap();
+        let last = toolpaths.layers.len() - 1;
+        for index in [plate_top, last] {
+            let layer = &toolpaths.layers[index];
+            assert_eq!(count(layer, PathKind::InnerWall), 0, "layer {index}");
+            assert_eq!(count(layer, PathKind::OuterWall), 1, "layer {index}");
+            assert!(count(layer, PathKind::TopSurface) > 0, "layer {index}");
+            assert!(count(&plain.layers[index], PathKind::InnerWall) > 0);
+            // The top surface reaches out to the outer wall.
+            let lowest_x = |layer: &Layer| {
+                layer
+                    .paths
+                    .iter()
+                    .filter(|p| p.kind == PathKind::TopSurface)
+                    .flat_map(|p| p.points.iter())
+                    .map(|p| p[0])
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let moved = lowest_x(&plain.layers[index]) - lowest_x(layer);
+            assert!((moved - 2.0 * settings.line_width).abs() < 0.1, "{moved}");
+        }
+        // Below the top surfaces the walls stay.
+        for index in [plate_top - 1, last - 1] {
+            assert_eq!(
+                count(&toolpaths.layers[index], PathKind::InnerWall),
+                count(&plain.layers[index], PathKind::InnerWall)
+            );
+            assert_eq!(toolpaths.layers[index].paths, plain.layers[index].paths);
+        }
     }
 
     #[test]

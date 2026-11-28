@@ -83,6 +83,7 @@ All three must pass. New behaviour needs a test.
 | XY compensation of outlines and holes | Offsetting outer contours and holes separately after slicing; own design |
 | Raft | Adhesion aid as described in slicer user documentation (base, sparse and solid layers under the model, a gap above); layer plan, densities and footprint own design |
 | Line widths per line type | Setting names as in Orca's user documentation and profiles of the user; wall offsets and spacing own design |
+| Only one wall on top surfaces | Setting name as in Orca's user documentation; trimming the inner walls by the area with nothing above and the three-width limit own design |
 | Desktop app | `eframe`/`egui` (MIT OR Apache-2.0), `rfd` (MIT); layout own design |
 | Layout and colours of the desktop app | Observed as a user (screenshots of running programs, labels, workflows); colours measured by hand; own icons and own drawing; see `docs/decisions/0002-ui-clean-room-reference.md` |
 | 3D view (orbit camera, look-at and perspective matrices, flat shading) | Textbook OpenGL matrices as documented for `gluLookAt`/`gluPerspective`; drawn with `glow`/`egui_glow` (MIT OR Apache-2.0, already used by eframe); own design |

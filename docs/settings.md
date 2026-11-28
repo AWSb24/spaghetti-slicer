@@ -55,6 +55,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `wall_loops` | 2 |  | 1 to 50 | Number of wall loops. |
 | `wall_order` | inner_outer |  | `inner_outer`, `outer_inner` | Order in which the walls of a layer are printed. |
 | `seam_position` | rear |  | `rear`, `corner`, `nearest`, `random` | Where the walls of a layer start and end. |
+| `only_one_wall_top` | false |  | `true`, `false` | Whether top surfaces get only the outer wall: where nothing of the model lies on the layer above, the inner walls give way to the top surface, which reaches out to the outer wall. Strips narrower than three line widths keep their walls. |
 | `avoid_crossing_walls` | false |  | `true`, `false` | Whether travel moves go round holes and notches inside the part instead of crossing them over open air, which also spares their retraction. |
 | `fuzzy_skin` | false |  | `true`, `false` | Whether the outer wall gets a rough, textured surface: its points are moved in and out at random. |
 | `fuzzy_skin_thickness` | 0.3 | mm | 0 to 2 | How far fuzzy skin moves the points of the outer wall, in and out together. |

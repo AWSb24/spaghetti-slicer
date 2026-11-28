@@ -141,6 +141,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Number,
     ),
     ("wall_loops", "wall_loops", Kind::Number),
+    ("only_one_wall_top", "only_one_wall_top", Kind::Flag),
     ("top_shell_layers", "top_layers", Kind::Number),
     ("bottom_shell_layers", "bottom_layers", Kind::Number),
     ("sparse_infill_density", "infill_density", Kind::Percent),

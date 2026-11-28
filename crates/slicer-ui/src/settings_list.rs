@@ -59,7 +59,7 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
     (
         "Strength",
         &[
-            ("Walls", &["wall_loops"]),
+            ("Walls", &["wall_loops", "only_one_wall_top"]),
             (
                 "Top/bottom shells",
                 &[

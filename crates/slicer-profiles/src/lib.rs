@@ -330,6 +330,11 @@ pub struct Settings {
     pub wall_order: WallOrder,
     /// Where the walls of a layer start and end.
     pub seam_position: SeamPosition,
+    /// Whether top surfaces get only the outer wall: where nothing of the
+    /// model lies on the layer above, the inner walls give way to the top
+    /// surface, which reaches out to the outer wall. Strips narrower than
+    /// three line widths keep their walls.
+    pub only_one_wall_top: bool,
     /// Whether travel moves go round holes and notches inside the part
     /// instead of crossing them over open air, which also spares their
     /// retraction.
@@ -814,6 +819,7 @@ impl Default for Settings {
             wall_loops: 2,
             wall_order: WallOrder::InnerOuter,
             seam_position: SeamPosition::Rear,
+            only_one_wall_top: false,
             avoid_crossing_walls: false,
             fuzzy_skin: false,
             fuzzy_skin_thickness: 0.3,

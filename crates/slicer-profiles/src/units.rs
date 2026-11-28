@@ -54,6 +54,7 @@
     ("wall_loops", ""),
     ("wall_order", ""),
     ("seam_position", ""),
+    ("only_one_wall_top", ""),
     ("avoid_crossing_walls", ""),
     ("fuzzy_skin", ""),
     ("fuzzy_skin_thickness", "mm"),
