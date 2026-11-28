@@ -1257,8 +1257,17 @@ pub fn generate_plate_with_own_settings(
                 for piece in work {
                     push_work(piece, &mut position, &mut paths);
                 }
+                // Line types with widths of their own, except on a first
+                // layer that has its own width for everything; before the
+                // overhanging walls are split off the walls.
+                // ponytail: the plate's widths for every object, like
+                // `line_width`.
+                let own = !(index == 0 && first_width.is_some());
                 for path in &mut paths[start..] {
                     path.extruder = e;
+                    if own && path.width.is_none() {
+                        path.width = own_width(settings, path.kind);
+                    }
                 }
             }
             let spiral = settings.spiral_vase && index >= settings.bottom_layers as usize;
@@ -2618,11 +2627,31 @@ fn region_work(
     let width = settings.line_width;
     let walls = settings.wall_loops as usize;
     let mut work = Vec::new();
+    // Wall 0 is the outer one; walls and infill may have widths of their own.
+    let wall_width = |k: usize| {
+        let kind = if k == 0 {
+            PathKind::OuterWall
+        } else {
+            PathKind::InnerWall
+        };
+        width_of(settings, kind)
+    };
+    // How far inside the contour the inner edge of wall k - 1 lies; with
+    // equal widths exactly k widths, as without widths of their own.
+    let (outer, inner) = (wall_width(0), wall_width(1));
+    let edge = |k: usize| match k {
+        0 => 0.0,
+        _ => k as f64 * inner + (outer - inner),
+    };
+    let solid_width = width_of(settings, PathKind::SolidInfill);
 
     // Walls: centre lines half a width inside the contour, then one width
     // further in for every additional loop. Printed from the inside out.
     let mut wall_shapes: Vec<Shapes> = (0..walls)
-        .map(|k| polygon::offset(slice, -(0.5 + k as f64) * width))
+        .map(|k| match k {
+            0 => polygon::offset(slice, -0.5 * outer),
+            _ => polygon::offset(slice, -((0.5 + k as f64) * inner + (outer - inner))),
+        })
         .collect();
     // Where the area a wall has to cover (the slice, or what lies inside the
     // previous wall) is between one and two widths wide, the wall's centre
@@ -2631,10 +2660,11 @@ fn region_work(
     // parts are what shrinking the centre area by half a width and growing it
     // back does not reach; long ones are taken out of the wall, so that the
     // missed regions below get a line of their own width instead.
-    for centre in &mut wall_shapes {
+    for (k, centre) in wall_shapes.iter_mut().enumerate() {
         if centre.is_empty() {
             break;
         }
+        let width = wall_width(k);
         let shrunk = polygon::offset(centre, -(0.5 * width - FOLD_MARGIN));
         let folds: Shapes = polygon::difference(centre, &polygon::offset(&shrunk, 0.5 * width))
             .into_iter()
@@ -2658,21 +2688,25 @@ fn region_work(
     // always lose a little; only regions wide and long enough get a line.
     let reaches = wall_shapes
         .iter()
-        .map(|centre| (centre, 0.5 * width))
+        .enumerate()
+        .map(|(k, centre)| (centre, 0.5 * wall_width(k)))
         .chain(std::iter::once((
             &fill_area,
-            (0.5 - overlap).max(0.0) * width,
+            (0.5 - overlap).max(0.0) * solid_width,
         )));
     let mut thin_lines = Vec::new();
     let mut gap_lines = Vec::new();
     let total = polygon::area(slice);
     let mut covered = total;
     for (k, (centre, reach)) in reaches.enumerate() {
+        // The lines in what wall k misses are as wide as it; those between
+        // the walls and the infill as the inner walls.
+        let width = wall_width(k);
         let eroded;
         let inside = if k == 0 {
             slice
         } else {
-            eroded = polygon::offset(slice, -(k as f64) * width);
+            eroded = polygon::offset(slice, -edge(k));
             &eroded
         };
         // Further in there is nothing either.
@@ -2708,7 +2742,7 @@ fn region_work(
     }
     // What the outer wall and the lines in narrow regions do not cover is
     // lost. Report only a noticeable share.
-    let thin = total - covered > (0.02 * total).max(width * width);
+    let thin = total - covered > (0.02 * total).max(outer * outer);
 
     // Wall 0 is the outer one.
     let mut order: Vec<usize> = (0..walls).collect();
@@ -2743,6 +2777,7 @@ fn region_work(
                 })
                 .collect();
         }
+        let width = wall_width(k);
         work.push(Work::Loops(loops, kind, width, settings.seam_position));
         if k == 0 && !thin_lines.is_empty() {
             work.push(Work::Centred(std::mem::take(&mut thin_lines), kind));
@@ -2801,7 +2836,7 @@ fn region_work(
             None,
             settings.bottom_surface_pattern,
             angle,
-            width,
+            solid_width,
             PathKind::BottomSurface,
         ),
         _ => (solid, Vec::new()),
@@ -2814,14 +2849,18 @@ fn region_work(
             model.get(index + 1),
             settings.top_surface_pattern,
             angle,
-            width,
+            width_of(settings, PathKind::TopSurface),
             PathKind::TopSurface,
         ),
     };
-    let solid_lines = polygon::hatch(&solid, width, direction, min_length);
+    let solid_lines = polygon::hatch(&solid, solid_width, direction, min_length);
     // Joined by straight links; following the boundary instead (as sparse
     // rectilinear infill does) saves a few travels but adds many points.
-    work.push(Work::Lines(solid_lines, PathKind::SolidInfill, 2.0 * width));
+    work.push(Work::Lines(
+        solid_lines,
+        PathKind::SolidInfill,
+        2.0 * solid_width,
+    ));
     work.extend(surface);
 
     // The sparse infill, inside modifiers with their settings.
@@ -2893,14 +2932,15 @@ fn sparse_infill(
     lightning: &[[Point; 2]],
     settings: &Settings,
 ) {
-    let width = settings.line_width;
+    let width = width_of(settings, PathKind::SparseInfill);
     let turn = if index.is_multiple_of(2) { 0.0 } else { 90.0 };
     let direction = HatchDirection::degrees(settings.infill_angle + turn);
     let other = HatchDirection::degrees(settings.infill_angle + turn + 90.0);
-    let min_length = 0.5 * width;
+    let min_length = 0.5 * settings.line_width;
     let density = settings.infill_density / 100.0;
     if density > 0.0 {
         if density >= 1.0 {
+            let width = width_of(settings, PathKind::SolidInfill);
             let lines = polygon::hatch(sparse, width, direction, min_length);
             work.push(Work::Lines(lines, PathKind::SolidInfill, 2.0 * width));
         } else {
@@ -3072,6 +3112,11 @@ fn widened(settings: &Settings, index: usize, width: Option<f64>) -> Cow<'_, Set
     match width {
         Some(width) if index == 0 => Cow::Owned(Settings {
             line_width: width,
+            outer_wall_line_width: 0.0,
+            inner_wall_line_width: 0.0,
+            sparse_infill_line_width: 0.0,
+            solid_infill_line_width: 0.0,
+            top_surface_line_width: 0.0,
             ..settings.clone()
         }),
         _ => Cow::Borrowed(settings),
@@ -3113,8 +3158,41 @@ fn compensated(slices: Vec<Shapes>, settings: &Settings) -> Vec<Shapes> {
 /// overlap setting pushes them back out.
 fn fill_area(slice: &Shapes, settings: &Settings) -> Shapes {
     let overlap = settings.infill_overlap / 100.0;
-    let inset = (f64::from(settings.wall_loops) + 0.5 - overlap) * settings.line_width;
+    let walls = f64::from(settings.wall_loops);
+    let solid = width_of(settings, PathKind::SolidInfill);
+    // Walls as wide as the solid infill, and what wider or narrower ones
+    // add: with equal widths exactly what it is without widths of their own.
+    let wider = match settings.wall_loops {
+        0 => 0.0,
+        n => {
+            (width_of(settings, PathKind::OuterWall) - solid)
+                + f64::from(n - 1) * (width_of(settings, PathKind::InnerWall) - solid)
+        }
+    };
+    // ponytail: spaced for the solid infill; sparse infill of another width
+    // overlaps the walls a little more or less.
+    let inset = (walls + 0.5 - overlap) * solid + wider;
     polygon::offset(slice, -inset)
+}
+
+/// Width of the lines of `kind` when the settings give them one of their
+/// own (`outer_wall_line_width` and the like); `None` prints them at
+/// `line_width`.
+fn own_width(settings: &Settings, kind: PathKind) -> Option<f64> {
+    let width = match kind {
+        PathKind::OuterWall => settings.outer_wall_line_width,
+        PathKind::InnerWall => settings.inner_wall_line_width,
+        PathKind::SparseInfill => settings.sparse_infill_line_width,
+        PathKind::SolidInfill | PathKind::BottomSurface => settings.solid_infill_line_width,
+        PathKind::TopSurface => settings.top_surface_line_width,
+        _ => 0.0,
+    };
+    (width > 0.0).then_some(width)
+}
+
+/// Width of the lines of `kind`: their own or `line_width`.
+fn width_of(settings: &Settings, kind: PathKind) -> f64 {
+    own_width(settings, kind).unwrap_or(settings.line_width)
 }
 
 /// Lightning infill of every layer of a region (see [`lightning::plan`]),
@@ -3151,9 +3229,9 @@ fn lightning_infill(
         }
         split_solid_sparse(slices, heights, index, &fill_area, settings).1
     });
-    let width = first.line_width;
+    let width = width_of(first, PathKind::SparseInfill);
     let density = first.infill_density / 100.0;
-    lightning::plan(&sparse, heights, width / density, 0.5 * width)
+    lightning::plan(&sparse, heights, width / density, 0.5 * first.line_width)
 }
 
 /// Splits the fill area of a layer into the part that needs solid infill
@@ -4223,6 +4301,67 @@ mod tests {
                 .all(|p| p.width == Some(0.6))
         );
         assert!(toolpaths.layers[2].paths.iter().all(|p| p.width.is_none()));
+    }
+
+    #[test]
+    fn line_types_may_have_widths_of_their_own() {
+        let mesh = Mesh::cuboid(20.0, 20.0, 3.0);
+        let settings = Settings {
+            outer_wall_line_width: 0.5,
+            inner_wall_line_width: 0.4,
+            sparse_infill_line_width: 0.6,
+            solid_infill_line_width: 0.55,
+            top_surface_line_width: 0.42,
+            first_layer_line_width: 0.6,
+            ..Settings::default()
+        };
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let widths = |layer: &Layer, kind: PathKind| -> Vec<Option<f64>> {
+            let mut found: Vec<Option<f64>> = layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == kind)
+                .map(|p| p.width)
+                .collect();
+            found.dedup();
+            found
+        };
+        let last = toolpaths.layers.len() - 1;
+        let (first, middle, top) = (
+            &toolpaths.layers[0],
+            &toolpaths.layers[last / 2],
+            &toolpaths.layers[last],
+        );
+        // The first layer keeps its own width for everything.
+        assert!(first.paths.iter().all(|p| p.width == Some(0.6)));
+        assert_eq!(widths(middle, PathKind::OuterWall), [Some(0.5)]);
+        assert_eq!(widths(middle, PathKind::InnerWall), [Some(0.4)]);
+        assert_eq!(widths(middle, PathKind::SparseInfill), [Some(0.6)]);
+        assert_eq!(
+            widths(&toolpaths.layers[1], PathKind::SolidInfill),
+            [Some(0.55)]
+        );
+        assert_eq!(widths(top, PathKind::TopSurface), [Some(0.42)]);
+        // Each wall lies its own width further in: the outer one half its
+        // width inside the outline, the next one its width and half the
+        // inner width.
+        let lowest_x = |layer: &Layer, kind: PathKind| {
+            layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == kind)
+                .flat_map(|p| p.points.iter())
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min)
+        };
+        let plain = generate(&mesh, &Settings::default()).unwrap();
+        let outline = lowest_x(&plain.layers[last / 2], PathKind::OuterWall) - 0.225;
+        assert!((lowest_x(middle, PathKind::OuterWall) - outline - 0.25).abs() < 0.01);
+        assert!((lowest_x(middle, PathKind::InnerWall) - outline - 0.7).abs() < 0.01);
+        // Wider sparse lines lie further apart at the same density.
+        let length = |layer: &Layer| extruded_length(layer, PathKind::SparseInfill);
+        let ratio = length(middle) / length(&plain.layers[last / 2]);
+        assert!((ratio - 0.45 / 0.6).abs() < 0.1, "{ratio}");
     }
 
     #[test]

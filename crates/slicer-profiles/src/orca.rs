@@ -115,6 +115,31 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "first_layer_line_width",
         Kind::Number,
     ),
+    (
+        "outer_wall_line_width",
+        "outer_wall_line_width",
+        Kind::Number,
+    ),
+    (
+        "inner_wall_line_width",
+        "inner_wall_line_width",
+        Kind::Number,
+    ),
+    (
+        "sparse_infill_line_width",
+        "sparse_infill_line_width",
+        Kind::Number,
+    ),
+    (
+        "internal_solid_infill_line_width",
+        "solid_infill_line_width",
+        Kind::Number,
+    ),
+    (
+        "top_surface_line_width",
+        "top_surface_line_width",
+        Kind::Number,
+    ),
     ("wall_loops", "wall_loops", Kind::Number),
     ("top_shell_layers", "top_layers", Kind::Number),
     ("bottom_shell_layers", "bottom_layers", Kind::Number),

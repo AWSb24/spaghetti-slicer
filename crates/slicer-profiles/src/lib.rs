@@ -309,6 +309,21 @@ pub struct Settings {
     /// `line_width` so that it sticks better; on a raft the width of its
     /// lowest layer. 0 prints the first layer at `line_width`.
     pub first_layer_line_width: f64,
+    /// Width of the lines of the outer wall; 0 takes `line_width`. The first
+    /// layer prints at `first_layer_line_width` instead, if that is set.
+    pub outer_wall_line_width: f64,
+    /// Width of the lines of the inner walls; 0 takes `line_width`. The first
+    /// layer prints at `first_layer_line_width` instead, if that is set.
+    pub inner_wall_line_width: f64,
+    /// Width of the lines of the sparse infill; 0 takes `line_width`. The first
+    /// layer prints at `first_layer_line_width` instead, if that is set.
+    pub sparse_infill_line_width: f64,
+    /// Width of the lines of the solid infill inside the model and of the bottom surface; 0 takes `line_width`. The first
+    /// layer prints at `first_layer_line_width` instead, if that is set.
+    pub solid_infill_line_width: f64,
+    /// Width of the lines of the top surfaces; 0 takes `line_width`. The first
+    /// layer prints at `first_layer_line_width` instead, if that is set.
+    pub top_surface_line_width: f64,
     /// Number of wall loops.
     pub wall_loops: u32,
     /// Order in which the walls of a layer are printed.
@@ -791,6 +806,11 @@ impl Default for Settings {
             layer_height_max_change: 0.0,
             line_width: 0.45,
             first_layer_line_width: 0.0,
+            outer_wall_line_width: 0.0,
+            inner_wall_line_width: 0.0,
+            sparse_infill_line_width: 0.0,
+            solid_infill_line_width: 0.0,
+            top_surface_line_width: 0.0,
             wall_loops: 2,
             wall_order: WallOrder::InnerOuter,
             seam_position: SeamPosition::Rear,
@@ -1455,6 +1475,36 @@ impl Settings {
             (
                 "first_layer_line_width",
                 self.first_layer_line_width,
+                0.0,
+                2.5 * self.nozzle_diameter,
+            ),
+            (
+                "outer_wall_line_width",
+                self.outer_wall_line_width,
+                0.0,
+                2.5 * self.nozzle_diameter,
+            ),
+            (
+                "inner_wall_line_width",
+                self.inner_wall_line_width,
+                0.0,
+                2.5 * self.nozzle_diameter,
+            ),
+            (
+                "sparse_infill_line_width",
+                self.sparse_infill_line_width,
+                0.0,
+                2.5 * self.nozzle_diameter,
+            ),
+            (
+                "solid_infill_line_width",
+                self.solid_infill_line_width,
+                0.0,
+                2.5 * self.nozzle_diameter,
+            ),
+            (
+                "top_surface_line_width",
+                self.top_surface_line_width,
                 0.0,
                 2.5 * self.nozzle_diameter,
             ),
