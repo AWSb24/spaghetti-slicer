@@ -2768,8 +2768,8 @@ fn region_work(
     // the fill area reaches out to the outer wall there.
     let top = match model.get(index + 1) {
         _ if !settings.only_one_wall_top || walls < 2 || index == 0 => Vec::new(),
-        Some(above) => top_strips(&polygon::difference(slice, above), width),
-        None => top_strips(slice, width),
+        Some(above) => top_strips(&polygon::difference(slice, above), settings),
+        None => top_strips(slice, settings),
     };
     let keep = if top.is_empty() {
         Vec::new()
@@ -3261,9 +3261,13 @@ fn fill_area(slice: &Shapes, settings: &Settings) -> Shapes {
 
 /// The parts of `open`, the area of a layer with nothing above it, that
 /// get only the outer wall with `only_one_wall_top`: all but the strips
-/// narrower than three line widths `width`, which keep their walls.
-fn top_strips(open: &Shapes, width: f64) -> Shapes {
-    let reach = 1.5 * width;
+/// narrower than `min_width_top_surface` (three line widths for 0), which
+/// keep their walls.
+fn top_strips(open: &Shapes, settings: &Settings) -> Shapes {
+    let reach = match settings.min_width_top_surface {
+        0.0 => 1.5 * settings.line_width,
+        least => 0.5 * least,
+    };
     let wide = polygon::offset(&polygon::offset(open, -reach), reach);
     if wide.is_empty() {
         return wide;
@@ -3711,8 +3715,11 @@ fn adhesion_work(
         BrimType::OuterAndInner => (true, true),
     };
 
-    let outside = if outer { brim_loops as f64 } else { 0.0 };
-    let skirt_start = outside * width + settings.skirt_distance;
+    let (outside, gap) = match outer {
+        true => (brim_loops as f64, settings.brim_object_gap),
+        false => (0.0, 0.0),
+    };
+    let skirt_start = outside * width + gap + settings.skirt_distance;
     // The skirt goes around the convex hull of everything on the first
     // layer, supports included. Following a detailed outline at a distance
     // of millimetres is very slow to compute (14 s for an outline of 5000
@@ -3743,7 +3750,7 @@ fn adhesion_work(
     }
     let ears = (settings.brim_type == BrimType::Ears).then(|| brim_ears(&outlines, settings));
     for k in (0..brim_loops).rev().filter(|_| outer) {
-        let loops = outer_contours(&polygon::offset(&outlines, (0.5 + k as f64) * width));
+        let loops = outer_contours(&polygon::offset(&outlines, gap + (0.5 + k as f64) * width));
         let Some(ears) = &ears else {
             work.push(Work::Loops(
                 loops,
@@ -3772,7 +3779,8 @@ fn adhesion_work(
         // round the parts inside a hole.
         let holes = polygon::difference(&outlines, slice);
         for k in (0..brim_loops).rev() {
-            let loops = contours(&polygon::offset(&holes, -(0.5 + k as f64) * width));
+            let reach = settings.brim_object_gap + (0.5 + k as f64) * width;
+            let loops = contours(&polygon::offset(&holes, -reach));
             work.push(Work::Loops(
                 loops,
                 PathKind::Brim,
@@ -3784,18 +3792,18 @@ fn adhesion_work(
 }
 
 /// The area of the brim ears around `outlines` with `brim_type = ears`:
-/// a disc a line width wider than the brim around every outward corner
-/// sharper than `brim_ears_max_angle`, measured over a millimetre of the
-/// outline on either side.
+/// a disc a line width wider than the brim and its gap around every
+/// outward corner sharper than `brim_ears_max_angle`, measured over
+/// `brim_ears_detection_length` of the outline on either side.
 fn brim_ears(outlines: &Shapes, settings: &Settings) -> Shapes {
     // A corner between edges at an angle `a` turns by 180 - a degrees.
     let (_, cos) = polygon::sin_cos_degrees(180.0 - settings.brim_ears_max_angle);
     let least = 1.0 - cos;
-    let radius = settings.brim_width + settings.line_width;
+    let radius = settings.brim_width + settings.brim_object_gap + settings.line_width;
     let mut discs = Vec::new();
     for contour in outer_contours(outlines) {
         let contour = polygon::simplify(&contour, PATH_RESOLUTION);
-        let sharpness = corners(&contour, EAR_REACH);
+        let sharpness = corners(&contour, settings.brim_ears_detection_length);
         let n = contour.len();
         for j in 0..n {
             let (before, here, after) = (
@@ -3821,10 +3829,6 @@ fn brim_ears(outlines: &Shapes, settings: &Settings) -> Shapes {
     }
     polygon::from_oriented_loops(&discs)
 }
-
-/// How far along the outline on either side of a corner brim ears measure
-/// its angle, in mm (see [`corners`]).
-const EAR_REACH: f64 = 1.0;
 
 /// Number of sides of the polygon a brim ear is.
 const EAR_SIDES: u32 = 32;
@@ -4686,6 +4690,20 @@ mod tests {
                 count(&plain.layers[index], PathKind::InnerWall)
             );
             assert_eq!(toolpaths.layers[index].paths, plain.layers[index].paths);
+        }
+        // The plate's top surface round the column is 7 mm wide, with room
+        // for a circle of about 8.2 mm in its corners: with a minimum of 9 mm
+        // it keeps its walls, the column's top 6 mm across as well.
+        let wide = generate(
+            &mesh,
+            &Settings {
+                min_width_top_surface: 9.0,
+                ..settings.clone()
+            },
+        )
+        .unwrap();
+        for index in [plate_top, last] {
+            assert_eq!(wide.layers[index].paths, plain.layers[index].paths);
         }
     }
 
@@ -6840,10 +6858,11 @@ mod tests {
             bar.translate([at[0], at[1], 0.0]);
             mesh.merge(&bar);
         }
-        let brim = |brim_type: BrimType| -> Vec<Path> {
+        let gapped = |brim_type: BrimType, brim_object_gap: f64| -> Vec<Path> {
             let settings = Settings {
                 brim_width: 3.0,
                 brim_type,
+                brim_object_gap,
                 ..Settings::default()
             };
             let toolpaths = generate(&mesh, &settings).unwrap();
@@ -6867,6 +6886,7 @@ mod tests {
                 })
                 .collect()
         };
+        let brim = |brim_type: BrimType| gapped(brim_type, 0.0);
         let in_hole = |p: &Point| (5.0..15.0).contains(&p[0]) && (5.0..15.0).contains(&p[1]);
         let outside = |p: &Point| !(0.0..=20.0).contains(&p[0]) || !(0.0..=20.0).contains(&p[1]);
         let loops = 7; // 3 mm of 0.45 mm lines
@@ -6877,6 +6897,17 @@ mod tests {
         assert_eq!(inner.len(), loops);
         assert!(inner.iter().flat_map(|p| &p.points).all(in_hole));
         assert_eq!(brim(BrimType::OuterAndInner).len(), 2 * loops);
+        // A gap keeps the brim off the model, outside and in the holes.
+        let away = |p: &Point, gap: f64| {
+            let (x, y) = (p[0], p[1]);
+            let (dx, dy) = ((-x).max(x - 20.0).max(0.0), (-y).max(y - 20.0).max(0.0));
+            let off_outside = (dx * dx + dy * dy).sqrt();
+            let off_hole = (x - 5.0).min(15.0 - x).min(y - 5.0).min(15.0 - y);
+            off_outside.max(off_hole) >= gap + 0.225 - 0.01
+        };
+        let both = gapped(BrimType::OuterAndInner, 1.0);
+        assert_eq!(both.len(), 2 * loops);
+        assert!(both.iter().flat_map(|p| &p.points).all(|p| away(p, 1.0)));
         // Ears only round the four corners of the outside.
         let ears = brim(BrimType::Ears);
         let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];

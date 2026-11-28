@@ -59,7 +59,10 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
     (
         "Strength",
         &[
-            ("Walls", &["wall_loops", "only_one_wall_top"]),
+            (
+                "Walls",
+                &["wall_loops", "only_one_wall_top", "min_width_top_surface"],
+            ),
             (
                 "Top/bottom shells",
                 &[
@@ -155,7 +158,16 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                     "draft_shield",
                 ],
             ),
-            ("Brim", &["brim_width", "brim_type", "brim_ears_max_angle"]),
+            (
+                "Brim",
+                &[
+                    "brim_width",
+                    "brim_type",
+                    "brim_object_gap",
+                    "brim_ears_max_angle",
+                    "brim_ears_detection_length",
+                ],
+            ),
             (
                 "Arrange",
                 &["arrange_outlines", "arrange_rotation", "arrange_nonconvex"],

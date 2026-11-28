@@ -351,6 +351,10 @@ pub struct Settings {
     /// surface, which reaches out to the outer wall. Strips narrower than
     /// three line widths keep their walls.
     pub only_one_wall_top: bool,
+    /// Narrowest top surface in mm that gets only the outer wall with
+    /// `only_one_wall_top`; narrower strips keep their walls. 0 takes three
+    /// line widths.
+    pub min_width_top_surface: f64,
     /// Whether travel moves go round holes and notches inside the part
     /// instead of crossing them over open air, which also spares their
     /// retraction.
@@ -436,6 +440,13 @@ pub struct Settings {
     /// outside that gets an ear with `brim_type = ears`: 90 for right
     /// angles and sharper ones, 180 for every corner.
     pub brim_ears_max_angle: f64,
+    /// How far along the outline on either side of a corner its angle is
+    /// measured for brim ears, in mm, so that a corner rounded off by many
+    /// short edges counts like a sharp one.
+    pub brim_ears_detection_length: f64,
+    /// Gap between the brim and the model in mm, so that the brim comes
+    /// off more easily.
+    pub brim_object_gap: f64,
     /// Number of layers of a raft under the model and its supports; 0
     /// prints the model straight on the bed. A raft replaces the brim, the
     /// skirt goes around the raft, and the model starts
@@ -850,6 +861,7 @@ impl Default for Settings {
             wall_order: WallOrder::InnerOuter,
             seam_position: SeamPosition::Rear,
             only_one_wall_top: false,
+            min_width_top_surface: 0.0,
             avoid_crossing_walls: false,
             fuzzy_skin: false,
             fuzzy_skin_thickness: 0.3,
@@ -878,6 +890,8 @@ impl Default for Settings {
             brim_width: 0.0,
             brim_type: BrimType::Outer,
             brim_ears_max_angle: 125.0,
+            brim_ears_detection_length: 1.0,
+            brim_object_gap: 0.0,
             raft_layers: 0,
             raft_expansion: 1.5,
             raft_contact_distance: 0.1,
@@ -1570,6 +1584,19 @@ impl Settings {
             ("skirt_height", f64::from(self.skirt_height), 1.0, 10000.0),
             ("brim_width", self.brim_width, 0.0, 50.0),
             ("brim_ears_max_angle", self.brim_ears_max_angle, 0.0, 180.0),
+            (
+                "brim_ears_detection_length",
+                self.brim_ears_detection_length,
+                0.01,
+                20.0,
+            ),
+            ("brim_object_gap", self.brim_object_gap, 0.0, 10.0),
+            (
+                "min_width_top_surface",
+                self.min_width_top_surface,
+                0.0,
+                100.0,
+            ),
             ("raft_layers", f64::from(self.raft_layers), 0.0, 20.0),
             ("raft_expansion", self.raft_expansion, 0.0, 50.0),
             (

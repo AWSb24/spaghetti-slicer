@@ -21,6 +21,7 @@ use crate::{DEGENERATE_HEIGHT, ObjectRange};
 pub const OBJECT_SETTINGS: &[&str] = &[
     "wall_loops",
     "only_one_wall_top",
+    "min_width_top_surface",
     "wall_order",
     "seam_position",
     "top_layers",
@@ -77,6 +78,7 @@ pub const OBJECT_SETTINGS: &[&str] = &[
 pub const RANGE_SETTINGS: &[&str] = &[
     "wall_loops",
     "only_one_wall_top",
+    "min_width_top_surface",
     "wall_order",
     "seam_position",
     "top_layers",
@@ -486,6 +488,7 @@ pub fn object_settings(plate: &Settings, own: &Settings) -> Settings {
     let merged = Settings {
         wall_loops: own.wall_loops,
         only_one_wall_top: own.only_one_wall_top,
+        min_width_top_surface: own.min_width_top_surface,
         wall_order: own.wall_order,
         seam_position: own.seam_position,
         top_layers: own.top_layers,
@@ -1254,6 +1257,7 @@ mod tests {
         let own = Settings {
             wall_loops: 4,
             only_one_wall_top: true,
+            min_width_top_surface: 2.0,
             wall_order: WallOrder::OuterInner,
             seam_position: SeamPosition::Corner,
             top_layers: 2,

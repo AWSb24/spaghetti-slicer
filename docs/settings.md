@@ -56,6 +56,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `wall_order` | inner_outer |  | `inner_outer`, `outer_inner` | Order in which the walls of a layer are printed. |
 | `seam_position` | rear |  | `rear`, `corner`, `nearest`, `random` | Where the walls of a layer start and end. |
 | `only_one_wall_top` | false |  | `true`, `false` | Whether top surfaces get only the outer wall: where nothing of the model lies on the layer above, the inner walls give way to the top surface, which reaches out to the outer wall. Strips narrower than three line widths keep their walls. |
+| `min_width_top_surface` | 0 | mm | 0 to 100 | Narrowest top surface in mm that gets only the outer wall with `only_one_wall_top`; narrower strips keep their walls. 0 takes three line widths. |
 | `avoid_crossing_walls` | false |  | `true`, `false` | Whether travel moves go round holes and notches inside the part instead of crossing them over open air, which also spares their retraction. |
 | `fuzzy_skin` | false |  | `true`, `false` | Whether the outer wall gets a rough, textured surface: its points are moved in and out at random. |
 | `fuzzy_skin_thickness` | 0.3 | mm | 0 to 2 | How far fuzzy skin moves the points of the outer wall, in and out together. |
@@ -84,6 +85,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `brim_width` | 0 | mm | 0 to 50 | Width of the brim attached to the first layer; 0 disables it. |
 | `brim_type` | outer |  | `outer`, `inner`, `outer_and_inner`, `ears` | Where the brim goes: around the outside, inside the holes, both, or as ears at the sharp corners of the outside. |
 | `brim_ears_max_angle` | 125 | ° | 0 to 180 | Largest angle in degrees between the edges of a corner of the outside that gets an ear with `brim_type = ears`: 90 for right angles and sharper ones, 180 for every corner. |
+| `brim_ears_detection_length` | 1 | mm | 0.01 to 20 | How far along the outline on either side of a corner its angle is measured for brim ears, in mm, so that a corner rounded off by many short edges counts like a sharp one. |
+| `brim_object_gap` | 0 | mm | 0 to 10 | Gap between the brim and the model in mm, so that the brim comes off more easily. |
 | `raft_layers` | 0 |  | 0 to 20 | Number of layers of a raft under the model and its supports; 0 prints the model straight on the bed. A raft replaces the brim, the skirt goes around the raft, and the model starts `raft_contact_distance` above the raft. |
 | `raft_expansion` | 1.5 | mm | 0 to 50 | How far the raft reaches beyond the outline of the first layer of the model and its supports. |
 | `raft_contact_distance` | 0.1 | mm | 0 to 1 | Gap between the top of the raft and the first layer of the model, so that the raft comes off. |

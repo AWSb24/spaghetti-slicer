@@ -142,6 +142,11 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ),
     ("wall_loops", "wall_loops", Kind::Number),
     ("only_one_wall_top", "only_one_wall_top", Kind::Flag),
+    (
+        "min_width_top_surface",
+        "min_width_top_surface",
+        Kind::Number,
+    ),
     ("top_shell_layers", "top_layers", Kind::Number),
     ("bottom_shell_layers", "bottom_layers", Kind::Number),
     ("sparse_infill_density", "infill_density", Kind::Percent),
@@ -201,6 +206,12 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("brim_width", "brim_width", Kind::Number),
     ("brim_type", "brim_type", Kind::BrimType),
     ("brim_ears_max_angle", "brim_ears_max_angle", Kind::Number),
+    (
+        "brim_ears_detection_length",
+        "brim_ears_detection_length",
+        Kind::Number,
+    ),
+    ("brim_object_gap", "brim_object_gap", Kind::Number),
     (
         "xy_contour_compensation",
         "xy_contour_compensation",
