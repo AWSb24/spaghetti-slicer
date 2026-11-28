@@ -70,6 +70,8 @@
     ("infill_connect", ""),
     ("infill_overlap", "%"),
     ("min_sparse_infill_area", "mm²"),
+    ("infill_combination", ""),
+    ("infill_combination_max_layer_height", "mm"),
     ("ironing", ""),
     ("ironing_type", ""),
     ("ironing_flow", "%"),

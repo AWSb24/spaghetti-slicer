@@ -227,6 +227,7 @@ mod tests {
             extruder: 0,
             object: NO_OBJECT,
             width: None,
+            height: None,
             travel: Vec::new(),
         }
     }

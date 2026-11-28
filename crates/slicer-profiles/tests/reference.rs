@@ -87,6 +87,7 @@ fn settings_reference_is_current() {
                 | "avoid_crossing_walls"
                 | "fuzzy_skin"
                 | "only_one_wall_top"
+                | "infill_combination"
                 | "arc_fitting"
                 | "emit_machine_limits"
                 | "label_objects"

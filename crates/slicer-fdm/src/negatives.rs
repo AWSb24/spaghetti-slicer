@@ -226,7 +226,9 @@ mod tests {
                     .windows(2)
                     .map(|p| ((p[1][0] - p[0][0]).powi(2) + (p[1][1] - p[0][1]).powi(2)).sqrt())
                     .sum();
-                volume += length * path.width.unwrap_or(settings.line_width) * layer.height;
+                volume += length
+                    * path.width.unwrap_or(settings.line_width)
+                    * path.height.unwrap_or(layer.height);
             }
         }
         volume

@@ -384,6 +384,13 @@ pub struct Settings {
     /// get solid infill instead: in narrow corners and small parts sparse
     /// lines carry nothing and cost travels. 0 turns it off.
     pub min_sparse_infill_area: f64,
+    /// Whether sparse infill is combined over several layers: printed on
+    /// every second or third layer only, with the material of all of them.
+    /// Saves time; the walls and solid infill keep every layer.
+    pub infill_combination: bool,
+    /// How thick combined sparse infill may get in mm, the layers it
+    /// combines together; 0 takes the nozzle diameter.
+    pub infill_combination_max_layer_height: f64,
     /// Whether top surfaces are ironed: the hot nozzle passes over them
     /// once more with very little material to smooth them.
     pub ironing: bool,
@@ -835,6 +842,8 @@ impl Default for Settings {
             infill_connect: true,
             infill_overlap: 15.0,
             min_sparse_infill_area: 0.0,
+            infill_combination: false,
+            infill_combination_max_layer_height: 0.0,
             ironing: false,
             ironing_type: IroningType::All,
             ironing_flow: 10.0,
@@ -1519,6 +1528,12 @@ impl Settings {
             ("bottom_layers", f64::from(self.bottom_layers), 0.0, 1000.0),
             ("infill_density", self.infill_density, 0.0, 100.0),
             ("infill_overlap", self.infill_overlap, 0.0, 50.0),
+            (
+                "infill_combination_max_layer_height",
+                self.infill_combination_max_layer_height,
+                0.0,
+                2.0 * self.nozzle_diameter,
+            ),
             (
                 "min_sparse_infill_area",
                 self.min_sparse_infill_area,

@@ -1490,6 +1490,11 @@ fn write_layer(
             Some(width) => filament_per_mm * width / settings.line_width,
             None => filament_per_mm,
         };
+        // So do lines as thick as several layers (combined sparse infill).
+        let filament_per_mm = match path.height {
+            Some(height) => filament_per_mm * height / layer.height,
+            None => filament_per_mm,
+        };
         if current_kind != Some(path.kind) {
             current_kind = Some(path.kind);
             let _ = writeln!(w.out, ";TYPE:{}", label(path.kind));
@@ -2130,6 +2135,7 @@ mod tests {
             extruder: 0,
             object: NO_OBJECT,
             width: None,
+            height: None,
             travel: Vec::new(),
         };
         let mut settings = Settings::default();

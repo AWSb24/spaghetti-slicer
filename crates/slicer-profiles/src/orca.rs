@@ -170,6 +170,12 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ),
     ("infill_direction", "infill_angle", Kind::Angle),
     ("infill_wall_overlap", "infill_overlap", Kind::Percent),
+    ("infill_combination", "infill_combination", Kind::Flag),
+    (
+        "infill_combination_max_layer_height",
+        "infill_combination_max_layer_height",
+        Kind::Number,
+    ),
     (
         "minimum_sparse_infill_area",
         "min_sparse_infill_area",

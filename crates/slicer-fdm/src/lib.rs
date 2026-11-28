@@ -196,6 +196,10 @@ pub struct Path {
     /// line width setting: lines along the middle of regions too narrow for
     /// a wall loop (up to two line widths wide).
     pub width: Option<f64>,
+    /// Height of the extruded line in millimetres where it differs from
+    /// that of its layer: sparse infill combined over several layers (see
+    /// `Settings::infill_combination`), which gets their material.
+    pub height: Option<f64>,
     /// Corners the travel to this path goes round, between the end of the
     /// previous path and the start of this one; empty for a straight move
     /// (see `Settings::avoid_crossing_walls`).
@@ -1605,6 +1609,15 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>) {
             push_lines(lines, kind, join_distance, position, paths);
         }
         Work::Centred(lines, kind) => push_centred(lines, kind, position, paths),
+        Work::Combined(pieces, height) => {
+            let start = paths.len();
+            for piece in pieces {
+                push_work(piece, position, paths);
+            }
+            for path in &mut paths[start..] {
+                path.height = Some(height);
+            }
+        }
         Work::Ordered(lines, kind) => {
             for line in lines {
                 // Starting where the line starts makes it the nearest end.
@@ -2080,6 +2093,7 @@ fn split_overhangs(
             extruder: path.extruder,
             object: path.object,
             width: path.width,
+            height: path.height,
             travel: Vec::new(),
         };
         let mut run = vec![corners[0]];
@@ -2410,6 +2424,9 @@ enum Work {
     /// their kind and the shortest loop worth printing. The nearest island
     /// comes next, its loops first and then its lines.
     Islands(Vec<(Vec<Contour>, Vec<[Point; 2]>)>, PathKind, f64),
+    /// Work whose lines are as thick as several layers: the height of all
+    /// of them in mm.
+    Combined(Vec<Work>, f64),
 }
 
 impl Work {
@@ -2421,6 +2438,7 @@ impl Work {
             Work::Polylines(lines, ..) => lines.is_empty(),
             Work::Centred(lines, ..) => lines.is_empty(),
             Work::Islands(islands, ..) => islands.is_empty(),
+            Work::Combined(pieces, _) => pieces.iter().all(Work::is_empty),
         }
     }
 }
@@ -2862,6 +2880,12 @@ fn region_work(
     } else {
         (solid, sparse)
     };
+    // Sparse infill combined over several layers.
+    let (sparse, combined) = if modifiers.is_empty() {
+        combined_sparse(slices, model, heights, index, sparse, settings)
+    } else {
+        (sparse, None)
+    };
 
     let turn = if index.is_multiple_of(2) { 0.0 } else { 90.0 };
     let direction = HatchDirection::degrees(settings.infill_angle + turn);
@@ -2944,6 +2968,11 @@ fn region_work(
     sparse_infill(&mut work, &rest, &fill_area, index, lightning, settings);
     for (part, inside) in &parts {
         sparse_infill(&mut work, part, &fill_area, index, lightning, inside);
+    }
+    if let Some((area, height)) = combined {
+        let mut tall = Vec::new();
+        sparse_infill(&mut tall, &area, &fill_area, index, lightning, settings);
+        work.push(Work::Combined(tall, height));
     }
     if settings.ironing {
         // The part of the fill area that nothing covers: the top surface.
@@ -3299,6 +3328,93 @@ fn lightning_infill(
     let width = width_of(first, PathKind::SparseInfill);
     let density = first.infill_density / 100.0;
     lightning::plan(&sparse, heights, width / density, 0.5 * first.line_width)
+}
+
+/// With `infill_combination`, splits `sparse`, the sparse infill area of
+/// layer `index`, into what the layer prints itself and what it leaves to
+/// the sparse infill combined over its layers (see [`combined_layers`]):
+/// the area sparse on all of them that has the model below the lowest one.
+/// The topmost layer prints that area with the height of all of them, the
+/// second value; it is `None` on the others.
+// ponytail: the other layers' sparse areas without their height range
+// settings; layers with modifiers combine nothing.
+fn combined_sparse(
+    slices: &[Shapes],
+    model: &[Shapes],
+    heights: &[f64],
+    index: usize,
+    sparse: Shapes,
+    settings: &Settings,
+) -> (Shapes, Option<(Shapes, f64)>) {
+    let density = settings.infill_density / 100.0;
+    let combines = settings.infill_combination
+        && settings.infill_pattern != InfillPattern::Lightning
+        && density > 0.0
+        && density < 1.0
+        && !sparse.is_empty();
+    let Some(layers) = combines
+        .then(|| combined_layers(heights, index, settings))
+        .flatten()
+    else {
+        return (sparse, None);
+    };
+    // Every layer of the group works the area out in the same order, so
+    // that they agree on it exactly.
+    let (lowest, topmost) = (*layers.start(), *layers.end());
+    let mut combined = model[lowest - 1].clone();
+    for layer in layers.clone() {
+        let fill = fill_area(&printed_slice(slices, layer, settings), settings);
+        let (_, area) = split_solid_sparse(slices, heights, layer, &fill, settings);
+        let area: Shapes = if settings.min_sparse_infill_area > 0.0 {
+            area.into_iter()
+                .filter(|shape| {
+                    polygon::area(std::slice::from_ref(shape)) >= settings.min_sparse_infill_area
+                })
+                .collect()
+        } else {
+            area
+        };
+        combined = polygon::intersection(&combined, &area);
+        if combined.is_empty() {
+            return (sparse, None);
+        }
+    }
+    let width = settings.line_width;
+    let combined = polygon::clean(combined, width * width, 0.0);
+    if combined.is_empty() {
+        return (sparse, None);
+    }
+    let own = polygon::difference(&sparse, &combined);
+    let top = (index == topmost).then(|| (combined, layers.map(|l| heights[l]).sum()));
+    (own, top)
+}
+
+/// The layers whose sparse infill `infill_combination` combines with that
+/// of layer `index`: groups of consecutive layers from the second one up,
+/// together at most `infill_combination_max_layer_height` thick (the
+/// nozzle diameter for 0). `None` for a layer alone in its group.
+fn combined_layers(
+    heights: &[f64],
+    index: usize,
+    settings: &Settings,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    let most = match settings.infill_combination_max_layer_height {
+        most if most > 0.0 => most,
+        _ => settings.nozzle_diameter,
+    } + 1e-9;
+    let mut start = 1;
+    while start < heights.len() {
+        let (mut end, mut total) = (start, heights[start]);
+        while end + 1 < heights.len() && total + heights[end + 1] <= most {
+            end += 1;
+            total += heights[end];
+        }
+        if index <= end {
+            return (index >= start && end > start).then_some(start..=end);
+        }
+        start = end + 1;
+    }
+    None
 }
 
 /// Splits the fill area of a layer into the part that needs solid infill
@@ -3928,6 +4044,7 @@ fn push_loops(
             extruder: 0,
             object: NO_OBJECT,
             width: None,
+            height: None,
             travel: Vec::new(),
         };
         if path.length() >= width {
@@ -3979,6 +4096,7 @@ fn push_lines<L: AsRef<[Point]>>(
                     extruder: 0,
                     object: NO_OBJECT,
                     width: None,
+                    height: None,
                     travel: Vec::new(),
                 });
             }
@@ -4026,6 +4144,7 @@ fn push_centred(
             extruder: 0,
             object: NO_OBJECT,
             width: Some(width),
+            height: None,
             travel: Vec::new(),
         });
     }
@@ -4484,6 +4603,72 @@ mod tests {
             );
             assert_eq!(toolpaths.layers[index].paths, plain.layers[index].paths);
         }
+    }
+
+    #[test]
+    fn sparse_infill_may_be_combined_over_layers() {
+        let mesh = Mesh::cuboid(20.0, 20.0, 6.0);
+        let settings = Settings {
+            infill_combination: true,
+            ..Settings::default()
+        };
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let plain = generate(&mesh, &Settings::default()).unwrap();
+        // Volume of the sparse infill of a layer.
+        let volume = |layer: &Layer| -> f64 {
+            layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::SparseInfill)
+                .map(|p| p.length() * p.height.unwrap_or(layer.height))
+                .sum()
+        };
+        let sparse_layers: Vec<usize> = (0..plain.layers.len())
+            .filter(|&i| volume(&plain.layers[i]) > 0.0)
+            .collect();
+        assert!(sparse_layers.len() > 10);
+        let (mut printing, mut skipping) = (0usize, 0usize);
+        for &i in &sparse_layers {
+            let layer = &toolpaths.layers[i];
+            let sparse: Vec<&Path> = layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::SparseInfill)
+                .collect();
+            if sparse.is_empty() {
+                skipping += 1;
+            } else if sparse.iter().all(|p| p.height.is_some()) {
+                // Two layers of 0.2 mm combined, as thick as the nozzle;
+                // the layer below leaves its sparse infill to this one.
+                assert!(sparse.iter().all(|p| p.height == Some(0.4)), "layer {i}");
+                assert!(
+                    toolpaths.layers[i - 1]
+                        .paths
+                        .iter()
+                        .all(|p| p.kind != PathKind::SparseInfill),
+                    "layer {i}"
+                );
+                printing += 1;
+            } else {
+                // A layer whose partner is solid prints its own.
+                assert!(sparse.iter().all(|p| p.height.is_none()), "layer {i}");
+            }
+            // The other line types keep every layer.
+            let others = |layer: &Layer| {
+                layer
+                    .paths
+                    .iter()
+                    .filter(|p| p.kind != PathKind::SparseInfill)
+                    .cloned()
+                    .collect::<Vec<Path>>()
+            };
+            assert_eq!(others(layer).len(), others(&plain.layers[i]).len());
+        }
+        assert!(printing > 4 && skipping.abs_diff(printing) <= 1);
+        // About the same material in all.
+        let total = |t: &Toolpaths| t.layers.iter().map(volume).sum::<f64>();
+        let ratio = total(&toolpaths) / total(&plain);
+        assert!((ratio - 1.0).abs() < 0.15, "{ratio}");
     }
 
     #[test]

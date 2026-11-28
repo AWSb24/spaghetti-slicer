@@ -71,6 +71,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `infill_connect` | true |  | `true`, `false` | Whether the lines of rectilinear sparse infill are joined into zig-zags along the walls. Saves travel moves and retractions but uses more material (on small areas up to a third more infill). Along solid infill and bridges the lines stay apart. |
 | `infill_overlap` | 15 | % | 0 to 50 | How far infill reaches into the innermost wall, in percent of the line width. |
 | `min_sparse_infill_area` | 0 | mm² | 0 to 10000 | Pieces of sparse infill smaller than this many square millimetres get solid infill instead: in narrow corners and small parts sparse lines carry nothing and cost travels. 0 turns it off. |
+| `infill_combination` | false |  | `true`, `false` | Whether sparse infill is combined over several layers: printed on every second or third layer only, with the material of all of them. Saves time; the walls and solid infill keep every layer. |
+| `infill_combination_max_layer_height` | 0 | mm | 0 to 0.8 * | How thick combined sparse infill may get in mm, the layers it combines together; 0 takes the nozzle diameter. |
 | `ironing` | false |  | `true`, `false` | Whether top surfaces are ironed: the hot nozzle passes over them once more with very little material to smooth them. |
 | `ironing_type` | all |  | `top`, `all` | Which top surfaces are ironed: only the topmost one of every part (`top`) or every one (`all`). |
 | `ironing_flow` | 10 | % | 0 to 100 | Material extruded while ironing, in percent of a normal line. |

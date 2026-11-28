@@ -78,6 +78,8 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                     "infill_connect",
                     "infill_overlap",
                     "min_sparse_infill_area",
+                    "infill_combination",
+                    "infill_combination_max_layer_height",
                 ],
             ),
         ],
