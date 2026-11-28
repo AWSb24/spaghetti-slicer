@@ -83,6 +83,7 @@ All three must pass. New behaviour needs a test.
 | XY compensation of outlines and holes | Offsetting outer contours and holes separately after slicing; own design |
 | Raft | Adhesion aid as described in slicer user documentation (base, sparse and solid layers under the model, a gap above); layer plan, densities and footprint own design |
 | Line widths per line type | Setting names as in Orca's user documentation and profiles of the user; wall offsets and spacing own design |
+| Brim types and ears | Setting names and values as in Orca's user documentation; holes from the outline less the slice, ears as discs at the sharpest point of every corner own design |
 | Combined sparse infill | Setting names as in Orca's user documentation; grouping the layers from the second one up and printing what is sparse on all of them on the topmost own design |
 | Only one wall on top surfaces | Setting name as in Orca's user documentation; trimming the inner walls by the area with nothing above and the three-width limit own design |
 | Desktop app | `eframe`/`egui` (MIT OR Apache-2.0), `rfd` (MIT); layout own design |

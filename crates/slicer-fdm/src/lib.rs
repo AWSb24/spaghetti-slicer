@@ -37,7 +37,8 @@ use slicer_core::polygon::{self, HatchDirection, distance};
 use slicer_core::slice::{slice_mesh, slice_mesh_reporting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
-    InfillPattern, SeamPosition, Settings, SupportInterfacePattern, SupportStyle, WallOrder,
+    BrimType, InfillPattern, SeamPosition, Settings, SupportInterfacePattern, SupportStyle,
+    WallOrder,
 };
 
 /// Difference in Y below which two points count as equally far back when
@@ -3704,8 +3705,14 @@ fn adhesion_work(
         .filter_map(|s| s.first().map(|o| vec![o.clone()]))
         .collect();
     let brim_loops = (settings.brim_width / width).round() as usize;
+    let (outer, inner) = match settings.brim_type {
+        BrimType::Outer | BrimType::Ears => (true, false),
+        BrimType::Inner => (false, true),
+        BrimType::OuterAndInner => (true, true),
+    };
 
-    let skirt_start = brim_loops as f64 * width + settings.skirt_distance;
+    let outside = if outer { brim_loops as f64 } else { 0.0 };
+    let skirt_start = outside * width + settings.skirt_distance;
     // The skirt goes around the convex hull of everything on the first
     // layer, supports included. Following a detailed outline at a distance
     // of millimetres is very slow to compute (14 s for an outline of 5000
@@ -3731,19 +3738,96 @@ fn adhesion_work(
             SeamPosition::Nearest,
         ));
     }
-    if !brim {
+    if !brim || brim_loops == 0 {
         return;
     }
-    for k in (0..brim_loops).rev() {
+    let ears = (settings.brim_type == BrimType::Ears).then(|| brim_ears(&outlines, settings));
+    for k in (0..brim_loops).rev().filter(|_| outer) {
         let loops = outer_contours(&polygon::offset(&outlines, (0.5 + k as f64) * width));
-        work.push(Work::Loops(
-            loops,
-            PathKind::Brim,
-            width,
-            SeamPosition::Nearest,
-        ));
+        let Some(ears) = &ears else {
+            work.push(Work::Loops(
+                loops,
+                PathKind::Brim,
+                width,
+                SeamPosition::Nearest,
+            ));
+            continue;
+        };
+        // Only the pieces of the loops in the ears.
+        let lines: Vec<Vec<Point>> = loops
+            .into_iter()
+            .map(|mut line| {
+                line.push(line[0]);
+                line
+            })
+            .collect();
+        let pieces: Vec<Vec<Point>> = polygon::clip_polylines(ears, &lines)
+            .into_iter()
+            .filter(|piece| line_length(piece, false) >= width)
+            .collect();
+        work.push(Work::Polylines(pieces, PathKind::Brim, 0.0));
+    }
+    if inner {
+        // Inside the holes, from the middle of a hole towards its edge, and
+        // round the parts inside a hole.
+        let holes = polygon::difference(&outlines, slice);
+        for k in (0..brim_loops).rev() {
+            let loops = contours(&polygon::offset(&holes, -(0.5 + k as f64) * width));
+            work.push(Work::Loops(
+                loops,
+                PathKind::Brim,
+                width,
+                SeamPosition::Nearest,
+            ));
+        }
     }
 }
+
+/// The area of the brim ears around `outlines` with `brim_type = ears`:
+/// a disc a line width wider than the brim around every outward corner
+/// sharper than `brim_ears_max_angle`, measured over a millimetre of the
+/// outline on either side.
+fn brim_ears(outlines: &Shapes, settings: &Settings) -> Shapes {
+    // A corner between edges at an angle `a` turns by 180 - a degrees.
+    let (_, cos) = polygon::sin_cos_degrees(180.0 - settings.brim_ears_max_angle);
+    let least = 1.0 - cos;
+    let radius = settings.brim_width + settings.line_width;
+    let mut discs = Vec::new();
+    for contour in outer_contours(outlines) {
+        let contour = polygon::simplify(&contour, PATH_RESOLUTION);
+        let sharpness = corners(&contour, EAR_REACH);
+        let n = contour.len();
+        for j in 0..n {
+            let (before, here, after) = (
+                sharpness[(j + n - 1) % n],
+                sharpness[j],
+                sharpness[(j + 1) % n],
+            );
+            // The sharpest point of every corner.
+            if here > 0.0 && here >= least && here >= before && here >= after {
+                let centre = contour[j];
+                discs.push(
+                    (0..EAR_SIDES)
+                        .map(|i| {
+                            let (sin, cos) = polygon::sin_cos_degrees(
+                                f64::from(i) * 360.0 / f64::from(EAR_SIDES),
+                            );
+                            [centre[0] + radius * cos, centre[1] + radius * sin]
+                        })
+                        .collect::<Contour>(),
+                );
+            }
+        }
+    }
+    polygon::from_oriented_loops(&discs)
+}
+
+/// How far along the outline on either side of a corner brim ears measure
+/// its angle, in mm (see [`corners`]).
+const EAR_REACH: f64 = 1.0;
+
+/// Number of sides of the polygon a brim ear is.
+const EAR_SIDES: u32 = 32;
 
 fn contours(shapes: &Shapes) -> Vec<Contour> {
     shapes.iter().flatten().cloned().collect()
@@ -6741,6 +6825,72 @@ mod tests {
         };
         assert_eq!(first_wall(WallOrder::InnerOuter), PathKind::InnerWall);
         assert_eq!(first_wall(WallOrder::OuterInner), PathKind::OuterWall);
+    }
+
+    #[test]
+    fn brims_go_outside_inside_holes_or_at_corners() {
+        // A 20 mm square frame round a 10 mm square hole.
+        let mut mesh = Mesh::cuboid(20.0, 5.0, 1.0);
+        for (x, y, at) in [
+            (20.0, 5.0, [0.0, 15.0]),
+            (5.0, 10.0, [0.0, 5.0]),
+            (5.0, 10.0, [15.0, 5.0]),
+        ] {
+            let mut bar = Mesh::cuboid(x, y, 1.0);
+            bar.translate([at[0], at[1], 0.0]);
+            mesh.merge(&bar);
+        }
+        let brim = |brim_type: BrimType| -> Vec<Path> {
+            let settings = Settings {
+                brim_width: 3.0,
+                brim_type,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&mesh, &settings).unwrap();
+            let first = &toolpaths.layers[0];
+            // Where the model's corner lies on the bed.
+            let walls = first.paths.iter().filter(|p| p.kind == PathKind::OuterWall);
+            let points: Vec<Point> = walls.flat_map(|p| p.points.clone()).collect();
+            let low = |axis: usize| points.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+            let origin = [low(0) - 0.225, low(1) - 0.225];
+            first
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::Brim)
+                .map(|p| Path {
+                    points: p
+                        .points
+                        .iter()
+                        .map(|q| [q[0] - origin[0], q[1] - origin[1]])
+                        .collect(),
+                    ..p.clone()
+                })
+                .collect()
+        };
+        let in_hole = |p: &Point| (5.0..15.0).contains(&p[0]) && (5.0..15.0).contains(&p[1]);
+        let outside = |p: &Point| !(0.0..=20.0).contains(&p[0]) || !(0.0..=20.0).contains(&p[1]);
+        let loops = 7; // 3 mm of 0.45 mm lines
+        let outer = brim(BrimType::Outer);
+        assert_eq!(outer.len(), loops);
+        assert!(outer.iter().flat_map(|p| &p.points).all(outside));
+        let inner = brim(BrimType::Inner);
+        assert_eq!(inner.len(), loops);
+        assert!(inner.iter().flat_map(|p| &p.points).all(in_hole));
+        assert_eq!(brim(BrimType::OuterAndInner).len(), 2 * loops);
+        // Ears only round the four corners of the outside.
+        let ears = brim(BrimType::Ears);
+        let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+        let near = |p: &Point, c: &Point| distance(*p, *c) <= 3.0 + 0.45 + 0.01;
+        assert!(
+            ears.iter()
+                .flat_map(|p| &p.points)
+                .all(|p| outside(p) && corners.iter().any(|c| near(p, c)))
+        );
+        for c in &corners {
+            assert!(ears.iter().any(|p| p.points.iter().any(|q| near(q, c))));
+        }
+        let length = |paths: &[Path]| paths.iter().map(Path::length).sum::<f64>();
+        assert!(length(&ears) < 0.5 * length(&outer));
     }
 
     #[test]

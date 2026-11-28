@@ -155,7 +155,7 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                     "draft_shield",
                 ],
             ),
-            ("Brim", &["brim_width"]),
+            ("Brim", &["brim_width", "brim_type", "brim_ears_max_angle"]),
             (
                 "Arrange",
                 &["arrange_outlines", "arrange_rotation", "arrange_nonconvex"],

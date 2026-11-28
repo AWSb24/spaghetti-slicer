@@ -199,7 +199,8 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Choice(&[("disabled", "false"), ("enabled", "true")]),
     ),
     ("brim_width", "brim_width", Kind::Number),
-    ("brim_type", "brim_width", Kind::BrimType),
+    ("brim_type", "brim_type", Kind::BrimType),
+    ("brim_ears_max_angle", "brim_ears_max_angle", Kind::Number),
     (
         "xy_contour_compensation",
         "xy_contour_compensation",
@@ -400,7 +401,10 @@ fn convert(kind: Kind, value: &str) -> Result<String, String> {
         Kind::Table => Err(format!("'{value}' is not a list of numbers")),
         Kind::List | Kind::Colours => Err(format!("'{value}' is not a list")),
         Kind::BrimType => match value {
-            "no_brim" => Ok("0".into()),
+            "outer_only" | "auto_brim" => Ok("outer".into()),
+            "inner_only" => Ok("inner".into()),
+            "outer_and_inner" => Ok("outer_and_inner".into()),
+            "brim_ears" => Ok("ears".into()),
             _ => Err(format!("'{value}' is not available")),
         },
     }
@@ -541,11 +545,13 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
             match kind {
                 // The width of a brim that is not printed does not matter.
                 Kind::Number if *ours == "brim_width" && no_brim => continue,
-                // These kinds use the width as it is.
-                Kind::BrimType if matches!(value.as_str(), "outer_only" | "auto_brim") => continue,
                 _ => {}
             }
-            convert(*kind, &value).map(|value| vec![((*ours).to_string(), value)])
+            match kind {
+                // No brim is a width of 0.
+                Kind::BrimType if value == "no_brim" => Ok(vec![("brim_width".into(), "0".into())]),
+                _ => convert(*kind, &value).map(|value| vec![((*ours).to_string(), value)]),
+            }
         };
         let converted = converted.and_then(|pairs| {
             let mut trial = settings.clone();
@@ -701,8 +707,13 @@ mod tests {
         assert!(import.skipped.is_empty(), "{:?}", import.skipped);
         let ears = r#"{ "brim_type": "brim_ears" }"#;
         let import = import_orca(ears, &mut settings).unwrap();
-        assert_eq!(import.skipped.len(), 1);
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(settings.brim_type, crate::BrimType::Ears);
         assert_eq!(settings.brim_width, 4.0);
+        let painted = r#"{ "brim_type": "painted" }"#;
+        let import = import_orca(painted, &mut settings).unwrap();
+        assert_eq!(import.skipped.len(), 1);
+        assert_eq!(settings.brim_type, crate::BrimType::Ears);
 
         // Pairs of text, as a project stores the settings of one object.
         let mut settings = Settings::default();

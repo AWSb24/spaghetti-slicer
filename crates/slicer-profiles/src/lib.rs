@@ -80,6 +80,22 @@ pub enum WallOrder {
     OuterInner,
 }
 
+/// Where the brim goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrimType {
+    /// Around the outside of the parts.
+    Outer,
+    /// Inside the holes of the parts only.
+    Inner,
+    /// Around the outside and inside the holes.
+    OuterAndInner,
+    /// Round ears at the sharp outward corners of the outside only (see
+    /// `brim_ears_max_angle`), where a print lifts first; quicker to
+    /// remove than a whole brim.
+    Ears,
+}
+
 /// Where the walls of a layer start and end. The seam is visible on the
 /// print as a small mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,6 +429,13 @@ pub struct Settings {
     pub draft_shield: bool,
     /// Width of the brim attached to the first layer; 0 disables it.
     pub brim_width: f64,
+    /// Where the brim goes: around the outside, inside the holes, both, or
+    /// as ears at the sharp corners of the outside.
+    pub brim_type: BrimType,
+    /// Largest angle in degrees between the edges of a corner of the
+    /// outside that gets an ear with `brim_type = ears`: 90 for right
+    /// angles and sharper ones, 180 for every corner.
+    pub brim_ears_max_angle: f64,
     /// Number of layers of a raft under the model and its supports; 0
     /// prints the model straight on the bed. A raft replaces the brim, the
     /// skirt goes around the raft, and the model starts
@@ -853,6 +876,8 @@ impl Default for Settings {
             skirt_height: 1,
             draft_shield: false,
             brim_width: 0.0,
+            brim_type: BrimType::Outer,
+            brim_ears_max_angle: 125.0,
             raft_layers: 0,
             raft_expansion: 1.5,
             raft_contact_distance: 0.1,
@@ -1544,6 +1569,7 @@ impl Settings {
             ("skirt_distance", self.skirt_distance, 0.0, 50.0),
             ("skirt_height", f64::from(self.skirt_height), 1.0, 10000.0),
             ("brim_width", self.brim_width, 0.0, 50.0),
+            ("brim_ears_max_angle", self.brim_ears_max_angle, 0.0, 180.0),
             ("raft_layers", f64::from(self.raft_layers), 0.0, 20.0),
             ("raft_expansion", self.raft_expansion, 0.0, 50.0),
             (

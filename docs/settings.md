@@ -82,6 +82,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `skirt_height` | 1 |  | 1 to 10000 | Number of layers the skirt goes up, the same loops on every one. |
 | `draft_shield` | false |  | `true`, `false` | Whether the skirt goes up the whole height of the print as a wall against draughts (a draft shield), around everything the print covers on any layer. |
 | `brim_width` | 0 | mm | 0 to 50 | Width of the brim attached to the first layer; 0 disables it. |
+| `brim_type` | outer |  | `outer`, `inner`, `outer_and_inner`, `ears` | Where the brim goes: around the outside, inside the holes, both, or as ears at the sharp corners of the outside. |
+| `brim_ears_max_angle` | 125 | ° | 0 to 180 | Largest angle in degrees between the edges of a corner of the outside that gets an ear with `brim_type = ears`: 90 for right angles and sharper ones, 180 for every corner. |
 | `raft_layers` | 0 |  | 0 to 20 | Number of layers of a raft under the model and its supports; 0 prints the model straight on the bed. A raft replaces the brim, the skirt goes around the raft, and the model starts `raft_contact_distance` above the raft. |
 | `raft_expansion` | 1.5 | mm | 0 to 50 | How far the raft reaches beyond the outline of the first layer of the model and its supports. |
 | `raft_contact_distance` | 0.1 | mm | 0 to 1 | Gap between the top of the raft and the first layer of the model, so that the raft comes off. |

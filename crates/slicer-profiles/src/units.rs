@@ -81,6 +81,8 @@
     ("skirt_height", ""),
     ("draft_shield", ""),
     ("brim_width", "mm"),
+    ("brim_type", ""),
+    ("brim_ears_max_angle", "°"),
     ("raft_layers", ""),
     ("raft_expansion", "mm"),
     ("raft_contact_distance", "mm"),
