@@ -340,6 +340,10 @@ pub struct Settings {
     /// Width of the lines of the top surfaces; 0 takes `line_width`. The first
     /// layer prints at `first_layer_line_width` instead, if that is set.
     pub top_surface_line_width: f64,
+    /// Width of the lines of supports and their interface layers; 0 takes
+    /// `line_width`. The first layer prints at `first_layer_line_width`
+    /// instead, if that is set.
+    pub support_line_width: f64,
     /// Number of wall loops.
     pub wall_loops: u32,
     /// Order in which the walls of a layer are printed.
@@ -857,6 +861,7 @@ impl Default for Settings {
             sparse_infill_line_width: 0.0,
             solid_infill_line_width: 0.0,
             top_surface_line_width: 0.0,
+            support_line_width: 0.0,
             wall_loops: 2,
             wall_order: WallOrder::InnerOuter,
             seam_position: SeamPosition::Rear,
@@ -1559,6 +1564,12 @@ impl Settings {
             (
                 "top_surface_line_width",
                 self.top_surface_line_width,
+                0.0,
+                2.5 * self.nozzle_diameter,
+            ),
+            (
+                "support_line_width",
+                self.support_line_width,
                 0.0,
                 2.5 * self.nozzle_diameter,
             ),

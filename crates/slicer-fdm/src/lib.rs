@@ -2436,9 +2436,10 @@ enum Work {
 
 /// The widths of their own that the settings of a region give its line
 /// types (`outer_wall_line_width` and the like), kept with its work: outer
-/// wall, inner wall, sparse infill, solid infill, top surface; 0 for none.
+/// wall, inner wall, sparse infill, solid infill, top surface, supports;
+/// 0 for none.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct LineWidths([f64; 5]);
+struct LineWidths([f64; 6]);
 
 impl LineWidths {
     /// The widths `settings` give.
@@ -2449,6 +2450,7 @@ impl LineWidths {
             settings.sparse_infill_line_width,
             settings.solid_infill_line_width,
             settings.top_surface_line_width,
+            settings.support_line_width,
         ])
     }
 
@@ -2460,6 +2462,7 @@ impl LineWidths {
             PathKind::SparseInfill => self.0[2],
             PathKind::SolidInfill | PathKind::BottomSurface => self.0[3],
             PathKind::TopSurface => self.0[4],
+            PathKind::Support | PathKind::SupportInterface => self.0[5],
             _ => 0.0,
         };
         (width > 0.0).then_some(width)
@@ -2523,7 +2526,7 @@ fn shared_work(
     interface_loops: bool,
     skirt: &Skirt,
 ) -> SharedWork {
-    let width = settings.line_width;
+    let width = width_of(settings, PathKind::Support);
     let mut shared = SharedWork {
         adhesion: Vec::new(),
         support: Vec::new(),
@@ -2603,6 +2606,9 @@ fn shared_work(
             &mut shared.interface,
         );
     }
+    // Supports may have a width of their own.
+    shared.support = with_widths(shared.support, settings);
+    shared.interface = with_widths(shared.interface, settings);
     shared
 }
 
@@ -2643,7 +2649,7 @@ fn lies_in(shape: &polygon::Shape, area: &Shapes) -> bool {
 // number of the layer, so on every other layer the lowest interface layer
 // runs along the lines of the support below it instead of across them.
 fn interface_work(area: &Shapes, index: usize, settings: &Settings, work: &mut Vec<Work>) {
-    let width = settings.line_width;
+    let width = width_of(settings, PathKind::Support);
     let spacing = if settings.support_interface_spacing > 0.0 {
         settings.support_interface_spacing.max(width)
     } else {
@@ -3252,6 +3258,7 @@ fn widened(settings: &Settings, index: usize, width: Option<f64>) -> Cow<'_, Set
             sparse_infill_line_width: 0.0,
             solid_infill_line_width: 0.0,
             top_surface_line_width: 0.0,
+            support_line_width: 0.0,
             ..settings.clone()
         }),
         _ => Cow::Borrowed(settings),
@@ -6132,6 +6139,52 @@ mod tests {
         (0..toolpaths.layers.len())
             .filter(|&i| toolpaths.layers[i].paths.iter().any(|p| p.kind == kind))
             .collect()
+    }
+
+    #[test]
+    fn supports_may_have_a_width_of_their_own() {
+        let (t, _) = tee_models();
+        let settings = Settings {
+            supports: true,
+            ..Settings::default()
+        };
+        let plain = generate(&t, &settings).unwrap();
+        let wide = generate(
+            &t,
+            &Settings {
+                support_line_width: 0.6,
+                ..settings.clone()
+            },
+        )
+        .unwrap();
+        let widths = |toolpaths: &Toolpaths, kind: PathKind| {
+            let mut found: Vec<Option<f64>> = toolpaths
+                .layers
+                .iter()
+                .flat_map(|l| &l.paths)
+                .filter(|p| p.kind == kind)
+                .map(|p| p.width)
+                .collect();
+            found.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            found.dedup();
+            found
+        };
+        for kind in [PathKind::Support, PathKind::SupportInterface] {
+            assert_eq!(widths(&plain, kind), [None]);
+            assert_eq!(widths(&wide, kind), [Some(0.6)]);
+        }
+        assert_eq!(widths(&wide, PathKind::OuterWall), [None]);
+        // The interface lines lie further apart for the wider line.
+        let length = |toolpaths: &Toolpaths| -> f64 {
+            toolpaths.layers[48]
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::SupportInterface)
+                .map(Path::length)
+                .sum()
+        };
+        let ratio = length(&wide) / length(&plain);
+        assert!((ratio - 0.45 / 0.6).abs() < 0.08, "{ratio}");
     }
 
     #[test]

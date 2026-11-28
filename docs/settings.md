@@ -52,6 +52,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `sparse_infill_line_width` | 0 | mm | 0 to 1 * | Width of the lines of the sparse infill; 0 takes `line_width`. The first layer prints at `first_layer_line_width` instead, if that is set. |
 | `solid_infill_line_width` | 0 | mm | 0 to 1 * | Width of the lines of the solid infill inside the model and of the bottom surface; 0 takes `line_width`. The first layer prints at `first_layer_line_width` instead, if that is set. |
 | `top_surface_line_width` | 0 | mm | 0 to 1 * | Width of the lines of the top surfaces; 0 takes `line_width`. The first layer prints at `first_layer_line_width` instead, if that is set. |
+| `support_line_width` | 0 | mm | 0 to 1 * | Width of the lines of supports and their interface layers; 0 takes `line_width`. The first layer prints at `first_layer_line_width` instead, if that is set. |
 | `wall_loops` | 2 |  | 1 to 50 | Number of wall loops. |
 | `wall_order` | inner_outer |  | `inner_outer`, `outer_inner` | Order in which the walls of a layer are printed. |
 | `seam_position` | rear |  | `rear`, `corner`, `nearest`, `random` | Where the walls of a layer start and end. |

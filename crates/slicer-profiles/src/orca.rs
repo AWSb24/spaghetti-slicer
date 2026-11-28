@@ -140,6 +140,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "top_surface_line_width",
         Kind::Number,
     ),
+    ("support_line_width", "support_line_width", Kind::Number),
     ("wall_loops", "wall_loops", Kind::Number),
     ("only_one_wall_top", "only_one_wall_top", Kind::Flag),
     (

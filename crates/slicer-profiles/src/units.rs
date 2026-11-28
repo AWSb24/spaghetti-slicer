@@ -51,6 +51,7 @@
     ("sparse_infill_line_width", "mm"),
     ("solid_infill_line_width", "mm"),
     ("top_surface_line_width", "mm"),
+    ("support_line_width", "mm"),
     ("wall_loops", ""),
     ("wall_order", ""),
     ("seam_position", ""),

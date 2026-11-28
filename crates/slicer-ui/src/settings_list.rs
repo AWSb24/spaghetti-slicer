@@ -50,6 +50,7 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                     "sparse_infill_line_width",
                     "solid_infill_line_width",
                     "top_surface_line_width",
+                    "support_line_width",
                 ],
             ),
             ("Seam", &["seam_position"]),
