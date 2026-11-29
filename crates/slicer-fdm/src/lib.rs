@@ -1436,7 +1436,9 @@ pub fn generate_plate_with_own_settings(
             .map(|(area, _)| support_travel_area(area, &slices[index], settings));
         let support = support.as_ref();
         let flags = travels_inside(&layers[index], &slices[index], support);
-        let routes = if settings.avoid_crossing_walls {
+        // Without `avoid_crossing_walls` only the travels between support
+        // pieces go round (over supports and model), to save retractions.
+        let routes = if settings.avoid_crossing_walls || support.is_some() {
             combed(&layers[index], &slices[index], support, &flags, settings)
         } else {
             Vec::new()
@@ -1699,21 +1701,29 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>) {
                 push_lines(vec![line], kind, 0.0, position, paths);
             }
         }
-        Work::Islands(mut islands, kind, min_length) => {
+        Work::Islands(mut islands, kind, min_length, retraction) => {
+            let mut group = None;
             while !islands.is_empty() {
                 // The first of the nearest ones, so ties resolve the same
-                // way on every run.
+                // way on every run; one of another group than the one just
+                // printed counts `retraction` farther.
                 let mut best = (0, f64::INFINITY);
-                for (i, (loops, lines)) in islands.iter().enumerate() {
+                for (i, (of, loops, lines)) in islands.iter().enumerate() {
+                    let extra = if group.is_some() && *of == group {
+                        0.0
+                    } else {
+                        retraction
+                    };
                     let ends = lines.iter().flatten();
                     for &p in loops.iter().flatten().chain(ends) {
-                        let d = distance(*position, p);
+                        let d = distance(*position, p) + extra;
                         if d < best.1 {
                             best = (i, d);
                         }
                     }
                 }
-                let (loops, lines) = islands.remove(best.0);
+                let (of, loops, lines) = islands.remove(best.0);
+                group = of;
                 push_loops(
                     loops,
                     kind,
@@ -2026,7 +2036,10 @@ fn purge_fill(
 /// travel stays straight. The way keeps a quarter line width inside the
 /// outline, over the outer wall at most. With `support` (see
 /// [`support_travel_area`]) a travel from one support piece to another
-/// goes round inside that instead.
+/// goes round inside that instead. Without `avoid_crossing_walls` only
+/// travels from one support piece to another are routed, and only where
+/// the way round is longer than the straight line by no more than
+/// [`retraction_travel`].
 fn combed(
     layer: &Layer,
     slice: &Shapes,
@@ -2034,7 +2047,9 @@ fn combed(
     inside: &[bool],
     settings: &Settings,
 ) -> Vec<Option<Vec<Point>>> {
-    let region = polygon::offset(slice, -0.25 * settings.line_width);
+    let region = settings
+        .avoid_crossing_walls
+        .then(|| polygon::offset(slice, -0.25 * settings.line_width));
     let mut routes = vec![None];
     for (index, pair) in layer.paths.windows(2).enumerate() {
         let (previous, path) = (&pair[0], &pair[1]);
@@ -2049,8 +2064,21 @@ fn combed(
             {
                 let pieces = previous.kind == PathKind::Support && path.kind == PathKind::Support;
                 match support {
-                    Some(area) if pieces => comb::route(area, from, to),
-                    _ => comb::route(&region, from, to),
+                    Some(area) if pieces && settings.avoid_crossing_walls => {
+                        comb::route(area, from, to)
+                    }
+                    // Without it only a way no longer than the travel
+                    // that a retraction takes as long as.
+                    Some(area) if pieces => comb::route(area, from, to).filter(|corners| {
+                        let mut way = vec![from];
+                        way.extend_from_slice(corners);
+                        way.push(to);
+                        let length: f64 = way.windows(2).map(|w| distance(w[0], w[1])).sum();
+                        length <= distance(from, to) + retraction_travel(settings)
+                    }),
+                    _ => region
+                        .as_ref()
+                        .and_then(|region| comb::route(region, from, to)),
                 }
             }
             _ => None,
@@ -2257,10 +2285,8 @@ fn even_out(flags: &mut [bool], lengths: &[f64], hangs: bool) {
 /// its outer wall. With `support` (where support travels may go, see
 /// [`support_travel_area`]) also support paths reached without leaving the
 /// supports and the model, such as the lines inside the loop of a branch or
-/// column, or the next branch beyond the model.
-// ponytail: without `avoid_crossing_walls` a support travel is checked as
-// a straight line, not routed along the supports; one across the waist of
-// two branches that just merged, or round a hole, retracts.
+/// column, or the next branch beyond the model. Support travels that leave
+/// them go round inside them where that is short (see [`combed`]).
 fn travels_inside(layer: &Layer, slice: &Shapes, support: Option<&Shapes>) -> Vec<bool> {
     // The first path of a layer is reached from the layer below.
     let mut flags = vec![false];
@@ -2535,10 +2561,13 @@ enum Work {
     /// Line segments printed in the given order and direction, each a path
     /// of its own, and their kind.
     Ordered(Vec<[Point; 2]>, PathKind),
-    /// Islands, each with its loops and the line segments inside them,
-    /// their kind and the shortest loop worth printing. The nearest island
-    /// comes next, its loops first and then its lines.
-    Islands(Vec<(Vec<Contour>, Vec<[Point; 2]>)>, PathKind, f64),
+    /// Islands, each with the group it belongs to (`None`: alone), its
+    /// loops and the line segments inside them, their kind, the shortest
+    /// loop worth printing and the travel in mm that a retraction takes as
+    /// long as. The nearest island comes next, its loops first and then
+    /// its lines; one of another group than the island just printed counts
+    /// as that much farther away, since the travel to it retracts.
+    Islands(Vec<Island>, PathKind, f64, f64),
     /// Work whose lines are thicker than the layer: sparse infill combined
     /// over several layers, thick bridges. The height of all of them in mm.
     Combined(Vec<Work>, f64),
@@ -2631,6 +2660,9 @@ struct SharedWork {
     interface: Vec<Work>,
 }
 
+/// An island of [`Work::Islands`]: its group, its loops and its lines.
+type Island = (Option<usize>, Vec<Contour>, Vec<[Point; 2]>);
+
 /// Generates what a layer prints for the whole model, whatever extruder its
 /// parts take: skirt and brim on the first layer, and supports. With
 /// `interface_loops` the loop around a support piece that lies (nearly)
@@ -2702,20 +2734,35 @@ fn shared_work(
         // Piece by piece (a branch of a tree, a column of grid supports),
         // every one with its lines right after its loop, instead of all
         // loops and then all lines: the pieces are toured once, not twice.
+        // Pieces joined by the supports and the model of the layer (see
+        // `support_travel_area`) are a group: the travels between them need
+        // no retraction, so the next piece is one of the same group unless
+        // one of another group is nearer by more than the travel that a
+        // retraction (pulling back and pushing forward) takes as long as.
+        let groups = support_travel_area(area, &slices[index], settings);
+        let retraction = retraction_travel(settings);
         let islands = inner
             .iter()
             .map(|shape| {
+                let group = shape
+                    .first()
+                    .and_then(|outline| outline.first())
+                    .and_then(|&p| {
+                        groups
+                            .iter()
+                            .position(|group| point_inside(std::slice::from_ref(group), p))
+                    });
                 let shape = vec![shape.clone()];
                 let mut own = simplified(&shape);
                 // Loops given to the interface above stay there.
                 own.retain(|contour| loops.contains(contour));
-                (own, hatch(&shape))
+                (group, own, hatch(&shape))
             })
-            .filter(|(own, lines)| !own.is_empty() || !lines.is_empty())
+            .filter(|(_, own, lines)| !own.is_empty() || !lines.is_empty())
             .collect();
         shared
             .support
-            .push(Work::Islands(islands, PathKind::Support, width));
+            .push(Work::Islands(islands, PathKind::Support, width, retraction));
         interface_work(
             &polygon::intersection(&inner, dense),
             index,
@@ -2742,6 +2789,22 @@ fn support_travel_area(support: &Shapes, slice: &Shapes, settings: &Settings) ->
     let gap = 0.5 * (support_xy_distance(settings) + 0.5 * settings.line_width);
     let joined = polygon::offset(&polygon::union(support, slice), gap);
     polygon::offset(&joined, -gap)
+}
+
+/// How far the nozzle travels in the time a retraction takes (pulling the
+/// filament back and pushing it forward again), in mm: what a way round
+/// that saves the retraction may cost.
+// ponytail: z hop and wipe are not counted, and it is the retraction of
+// the plate, not one that an extruder or a height range may have.
+fn retraction_travel(settings: &Settings) -> f64 {
+    let deretraction_speed = if settings.deretraction_speed > 0.0 {
+        settings.deretraction_speed
+    } else {
+        settings.retraction_speed
+    };
+    settings.travel_speed
+        * settings.retraction_length
+        * (1.0 / settings.retraction_speed + 1.0 / deretraction_speed)
 }
 
 /// Whether at most a tenth of `shape` lies outside `area`.
@@ -3741,7 +3804,7 @@ fn shell_layers(heights: &[f64], index: usize, settings: &Settings) -> Option<(u
 }
 
 /// Whether `point` lies inside the shapes (even-odd).
-pub(crate) fn point_inside(shapes: &Shapes, point: Point) -> bool {
+pub(crate) fn point_inside(shapes: &[polygon::Shape], point: Point) -> bool {
     let mut inside = false;
     for contour in shapes.iter().flatten() {
         for (i, &p) in contour.iter().enumerate() {
@@ -6275,6 +6338,76 @@ mod tests {
         let (across, inside, beside) = travels(&tree);
         assert!(across > 0 && inside > 0, "{across} {inside}");
         assert!(beside > 0, "{beside}");
+    }
+
+    #[test]
+    fn support_travels_go_round_over_the_model_without_avoid_crossing_walls() {
+        // Without `avoid_crossing_walls` a travel from one branch to
+        // another whose straight line leaves the supports and the model
+        // still goes round over them instead of retracting, if that takes
+        // no longer than the retraction; travels of the model stay
+        // straight.
+        let (t, _) = tee_models();
+        let settings = Settings {
+            supports: true,
+            support_style: SupportStyle::Tree,
+            ..Settings::default()
+        };
+        assert!(!settings.avoid_crossing_walls);
+        let toolpaths = generate(&t, &settings).unwrap();
+        let mut routed = 0;
+        for layer in &toolpaths.layers {
+            for pair in layer.paths.windows(2) {
+                let (previous, path) = (&pair[0], &pair[1]);
+                if path.travel.is_empty() {
+                    continue;
+                }
+                assert!(previous.kind == PathKind::Support && path.kind == PathKind::Support);
+                assert!(path.travel_inside);
+                let from = if previous.closed {
+                    previous.points[0]
+                } else {
+                    previous.points[previous.points.len() - 1]
+                };
+                let mut way = vec![from];
+                way.extend_from_slice(&path.travel);
+                way.push(path.points[0]);
+                let length: f64 = way.windows(2).map(|w| distance(w[0], w[1])).sum();
+                let straight = distance(from, path.points[0]);
+                assert!(length <= straight + retraction_travel(&settings) + 1e-9);
+                routed += 1;
+            }
+        }
+        assert!(routed > 0);
+        // 150 mm/s travel, 0.8 mm retraction at 35 mm/s both ways.
+        assert!((retraction_travel(&settings) - 150.0 * 1.6 / 35.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn support_islands_of_one_group_follow_one_another() {
+        // Three branches in a row, 4 mm apart; the first and the last are
+        // joined over the model (group 0), the middle one stands alone in
+        // the air. A retraction takes as long as 7 mm of travel, so the
+        // last one comes before the middle one; without retraction the
+        // nearest comes next.
+        let ring = |x: f64| vec![[x, 0.0], [x + 1.0, 0.0], [x + 1.0, 1.0], [x, 1.0]];
+        let order = |retraction: f64| {
+            let islands = vec![
+                (Some(0), vec![ring(0.0)], Vec::new()),
+                (None, vec![ring(4.0)], Vec::new()),
+                (Some(0), vec![ring(8.0)], Vec::new()),
+            ];
+            let mut paths = Vec::new();
+            let mut position = [0.0, 0.0];
+            let work = Work::Islands(islands, PathKind::Support, 0.1, retraction);
+            push_work(work, &mut position, &mut paths);
+            paths
+                .iter()
+                .map(|path| path.points[0][0].floor() as i32 / 4)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(7.0), [0, 2, 1]);
+        assert_eq!(order(0.0), [0, 1, 2]);
     }
 
     /// The T of `supports_stand_under_overhangs`, and the same with a base
