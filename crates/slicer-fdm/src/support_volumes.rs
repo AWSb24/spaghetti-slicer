@@ -24,17 +24,16 @@ pub enum SupportVolumeKind {
 
 /// A support blocker or enforcer of an object: a mesh that is not printed.
 /// It reaches only the overhangs of its own object; where a blocker and an
-/// enforcer overlap, the blocker counts. Branches of tree supports keep
-/// out of every blocker, except straight below the overhangs of other
-/// objects that get supports.
+/// enforcer overlap, the blocker counts. Still no support of any object
+/// passes through a blocker: overhangs of other objects whose column would
+/// reach it get none, and branches of tree supports keep out of it.
 // ponytail: an overhang counts as inside a volume where the volume covers
 // it on the layer of the overhang (and, for blockers, on any layer below
 // it), not by the volume of the support under it; a column that stands on
 // the model above a blocker is left out too. Which object an overhang
 // belongs to is told by the outlines of the other objects near the volume
 // (cut on their own, 0.05 mm wider): where objects overlap, the overlap
-// counts as theirs. Columns under other objects' overhangs pass straight
-// through a blocker.
+// counts as theirs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SupportVolume {
     /// Blocker or enforcer.
