@@ -34,6 +34,7 @@
     ("support_interface_fan_speed", "%"),
     ("min_layer_time", "s"),
     ("min_print_speed", "mm/s"),
+    ("max_volumetric_speed", "mm³/s"),
     ("pressure_advance", ""),
     ("filament_colours", ""),
     ("filament_type", ""),

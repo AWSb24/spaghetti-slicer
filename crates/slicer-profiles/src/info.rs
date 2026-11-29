@@ -38,7 +38,7 @@ pub struct SettingInfo {
 
 /// Every unit a setting can have; empty for none.
 pub const UNITS: &[&str] = &[
-    "", "mm", "mm²", "mm/s", "mm/s²", "mm³", "%", "°C", "°C/s", "°", "s", "g/cm³", "px",
+    "", "mm", "mm²", "mm/s", "mm/s²", "mm³", "mm³/s", "%", "°C", "°C/s", "°", "s", "g/cm³", "px",
 ];
 
 /// Every setting in the order of [`Settings`](crate::Settings), generated
@@ -108,6 +108,8 @@ mod tests {
                     Some("%")
                 } else if text.contains("°C per second") {
                     Some("°C/s")
+                } else if text.contains("mm³/s") {
+                    Some("mm³/s")
                 } else if text.contains("mm/s²") {
                     Some("mm/s²")
                 } else if text.contains("in mm/s") || key.ends_with("_speed") {

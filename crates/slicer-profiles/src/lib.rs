@@ -264,6 +264,11 @@ pub struct Settings {
     pub min_layer_time: f64,
     /// Slowest speed in mm/s that `min_layer_time` slows extrusion down to.
     pub min_print_speed: f64,
+    /// Most filament in mm³/s the hot end can melt: every extruding move is
+    /// slowed down so that its line (width times height, with the flow of
+    /// bridges, ironing and `flow_ratio`) takes no more volume per second.
+    /// 0 sets no limit.
+    pub max_volumetric_speed: f64,
     /// Pressure advance (linear advance) factor written at the start of the
     /// print: `M900 K` for Marlin, `SET_PRESSURE_ADVANCE` for Klipper. 0
     /// leaves the printer's own value.
@@ -844,6 +849,7 @@ impl Default for Settings {
             support_interface_fan_speed: -1.0,
             min_layer_time: 0.0,
             min_print_speed: 10.0,
+            max_volumetric_speed: 0.0,
             pressure_advance: 0.0,
             filament_colours: String::new(),
             filament_type: String::new(),
@@ -1809,6 +1815,12 @@ impl Settings {
             ("xy_hole_compensation", self.xy_hole_compensation, -2.0, 2.0),
             ("min_layer_time", self.min_layer_time, 0.0, 600.0),
             ("min_print_speed", self.min_print_speed, 1.0, 1000.0),
+            (
+                "max_volumetric_speed",
+                self.max_volumetric_speed,
+                0.0,
+                1000.0,
+            ),
             ("pressure_advance", self.pressure_advance, 0.0, 2.0),
             (
                 "elephant_foot_compensation",
