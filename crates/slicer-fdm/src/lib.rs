@@ -718,11 +718,16 @@ pub fn generate_plate_with_own_settings(
     let negative_list = own.negatives;
     // A raft takes the skirt and replaces brim and elephant foot
     // compensation: the model's first layer lies on the raft, not the bed.
+    // A draft shield goes on up around the raft.
     let raft_settings = settings;
     let on_raft;
     let settings = if settings.raft_layers > 0 {
         on_raft = Settings {
-            skirt_loops: 0,
+            skirt_loops: if settings.draft_shield {
+                settings.skirt_loops
+            } else {
+                0
+            },
             brim_width: 0.0,
             elephant_foot_compensation: 0.0,
             ..settings.clone()
@@ -1111,9 +1116,9 @@ pub fn generate_plate_with_own_settings(
     let first_width = (settings.first_layer_line_width > 0.0 && settings.raft_layers == 0)
         .then_some(settings.first_layer_line_width);
     let skirt = Skirt::plan(&slices, &supports, settings);
-    let geometry = parallel_map(slices.len(), |index| {
+    let mut geometry = parallel_map(slices.len(), |index| {
         if stopped() {
-            return (Vec::new(), false);
+            return (Vec::new(), false, 0);
         }
         progress.advance();
         let layer_plate = widened(settings, index, first_width);
@@ -1125,6 +1130,9 @@ pub fn generate_plate_with_own_settings(
             interface_loops,
             &skirt,
         );
+        // Skirt and brim lead the work of `extruder`, to be laid around the
+        // prime tower or the raft once those are known.
+        let adhesion = shared.adhesion.len();
         let mut groups = vec![(extruder, shared.adhesion)];
         if support_tool == extruder && interface_tool == extruder {
             groups[0].1.extend(shared.support);
@@ -1158,7 +1166,7 @@ pub fn generate_plate_with_own_settings(
             if groups.len() > 1 {
                 groups.retain(|(_, work)| !work.is_empty());
             }
-            return (groups, thin);
+            return (groups, thin, adhesion);
         }
         let mut thin = false;
         for (r, (e, number, group, region)) in regions.iter().enumerate() {
@@ -1181,7 +1189,7 @@ pub fn generate_plate_with_own_settings(
             add_work(&mut groups, *e, with_widths(work, layer_settings));
         }
         groups.retain(|(_, work)| !work.is_empty());
-        (groups, thin)
+        (groups, thin, adhesion)
     });
     if stopped() {
         return Err(FdmError::Cancelled);
@@ -1190,7 +1198,7 @@ pub fn generate_plate_with_own_settings(
     // follow in ascending order.
     let mut tool = extruder;
     let mut orders: Vec<Vec<u32>> = Vec::new();
-    for (groups, _) in &geometry {
+    for (groups, _, _) in &geometry {
         let mut order: Vec<u32> = groups.iter().map(|(e, _)| *e).collect();
         if let Some(at) = order.iter().position(|&e| e == tool) {
             order[..=at].rotate_right(1);
@@ -1199,6 +1207,41 @@ pub fn generate_plate_with_own_settings(
         orders.push(order);
     }
     let tower = PrimeTower::plan(&orders, &heights, settings, plate_settings.flow_ratio);
+    // The raft goes under everything the first layer prints.
+    let mut first: Vec<&Shapes> = vec![&slices[0]];
+    first.extend(supports.first().map(|(area, _)| area));
+    first.extend(tower.as_ref().map(|tower| &tower.footprint));
+    let raft_footprint = match raft_settings.raft_layers {
+        0 => Shapes::new(),
+        _ => raft::footprint(&first, raft_settings),
+    };
+    // The skirt and the draft shield go around the prime tower too, and a
+    // draft shield on a raft around the raft (whose lowest layer prints the
+    // skirt around it instead of the model's first layer).
+    let skirt_base = if !raft_footprint.is_empty() {
+        Some((&raft_footprint, None, skirt.around.clone()))
+    } else if let Some(tower) = &tower {
+        let mut around = skirt.around.clone();
+        around.extend(tower.footprint.iter().flatten().flatten());
+        let support = supports.first().map(|(area, _)| area);
+        Some((&slices[0], support.filter(|area| !area.is_empty()), around))
+    } else {
+        None
+    };
+    if let Some((base, support, around)) = &skirt_base {
+        for (index, (groups, _, adhesion)) in geometry.iter_mut().enumerate() {
+            if *adhesion == 0 {
+                continue;
+            }
+            let Some((_, work)) = groups.iter_mut().find(|(e, _)| *e == extruder) else {
+                continue;
+            };
+            let layer_plate = widened(settings, index, first_width);
+            let mut laid = Vec::new();
+            adhesion_work(base, *support, around, index == 0, &layer_plate, &mut laid);
+            work.splice(..*adhesion, laid);
+        }
+    }
     if let Some(tower) = &tower
         && slices[..tower.layers]
             .iter()
@@ -1244,7 +1287,7 @@ pub fn generate_plate_with_own_settings(
         .into_iter()
         .zip(orders)
         .enumerate()
-        .map(|(index, ((mut groups, mut thin), order))| {
+        .map(|(index, ((mut groups, mut thin, _), order))| {
             let mut paths = Vec::new();
             if stopped() {
                 groups.clear();
@@ -1392,10 +1435,7 @@ pub fn generate_plate_with_own_settings(
     }
     // The raft goes under everything the first layer prints; the layers of
     // the model and their supports move up onto it.
-    let mut first: Vec<&Shapes> = vec![&slices[0]];
-    first.extend(supports.first().map(|(area, _)| area));
-    first.extend(tower.as_ref().map(|tower| &tower.footprint));
-    if let Some(raft) = raft::build(&first, raft_settings, extruder) {
+    if let Some(raft) = raft::build(&raft_footprint, &skirt.around, raft_settings, extruder) {
         for layer in &mut layers {
             layer.z += lift;
         }
@@ -1668,8 +1708,7 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>) {
 /// stretch of a zig-zag through the square, as long as its purge volume
 /// for the change it follows; the zig-zag is as sparse as the sum of the
 /// purges of the layer needs ([`purge_fill`]).
-// ponytail: the skirt does not go around the tower, and a layer without
-// tool changes stays solid.
+// ponytail: a layer without tool changes stays solid.
 struct PrimeTower {
     /// The square on the bed.
     footprint: Shapes,
@@ -7568,6 +7607,82 @@ mod tests {
         let plain = skirts(&Settings::default());
         assert!(span(&shield[0]) > span(&plain[0]) + 9.0);
         assert_eq!(reach(&shield[0]), reach(&shield[shield.len() - 1]));
+    }
+
+    /// The largest X and Y the skirt reaches on every layer, `None` without.
+    fn skirt_reach(toolpaths: &Toolpaths) -> Vec<Option<(f64, f64)>> {
+        toolpaths
+            .layers
+            .iter()
+            .map(|l| {
+                let points = l.paths.iter().filter(|p| p.kind == PathKind::Skirt);
+                points.flat_map(|p| p.points.iter()).fold(None, |reach, p| {
+                    let (x, y) = reach.unwrap_or((f64::MIN, f64::MIN));
+                    Some((x.max(p[0]), y.max(p[1])))
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn skirt_and_draft_shield_go_around_the_prime_tower() {
+        // Cubes at X 95..125, the tower 15 mm wide at X and Y 190.
+        let mut settings = Settings {
+            extruder_count: 2,
+            skirt_height: 2,
+            ..Settings::default()
+        };
+        let outside = 197.5 + settings.skirt_distance;
+        let reach = skirt_reach(&generate(&two_cubes(10.0, 2.0), &settings).unwrap());
+        let (x, y) = reach[0].unwrap();
+        assert!(x > outside && y > outside, "{x} {y}");
+        assert_eq!(reach[0], reach[1]);
+        assert!(reach[2..].iter().all(Option::is_none));
+        // Without a tool change there is no tower to go around.
+        let cube = Mesh::cuboid(10.0, 10.0, 2.0);
+        let single = skirt_reach(&generate(&cube, &settings).unwrap());
+        let one = Settings {
+            extruder_count: 1,
+            ..settings.clone()
+        };
+        assert_eq!(single, skirt_reach(&generate(&cube, &one).unwrap()));
+        // A draft shield goes around it up to the top.
+        settings.draft_shield = true;
+        let shield = skirt_reach(&generate(&two_cubes(10.0, 2.0), &settings).unwrap());
+        assert!(shield.iter().all(|r| *r == reach[0]), "{shield:?}");
+        // On a raft, which lies under the tower too, around the raft.
+        settings.raft_layers = 2;
+        let rafted = skirt_reach(&generate(&two_cubes(10.0, 2.0), &settings).unwrap());
+        let (x, _) = rafted[0].unwrap();
+        assert!(x > outside + settings.raft_expansion, "{x}");
+        assert!(rafted.iter().all(|r| *r == rafted[0]), "{rafted:?}");
+    }
+
+    #[test]
+    fn a_draft_shield_goes_up_from_the_raft() {
+        let rafted = Settings {
+            raft_layers: 3,
+            ..Settings::default()
+        };
+        // Only the raft's lowest layer has the skirt.
+        let plain = skirt_reach(&generate(&mushroom(), &rafted).unwrap());
+        assert!(plain[0].is_some() && plain[1..].iter().all(Option::is_none));
+        // A shield goes up from it through raft and model, the same loops on
+        // every layer, around the slab higher up that sticks out 5 mm beyond
+        // the column and 3.5 mm beyond the raft.
+        let shield = skirt_reach(
+            &generate(
+                &mushroom(),
+                &Settings {
+                    draft_shield: true,
+                    ..rafted
+                },
+            )
+            .unwrap(),
+        );
+        assert!(shield.iter().all(|r| *r == shield[0]), "{shield:?}");
+        let (wide, _) = shield[0].unwrap();
+        assert!((wide - plain[0].unwrap().0 - 3.5).abs() < 0.1, "{shield:?}");
     }
 
     #[test]

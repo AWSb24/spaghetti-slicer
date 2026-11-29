@@ -3588,6 +3588,8 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
     fn tool_changes_purge_their_flush_volumes_into_the_tower() {
         let mut settings = Settings::default();
         settings.extruder_count = 2;
+        // Without a skirt, which goes around the tower and would differ.
+        settings.skirt_loops = 0;
         settings.prime_tower_width = 40.0;
         settings.prime_tower_x = 160.0;
         settings.prime_tower_y = 160.0;

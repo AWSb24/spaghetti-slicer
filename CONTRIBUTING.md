@@ -81,6 +81,7 @@ All three must pass. New behaviour needs a test.
 | Thin walls and gap fill | Centre line by shrinking a region and averaging its two sides; skip test by Steiner's formula for parallel sets; own design |
 | Folded walls in regions one to two lines wide | Morphological opening (shrink, then grow back) of a wall's centre area finds where its loop's sides lie closer than a line; textbook mathematical morphology (Serra), own design |
 | XY compensation of outlines and holes | Offsetting outer contours and holes separately after slicing; own design |
+| Skirt and draft shield around the prime tower and on a raft | Orca's user documentation of skirt and prime tower (no option for the tower found, so it is always included); the shield standing on the raft's skirt through raft and model own design |
 | Raft | Adhesion aid as described in slicer user documentation (base, sparse and solid layers under the model, a gap above); layer plan, densities and footprint own design |
 | Line widths per line type | Setting names as in Orca's user documentation and profiles of the user; wall offsets and spacing own design |
 | Brim types and ears | Setting names and values as in Orca's user documentation; holes from the outline less the slice, ears as discs at the sharpest point of every corner own design |
