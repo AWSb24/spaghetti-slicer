@@ -11,12 +11,13 @@ use crate::{DEGENERATE_HEIGHT, ObjectRange};
 
 /// Process settings that an object on the plate may set for itself,
 /// overriding the plate's: walls and their seam, top and bottom shells,
-/// sparse infill, whether it gets supports, the speeds of its walls,
-/// infill, bridges, overhangs and ironing, its fan, flow ratio, and the
-/// retraction, wipe and Z hop after its lines. Everything else, among it
-/// the layer heights, line width, skirt, brim, the shape and speed of
-/// supports, the first layer speed, travel, the shortest travel that
-/// retracts and the minimum layer time, stays the same for the whole
+/// sparse infill, whether it gets supports, the speeds and accelerations
+/// of its walls, infill, top surfaces and bridges, the speeds of its
+/// overhangs and ironing, its fan, flow ratio, and the retraction, wipe
+/// and Z hop after its lines. Everything else, among it the layer heights,
+/// line width, skirt, brim, the shape and speed of supports, the speed and
+/// acceleration of the first layer and of travel, the shortest travel
+/// that retracts and the minimum layer time, stays the same for the whole
 /// plate.
 pub const OBJECT_SETTINGS: &[&str] = &[
     "wall_loops",
@@ -50,6 +51,11 @@ pub const OBJECT_SETTINGS: &[&str] = &[
     "overhang_speed",
     "overhang_speed_full",
     "ironing_speed",
+    "outer_wall_acceleration",
+    "inner_wall_acceleration",
+    "top_surface_acceleration",
+    "infill_acceleration",
+    "bridge_acceleration",
     "fan_speed",
     "bridge_fan_speed",
     "overhang_fan_speed",
@@ -69,9 +75,9 @@ pub const OBJECT_SETTINGS: &[&str] = &[
 /// Settings that an object may also set for a range of its height (see
 /// [`HeightRange`]): all of [`OBJECT_SETTINGS`] (walls and their seam, top
 /// and bottom shells, sparse infill, whether it gets supports, and the
-/// speeds, fan, flow ratio and retraction that the G-code writer takes for
-/// every path by its object and layer, see [`crate::Toolpaths::settings_on`])
-/// and the layer height.
+/// speeds, accelerations, fan, flow ratio and retraction that the G-code
+/// writer takes for every path by its object and layer, see
+/// [`crate::Toolpaths::settings_on`]) and the layer height.
 ///
 /// Layers are shared by the whole plate, so the layer height of a range
 /// sets the height of the layers of every object there (see
@@ -112,6 +118,11 @@ pub const RANGE_SETTINGS: &[&str] = &[
     "overhang_speed",
     "overhang_speed_full",
     "ironing_speed",
+    "outer_wall_acceleration",
+    "inner_wall_acceleration",
+    "top_surface_acceleration",
+    "infill_acceleration",
+    "bridge_acceleration",
     "fan_speed",
     "bridge_fan_speed",
     "overhang_fan_speed",
@@ -457,10 +468,10 @@ impl Group {
 }
 
 /// `settings` with the values an object may set for itself that only the
-/// G-code writer uses taken from `values`: speeds, fan, flow ratio and
-/// retraction. They change how the writer prints the lines of an object
-/// (and whether its overhanging walls are slowed down), not where the
-/// lines go.
+/// G-code writer uses taken from `values`: speeds, accelerations, fan,
+/// flow ratio and retraction. They change how the writer prints the
+/// lines of an object (and whether its overhanging walls are slowed
+/// down), not where the lines go.
 fn with_writer_values(settings: &Settings, values: &Settings) -> Settings {
     Settings {
         outer_wall_speed: values.outer_wall_speed,
@@ -474,6 +485,11 @@ fn with_writer_values(settings: &Settings, values: &Settings) -> Settings {
         overhang_speed: values.overhang_speed,
         overhang_speed_full: values.overhang_speed_full,
         ironing_speed: values.ironing_speed,
+        outer_wall_acceleration: values.outer_wall_acceleration,
+        inner_wall_acceleration: values.inner_wall_acceleration,
+        top_surface_acceleration: values.top_surface_acceleration,
+        infill_acceleration: values.infill_acceleration,
+        bridge_acceleration: values.bridge_acceleration,
         fan_speed: values.fan_speed,
         bridge_fan_speed: values.bridge_fan_speed,
         overhang_fan_speed: values.overhang_fan_speed,
@@ -534,12 +550,12 @@ fn layout_values(range: &Settings, object: &Settings) -> Settings {
 
 /// The settings of every object (`own[i]` over `plate` for object `i`, the
 /// plate's without) for [`crate::Toolpaths::object_settings`], and those
-/// of the height ranges `ranges[i]` of the objects whose speeds, fan, flow
-/// or retraction differ from those of their object, for
-/// [`crate::Toolpaths::range_settings`]. The table is empty if every object
-/// prints with the plate's speeds, fan, flow and retraction, the list if
-/// no range changes them; both are empty in vase mode, which leaves the
-/// settings of objects out.
+/// of the height ranges `ranges[i]` of the objects whose speeds,
+/// accelerations, fan, flow or retraction differ from those of their
+/// object, for [`crate::Toolpaths::range_settings`]. The table is empty if
+/// every object prints with the plate's speeds, accelerations, fan, flow
+/// and retraction, the list if no range changes them; both are empty in
+/// vase mode, which leaves the settings of objects out.
 pub(crate) fn speed_table(
     count: usize,
     own: &[Option<Settings>],
@@ -653,12 +669,12 @@ pub fn apply_object_orca(own: &mut Settings, values: &[(String, String)]) -> Vec
 /// of the first object, and for every object the index of its settings.
 /// Object `i` has `own[i]` if given, otherwise the plate's, and the height
 /// ranges `ranges[i]` (none if the slice is shorter); ranges that change
-/// nothing are left out. Speeds, fan, flow and retraction do not count:
-/// every group and range has the plate's, and the G-code writer takes
-/// those of every object and range from [`speed_table`], so objects and
-/// ranges that differ only in them are laid out exactly as if they did
-/// not. Nor does the layer height of a range, which the layers of the
-/// whole plate follow ([`layer_height_ranges`]).
+/// nothing are left out. Speeds, accelerations, fan, flow and retraction
+/// do not count: every group and range has the plate's, and the G-code
+/// writer takes those of every object and range from [`speed_table`], so
+/// objects and ranges that differ only in them are laid out exactly as if
+/// they did not. Nor does the layer height of a range, which the layers
+/// of the whole plate follow ([`layer_height_ranges`]).
 pub(crate) fn groups(
     count: usize,
     own: &[Option<Settings>],
@@ -1344,6 +1360,11 @@ mod tests {
             overhang_speed: 25.0,
             overhang_speed_full: 26.0,
             ironing_speed: 27.0,
+            outer_wall_acceleration: 500.0,
+            inner_wall_acceleration: 1000.0,
+            top_surface_acceleration: 800.0,
+            infill_acceleration: 3000.0,
+            bridge_acceleration: 600.0,
             fan_speed: 30.0,
             bridge_fan_speed: 40.0,
             overhang_fan_speed: 50.0,
@@ -1362,6 +1383,8 @@ mod tests {
             brim_width: 5.0,
             first_layer_speed: 10.0,
             travel_speed: 100.0,
+            travel_acceleration: 5000.0,
+            first_layer_acceleration: 300.0,
             ..Settings::default()
         };
         let mixed = object_settings(&plate, &own).values();

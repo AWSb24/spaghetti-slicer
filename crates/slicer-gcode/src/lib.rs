@@ -764,6 +764,9 @@ struct Writer<'a> {
     commands: Vec<Command>,
     /// Acceleration the G-code set last in mm/s², if it set any.
     accel: Option<f64>,
+    /// Whether accelerations per line type are written: the plate, an
+    /// object or a height range sets one ([`accelerations_set`]).
+    accelerations: bool,
 }
 
 /// G-code the writer writes between its moves that the estimate reads.
@@ -871,6 +874,7 @@ impl<'a> Writer<'a> {
             trail: self.trail.clone(),
             commands: Vec::new(),
             accel: self.accel,
+            accelerations: self.accelerations,
         }
     }
 
@@ -1018,7 +1022,8 @@ impl<'a> Writer<'a> {
     /// over the part. `inside` says that it does, where a little oozing
     /// does no harm and retraction is skipped.
     fn travel(&mut self, via: &[Point], to: Point, inside: bool) {
-        self.set_accel(travel_acceleration(self.settings));
+        let accel = travel_acceleration(self.settings);
+        self.set_accel(self.accelerations.then_some(accel));
         if inside {
             for &corner in via {
                 self.go(corner);
@@ -1531,7 +1536,8 @@ fn write_layer(
         }
         // `slow` stretches the speeds of all paths alike.
         let speed = slowed(speed_of(own, path, index), slow, settings);
-        w.set_accel(path_acceleration(settings, path.kind, index));
+        let accel = path_acceleration(own, path.kind, index);
+        w.set_accel(w.accelerations.then_some(accel));
         if let Some(from) = rise_from {
             // Z climbs in proportion to the length gone round.
             let mut corners: Vec<Point> = path.points.clone();
@@ -1754,16 +1760,18 @@ fn slowed(speed: f64, slow: f64, settings: &Settings) -> f64 {
 ///
 /// The paths of objects with settings of their own
 /// ([`Toolpaths::object_settings`]) print with their speeds (except on the
-/// first layer), fan (`M106` only where the value changes) and flow ratio,
-/// and the travel after one of their paths retracts, wipes and lifts as
-/// its object says; the filament then goes forward again by as much and
-/// as fast as it was pulled back. On the layers of a height range of an
+/// first layer), accelerations per line type (except on a first layer
+/// with `first_layer_acceleration`), fan (`M106` only where the value
+/// changes) and flow ratio, and the travel after one of their paths
+/// retracts, wipes and lifts as its object says; the filament then goes
+/// forward again by as much and as fast as it was pulled back. On the layers of a height range of an
 /// object with values of its own ([`Toolpaths::range_settings`]) those of
 /// the range count instead ([`Toolpaths::settings_on`]). Everything else
 /// prints with `settings`.
 // ponytail: the slowdown for `min_layer_time`, the shortest travel that
-// retracts, bridge and ironing flow and the speed of travel and wipe stay
-// the plate's; `fan_layer_time` of an object goes by the time of the whole
+// retracts, bridge and ironing flow, the speed of travel and wipe and the
+// acceleration of travel (also from one object to the next) stay the
+// plate's; `fan_layer_time` of an object goes by the time of the whole
 // layer, not of the object's part of it.
 pub fn write_gcode(toolpaths: &Toolpaths, settings: &Settings) -> Result<Output, GcodeError> {
     write_gcode_with_progress(toolpaths, settings, &Progress::new())
@@ -1805,9 +1813,12 @@ pub fn path_speed(settings: &Settings, kind: PathKind, layer: usize) -> f64 {
     }
 }
 
-/// Whether the settings ask for accelerations per line type, which are
-/// then written to the G-code.
-fn accelerations_written(settings: &Settings) -> bool {
+/// Whether `settings` ask for accelerations per line type. If the plate's
+/// or those of some object or height range do, accelerations are written
+/// to the G-code for every path and travel, by the settings of the path
+/// ([`path_acceleration`]) and the plate's for travel
+/// ([`travel_acceleration`]).
+fn accelerations_set(settings: &Settings) -> bool {
     [
         settings.outer_wall_acceleration,
         settings.inner_wall_acceleration,
@@ -1831,14 +1842,14 @@ fn or_default(settings: &Settings, value: f64) -> f64 {
 }
 
 /// Acceleration in mm/s² a path of `kind` is printed with on layer `layer`
-/// (counted from 0), if the settings ask for accelerations per line type.
-// ponytail: the plate's accelerations for every object.
-pub fn path_acceleration(settings: &Settings, kind: PathKind, layer: usize) -> Option<f64> {
-    if !accelerations_written(settings) {
-        return None;
-    }
+/// (counted from 0) by `settings`, the settings of the path's object and
+/// height range ([`Toolpaths::settings_on`]): `first_layer_acceleration`
+/// on the first layer if set, otherwise that of its line type, or
+/// `acceleration` for 0. `first_layer_acceleration` and `acceleration`
+/// are the plate's, as no object sets them.
+pub fn path_acceleration(settings: &Settings, kind: PathKind, layer: usize) -> f64 {
     if layer == 0 && settings.first_layer_acceleration > 0.0 {
-        return Some(settings.first_layer_acceleration);
+        return settings.first_layer_acceleration;
     }
     let value = match kind {
         PathKind::OuterWall | PathKind::OverhangWall | PathKind::OverhangWallFull => {
@@ -1852,13 +1863,14 @@ pub fn path_acceleration(settings: &Settings, kind: PathKind, layer: usize) -> O
         PathKind::Bridge => settings.bridge_acceleration,
         _ => 0.0,
     };
-    Some(or_default(settings, value))
+    or_default(settings, value)
 }
 
-/// Acceleration of travel moves in mm/s², if the settings ask for
-/// accelerations per line type.
-fn travel_acceleration(settings: &Settings) -> Option<f64> {
-    accelerations_written(settings).then(|| or_default(settings, settings.travel_acceleration))
+/// Acceleration of travel moves in mm/s² by the plate's `settings`, for
+/// every travel alike, also from one object to the next: travel belongs
+/// to no object.
+fn travel_acceleration(settings: &Settings) -> f64 {
+    or_default(settings, settings.travel_acceleration)
 }
 
 /// Speed in mm/s at which `path` is printed on layer `layer` (counted
@@ -1916,6 +1928,9 @@ pub fn write_gcode_with_progress(
         trail: Vec::new(),
         commands: Vec::new(),
         accel: None,
+        accelerations: std::iter::once(settings)
+            .chain(toolpaths.own_settings())
+            .any(accelerations_set),
     };
     if settings.emit_machine_limits {
         w.out.push_str(&machine_limits(settings));
@@ -4261,6 +4276,58 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         let ratio = right / left;
         let expected = own.outer_wall_speed / settings.outer_wall_speed;
         assert!((ratio - expected).abs() < 0.01, "{ratio}");
+    }
+
+    #[test]
+    fn objects_accelerate_their_outer_walls_by_their_own_settings() {
+        let objects = [house(20.0), house(140.0)];
+        let settings = Settings::default();
+        let own = Settings {
+            outer_wall_acceleration: 500.0,
+            ..Settings::default()
+        };
+        let plain = write_gcode(&plate(&objects, &[], &settings), &settings).unwrap();
+        assert!(!plain.gcode.contains("M204"));
+        let toolpaths = plate(&objects, &[None, Some(own)], &settings);
+        let tuned = write_gcode(&toolpaths, &settings).unwrap();
+        // The acceleration in force for every move by line type, left of
+        // X = 100 (the first house) and right of it (the second).
+        let (mut accel, mut kind, mut x) = (None, "", 0.0);
+        let mut seen = std::collections::BTreeMap::new();
+        for line in tuned.gcode.lines() {
+            if let Some(rest) = line.strip_prefix("M204 S") {
+                accel = rest.parse::<f64>().ok();
+            } else if let Some(name) = line.strip_prefix(";TYPE:") {
+                kind = name;
+            }
+            let Some(to) = word(line, 'X') else { continue };
+            let what = if word(line, 'E').is_some_and(|e| e > 0.0) {
+                kind
+            } else {
+                "travel"
+            };
+            seen.entry((what, x < 100.0 && to < 100.0))
+                .or_insert_with(Vec::new)
+                .push(accel);
+            x = to;
+        }
+        let all = |what: &str, left: bool, want: f64| {
+            let got = &seen[&(what, left)];
+            assert!(
+                got.iter().all(|&a| a == Some(want)),
+                "{what} {left}: {got:?}"
+            );
+        };
+        all("Outer wall", false, 500.0);
+        // Everything else keeps the plate's, also travel between the
+        // houses.
+        all("Outer wall", true, settings.acceleration);
+        all("Inner wall", true, settings.acceleration);
+        all("Inner wall", false, settings.acceleration);
+        all("travel", true, settings.acceleration);
+        all("travel", false, settings.acceleration);
+        // The estimate follows the slower walls.
+        assert!(tuned.stats.print_time_s > plain.stats.print_time_s);
     }
 
     #[test]

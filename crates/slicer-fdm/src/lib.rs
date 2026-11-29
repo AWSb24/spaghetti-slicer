@@ -257,16 +257,16 @@ pub struct Toolpaths {
     /// a layer no higher than the one before it starts the next object.
     pub layers: Vec<Layer>,
     /// The settings of every object on the plate, counted like
-    /// [`Path::object`], where an object prints with speeds, fan, flow
-    /// ratio or retraction of its own (see [`OBJECT_SETTINGS`]); empty if
-    /// every object prints with the plate's. Every path of an object then
-    /// has its object set.
+    /// [`Path::object`], where an object prints with speeds,
+    /// accelerations, fan, flow ratio or retraction of its own (see
+    /// [`OBJECT_SETTINGS`]); empty if every object prints with the
+    /// plate's. Every path of an object then has its object set.
     pub object_settings: Vec<Settings>,
     /// The settings of height ranges of objects (see [`HeightRange`]) whose
-    /// speeds, fan, flow ratio or retraction differ from those of their
-    /// object, in the order of the objects and their ranges; empty if no
-    /// range changes them. Every path of an object then has its object
-    /// set.
+    /// speeds, accelerations, fan, flow ratio or retraction differ from
+    /// those of their object, in the order of the objects and their
+    /// ranges; empty if no range changes them. Every path of an object
+    /// then has its object set.
     pub range_settings: Vec<ObjectRange>,
 }
 
@@ -282,8 +282,8 @@ pub struct ObjectRange {
     /// Height above the bed where the range ends, in millimetres: the
     /// range holds the layers whose middle lies lower.
     pub to: f64,
-    /// The settings of the object with the speeds, fan, flow ratio and
-    /// retraction of the range.
+    /// The settings of the object with the speeds, accelerations, fan,
+    /// flow ratio and retraction of the range.
     pub settings: Settings,
 }
 
@@ -654,10 +654,10 @@ pub struct OwnSettings<'a> {
 /// count). A height range belongs to the region of its object on every
 /// layer, so top and bottom shells are found across the borders of ranges
 /// as without them: a range does not start or end a surface. The speeds,
-/// fan, flow ratio and retraction of a range reach only the G-code writer
-/// ([`Toolpaths::range_settings`], looked up by object and layer with
-/// [`Toolpaths::settings_on`]). Objects without ranges, or with ranges that
-/// change nothing, print exactly as with
+/// accelerations, fan, flow ratio and retraction of a range reach only the
+/// G-code writer ([`Toolpaths::range_settings`], looked up by object and
+/// layer with [`Toolpaths::settings_on`]). Objects without ranges, or with
+/// ranges that change nothing, print exactly as with
 /// [`generate_plate_with_object_settings`]. Vase mode leaves the ranges
 /// out like the settings of objects.
 ///
