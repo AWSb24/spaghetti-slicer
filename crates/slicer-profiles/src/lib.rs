@@ -117,6 +117,21 @@ pub enum SeamPosition {
     Random,
 }
 
+/// Which closed wall loops start and end in a scarf joint (see
+/// `seam_slope_min_length`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SeamSlopeType {
+    /// None: every loop starts and ends at one point at the height of its
+    /// layer.
+    None,
+    /// The outer walls around the outside of the parts, not those of the
+    /// holes.
+    External,
+    /// The outer walls around the outside and in the holes.
+    All,
+}
+
 /// Shape of the supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -350,6 +365,29 @@ pub struct Settings {
     pub wall_order: WallOrder,
     /// Where the walls of a layer start and end.
     pub seam_position: SeamPosition,
+    /// Scarf joint seam: which closed wall loops start low and rise to the
+    /// height of their layer over `seam_slope_min_length` with the flow
+    /// growing in proportion to the height above the layer below, and at
+    /// their end go over that ramp again with the flow shrinking, so that
+    /// the two ends overlap like a scarf joint and no seam shows. Never on
+    /// the first layer or in vase mode.
+    pub seam_slope_type: SeamSlopeType,
+    /// Height in millimetres above the layer below where the ramp of a
+    /// scarf joint starts; 0 starts on the layer below, the layer height or
+    /// more turns the ramp off.
+    pub seam_slope_start_height: f64,
+    /// Length in millimetres of the ramp of a scarf joint along the loop,
+    /// at most the whole loop; 0 turns the scarf joint off.
+    pub seam_slope_min_length: f64,
+    /// Number of equal steps the ramp of a scarf joint is divided into; the
+    /// flow follows the height from step to step.
+    pub seam_slope_steps: u32,
+    /// Whether closed inner walls also get a scarf joint, as
+    /// `seam_slope_type` says for the outer walls.
+    pub seam_slope_inner_walls: bool,
+    /// Highest speed in mm/s on the ramp of a scarf joint and where the end
+    /// of the loop goes over it again; 0 keeps the speed of the wall.
+    pub scarf_joint_speed: f64,
     /// Whether top surfaces get only the outer wall: where nothing of the
     /// model lies on the layer above, the inner walls give way to the top
     /// surface, which reaches out to the outer wall. Strips narrower than
@@ -865,6 +903,12 @@ impl Default for Settings {
             wall_loops: 2,
             wall_order: WallOrder::InnerOuter,
             seam_position: SeamPosition::Rear,
+            seam_slope_type: SeamSlopeType::None,
+            seam_slope_start_height: 0.0,
+            seam_slope_min_length: 20.0,
+            seam_slope_steps: 10,
+            seam_slope_inner_walls: false,
+            scarf_joint_speed: 0.0,
             only_one_wall_top: false,
             min_width_top_surface: 0.0,
             avoid_crossing_walls: false,
@@ -1608,6 +1652,25 @@ impl Settings {
                 0.0,
                 100.0,
             ),
+            (
+                "seam_slope_start_height",
+                self.seam_slope_start_height,
+                0.0,
+                10.0,
+            ),
+            (
+                "seam_slope_min_length",
+                self.seam_slope_min_length,
+                0.0,
+                1000.0,
+            ),
+            (
+                "seam_slope_steps",
+                f64::from(self.seam_slope_steps),
+                1.0,
+                1000.0,
+            ),
+            ("scarf_joint_speed", self.scarf_joint_speed, 0.0, 1000.0),
             ("raft_layers", f64::from(self.raft_layers), 0.0, 20.0),
             ("raft_expansion", self.raft_expansion, 0.0, 50.0),
             (

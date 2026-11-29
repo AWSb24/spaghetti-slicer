@@ -196,6 +196,28 @@ const MAPPING: &[(&str, &str, Kind)] = &[
             ("random", "random"),
         ]),
     ),
+    (
+        "seam_slope_type",
+        "seam_slope_type",
+        Kind::Choice(&[("none", "none"), ("external", "external"), ("all", "all")]),
+    ),
+    (
+        "seam_slope_start_height",
+        "seam_slope_start_height",
+        Kind::Number,
+    ),
+    (
+        "seam_slope_min_length",
+        "seam_slope_min_length",
+        Kind::Number,
+    ),
+    ("seam_slope_steps", "seam_slope_steps", Kind::Number),
+    (
+        "seam_slope_inner_walls",
+        "seam_slope_inner_walls",
+        Kind::Flag,
+    ),
+    ("scarf_joint_speed", "scarf_joint_speed", Kind::Number),
     ("skirt_loops", "skirt_loops", Kind::Number),
     ("skirt_distance", "skirt_distance", Kind::Number),
     ("skirt_height", "skirt_height", Kind::Number),
