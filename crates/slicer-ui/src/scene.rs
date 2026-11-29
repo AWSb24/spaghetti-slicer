@@ -441,6 +441,7 @@ mod tests {
             travel: Vec::new(),
             hanging: false,
             overhang: 0,
+            loop_length: None,
         }
     }
 

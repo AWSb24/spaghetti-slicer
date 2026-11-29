@@ -2061,6 +2061,39 @@ layer_height = 0.1";
     }
 
     #[test]
+    fn modifier_infill_on_a_wider_first_layer_is_laid_for_its_width() {
+        // Without bottom layers the first layer has sparse infill; inside a
+        // modifier around the whole cube it has the modifier's density and
+        // is laid for the wider line, exactly as if the cube had it.
+        let settings = Settings {
+            skirt_loops: 0,
+            bottom_layers: 0,
+            first_layer_line_width: 0.8,
+            ..Settings::default()
+        };
+        let objects = [cube(20.0)];
+        let around = modifier([5.0, 35.0, -1.0], 40.0, &settings, "infill_density = 40.0");
+        let (toolpaths, _) =
+            slice_modifiers(&objects, &[vec![around]], Placement::AsGiven, &settings);
+        let dense = Settings {
+            infill_density: 40.0,
+            ..settings.clone()
+        };
+        let (plain, _) = slice(&objects, &[], &dense);
+        let sparse = |toolpaths: &Toolpaths| -> Vec<crate::Path> {
+            toolpaths.layers[0]
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::SparseInfill)
+                .cloned()
+                .collect()
+        };
+        assert!(!sparse(&plain).is_empty());
+        assert_eq!(sparse(&toolpaths), sparse(&plain));
+        assert!(sparse(&toolpaths).iter().all(|p| p.width == Some(0.8)));
+    }
+
+    #[test]
     fn modifiers_follow_their_object_when_it_is_centred() {
         let settings = Settings {
             skirt_loops: 0,

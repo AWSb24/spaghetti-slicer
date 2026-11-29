@@ -2113,7 +2113,9 @@ fn travel_acceleration(settings: &Settings) -> f64 {
 /// Speed in mm/s at which `path` is printed on layer `layer` (counted
 /// from 0): that of its overhang band ([`Path::overhang`]) where that has
 /// a speed, otherwise that of its kind ([`path_speed`]); for a small wall
-/// loop no faster than `small_perimeter_speed`.
+/// loop no faster than `small_perimeter_speed`. The pieces that overhang
+/// speeds cut a loop into count as that loop ([`Path::loop_length`]),
+/// overhanging ones too, and keep their overhang speed where it is slower.
 pub fn speed_of(settings: &Settings, path: &Path, layer: usize) -> f64 {
     let band = settings.overhang_band_speed(path.overhang);
     let speed = if band > 0.0 && layer > 0 {
@@ -2121,11 +2123,20 @@ pub fn speed_of(settings: &Settings, path: &Path, layer: usize) -> f64 {
     } else {
         path_speed(settings, path.kind, layer)
     };
-    let wall = matches!(path.kind, PathKind::OuterWall | PathKind::InnerWall);
+    let wall = matches!(
+        path.kind,
+        PathKind::OuterWall
+            | PathKind::InnerWall
+            | PathKind::OverhangWall
+            | PathKind::OverhangWallFull
+    );
+    let length = match path.closed {
+        true => Some(path.length()),
+        false => path.loop_length,
+    };
     let small = settings.small_perimeter_speed > 0.0
         && wall
-        && path.closed
-        && path.length() <= 2.0 * PI * settings.small_perimeter_threshold;
+        && length.is_some_and(|l| l <= 2.0 * PI * settings.small_perimeter_threshold);
     if small {
         speed.min(settings.small_perimeter_speed)
     } else {
@@ -2706,6 +2717,7 @@ mod tests {
             travel: Vec::new(),
             hanging: false,
             overhang: 0,
+            loop_length: None,
         };
         let mut settings = Settings::default();
         let small = square(5.0, PathKind::OuterWall, true);
@@ -2726,6 +2738,40 @@ mod tests {
         // Never faster than the wall's own speed.
         settings.small_perimeter_speed = 500.0;
         assert_eq!(speed_of(&settings, &small, 3), settings.outer_wall_speed);
+
+        // The pieces an overhang cuts a small loop into still count as
+        // small, overhanging ones too; those of a large loop do not.
+        settings.small_perimeter_speed = 15.0;
+        settings.overhang_speed = 10.0;
+        let piece = |kind: PathKind, loop_length: f64| Path {
+            loop_length: Some(loop_length),
+            ..square(5.0, kind, false)
+        };
+        assert_eq!(
+            speed_of(&settings, &piece(PathKind::OuterWall, 20.0), 3),
+            15.0
+        );
+        assert_eq!(
+            speed_of(&settings, &piece(PathKind::InnerWall, 20.0), 3),
+            15.0
+        );
+        let large = piece(PathKind::OuterWall, 40.0);
+        assert_eq!(speed_of(&settings, &large, 3), settings.outer_wall_speed);
+        // The overhang speed stays where it is slower, and the small speed
+        // where that is.
+        let hanging = piece(PathKind::OverhangWall, 20.0);
+        assert_eq!(speed_of(&settings, &hanging, 3), 10.0);
+        settings.overhang_speed = 25.0;
+        assert_eq!(speed_of(&settings, &hanging, 3), 15.0);
+        // Likewise with the speed of an overhang band.
+        settings.overhang_3_4_speed = 8.0;
+        let band = Path {
+            overhang: 3,
+            ..piece(PathKind::OuterWall, 20.0)
+        };
+        assert_eq!(speed_of(&settings, &band, 3), 8.0);
+        settings.overhang_3_4_speed = 40.0;
+        assert_eq!(speed_of(&settings, &band, 3), 15.0);
     }
 
     #[test]

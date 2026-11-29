@@ -234,6 +234,11 @@ pub struct Path {
     /// `Settings::overhang_1_4_speed`). Only worked out where a wall has
     /// a speed for one of these bands, and 0 otherwise.
     pub overhang: u8,
+    /// For an open piece of a closed wall that the overhang speeds cut up:
+    /// the length in millimetres of that wall, so that its pieces still
+    /// print as a small loop (see `Settings::small_perimeter_speed`).
+    /// `None` for every other path.
+    pub loop_length: Option<f64>,
 }
 
 impl Path {
@@ -1181,7 +1186,8 @@ pub fn generate_plate_with_own_settings(
         if regions.is_empty() {
             let lines = lightning_lines(0, index);
             let layer_settings = &widened(single.at(z), index, first_width);
-            let inside = objects::modifiers_at(&modifiers, 0, index, z, layer_settings);
+            let inside = objects::modifiers_at(&modifiers, 0, index, z, single.at(z));
+            let inside = widened_modifiers(inside, index, first_width);
             let (work, thin) = region_work(
                 &slices,
                 &slices,
@@ -1204,7 +1210,8 @@ pub fn generate_plate_with_own_settings(
             }
             let lines = lightning_lines(r, index);
             let layer_settings = &widened(group.at(z), index, first_width);
-            let inside = objects::modifiers_at(&modifiers, *number, index, z, layer_settings);
+            let inside = objects::modifiers_at(&modifiers, *number, index, z, group.at(z));
+            let inside = widened_modifiers(inside, index, first_width);
             let (work, region_thin) = region_work(
                 region,
                 &slices,
@@ -1485,8 +1492,6 @@ pub fn generate_plate_with_own_settings(
     }
     // The writer extrudes the wider lines of the first layer by their width.
     // The prime tower keeps its lines.
-    // ponytail: sparse infill of modifiers on the first layer (only without
-    // bottom layers) is spaced for `line_width` and printed wider.
     if let (Some(width), Some(first)) = (first_width, layers.first_mut()) {
         for path in &mut first.paths {
             if path.kind != PathKind::PrimeTower && path.width.is_none() {
@@ -2289,6 +2294,12 @@ fn split_overhangs(
             travel: Vec::new(),
             hanging: false,
             overhang,
+            // The pieces of a closed wall know how long it was; those of
+            // an open one what it knew.
+            loop_length: match path.closed {
+                true => Some(path.length()),
+                false => path.loop_length,
+            },
         };
         let mut run = vec![corners[0]];
         let mut kind = kinds[0];
@@ -2309,6 +2320,93 @@ fn split_overhangs(
         out.push(piece(run, kind));
     }
     changed.then_some(out)
+}
+
+/// The pieces of inner walls that a top surface cut back (see
+/// `only_one_wall_top`), each with the number of its wall, joined into
+/// longer open lines. Where the walls end at the edge of the top surface,
+/// the end of a piece of wall k lies about a line width from that of wall
+/// k + 1 or k - 1: such ends at most `reach` apart are linked by a short
+/// extruded move along that edge, when it stays inside `within`, so that
+/// the walls turn there instead of stopping and travelling. Ends of pieces
+/// of the same wall are only linked where they meet (a loop cut where it
+/// started); they are farther apart across a top surface, which the link
+/// would cross. The shortest links come first, no end gets two and no
+/// line closes on itself.
+fn join_cut_walls(
+    pieces: Vec<(usize, Vec<Point>)>,
+    reach: f64,
+    within: &Shapes,
+) -> Vec<Vec<Point>> {
+    // End 2i is the first point of piece i, end 2i + 1 its last one.
+    let end = |e: usize| {
+        let points = &pieces[e / 2].1;
+        if e.is_multiple_of(2) {
+            points[0]
+        } else {
+            points[points.len() - 1]
+        }
+    };
+    let mut links: Vec<(f64, usize, usize)> = Vec::new();
+    for a in 0..2 * pieces.len() {
+        for b in (a + 1)..2 * pieces.len() {
+            let (i, j) = (a / 2, b / 2);
+            let d = distance(end(a), end(b));
+            let neighbours = pieces[i].0.abs_diff(pieces[j].0) == 1;
+            let meet = i != j && pieces[i].0 == pieces[j].0 && d < 1e-6;
+            if meet || (neighbours && d <= reach && polygon::segment_inside(within, end(a), end(b)))
+            {
+                links.push((d, a, b));
+            }
+        }
+    }
+    links.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
+    // Which end every end is linked to, and the line every piece is part of.
+    let mut linked: Vec<Option<usize>> = vec![None; 2 * pieces.len()];
+    let mut line: Vec<usize> = (0..pieces.len()).collect();
+    let root = |line: &[usize], mut i: usize| {
+        while line[i] != i {
+            i = line[i];
+        }
+        i
+    };
+    for (_, a, b) in links {
+        let (ra, rb) = (root(&line, a / 2), root(&line, b / 2));
+        if linked[a].is_none() && linked[b].is_none() && ra != rb {
+            linked[a] = Some(b);
+            linked[b] = Some(a);
+            line[ra] = rb;
+        }
+    }
+    // Every line from one of its free ends to the other.
+    let mut done = vec![false; pieces.len()];
+    let mut joined = Vec::new();
+    for i in 0..pieces.len() {
+        let start = match (linked[2 * i], linked[2 * i + 1]) {
+            _ if done[i] => continue,
+            (None, _) => 2 * i,
+            (_, None) => 2 * i + 1,
+            _ => continue,
+        };
+        let mut points: Vec<Point> = Vec::new();
+        let mut from = Some(start);
+        while let Some(e) = from {
+            let piece = &pieces[e / 2].1;
+            done[e / 2] = true;
+            let ahead = points.len();
+            points.extend_from_slice(piece);
+            if e % 2 == 1 {
+                points[ahead..].reverse();
+            }
+            // Pieces that meet share their point.
+            if ahead > 0 && distance(points[ahead - 1], points[ahead]) < 1e-6 {
+                points.remove(ahead);
+            }
+            from = linked[e ^ 1];
+        }
+        joined.push(points);
+    }
+    joined
 }
 
 /// Narrows `inner` to where `outer` holds and evens it out there: short
@@ -3106,6 +3204,10 @@ fn region_work(
     if settings.wall_order == WallOrder::InnerOuter {
         order.reverse();
     }
+    // The pieces of the inner walls cut back for a top surface, with their
+    // wall, joined after the last inner wall is printed.
+    let last_inner = order.iter().rev().copied().find(|&k| k > 0);
+    let mut cut: Vec<(usize, Vec<Point>)> = Vec::new();
     for k in order {
         let kind = if k == 0 {
             PathKind::OuterWall
@@ -3148,14 +3250,19 @@ fn region_work(
                 pieces.extend(
                     polygon::clip_polylines(&keep, &line)
                         .into_iter()
-                        .filter(|piece| line_length(piece, false) >= width),
+                        .filter(|piece| line_length(piece, false) >= width)
+                        .map(|piece| (k, piece)),
                 );
                 false
             });
         }
         work.push(Work::Loops(loops, kind, width, settings.seam_position));
-        if !pieces.is_empty() {
-            work.push(Work::Polylines(pieces, kind, 0.0));
+        cut.extend(pieces);
+        if Some(k) == last_inner && !cut.is_empty() {
+            // Within the outer wall.
+            let within = polygon::offset(slice, -edge(1));
+            let joined = join_cut_walls(std::mem::take(&mut cut), 2.0 * width, &within);
+            work.push(Work::Polylines(joined, kind, 0.0));
         }
         if k == 0 && !thin_lines.is_empty() {
             work.push(Work::Centred(std::mem::take(&mut thin_lines), kind));
@@ -3550,6 +3657,26 @@ fn widened(settings: &Settings, index: usize, width: Option<f64>) -> Cow<'_, Set
             ..settings.clone()
         }),
         _ => Cow::Borrowed(settings),
+    }
+}
+
+/// The parts of a layer inside modifiers with their settings (see
+/// [`objects::modifiers_at`]), each `widened` like the layer: on the first
+/// layer their lines are laid for `width` too, which they are printed with.
+fn widened_modifiers(
+    modifiers: Vec<(Shapes, Settings)>,
+    index: usize,
+    width: Option<f64>,
+) -> Vec<(Shapes, Settings)> {
+    match width {
+        Some(_) if index == 0 => modifiers
+            .into_iter()
+            .map(|(area, own)| {
+                let own = widened(&own, index, width).into_owned();
+                (area, own)
+            })
+            .collect(),
+        _ => modifiers,
     }
 }
 
@@ -4474,6 +4601,7 @@ fn push_loops(
             travel: Vec::new(),
             hanging: false,
             overhang: 0,
+            loop_length: None,
         };
         if path.length() >= width {
             *position = path.points[0];
@@ -4528,6 +4656,7 @@ fn push_lines<L: AsRef<[Point]>>(
                     travel: Vec::new(),
                     hanging: false,
                     overhang: 0,
+                    loop_length: None,
                 });
             }
         }
@@ -4578,6 +4707,7 @@ fn push_centred(
             travel: Vec::new(),
             hanging: false,
             overhang: 0,
+            loop_length: None,
         });
     }
 }
@@ -5049,6 +5179,63 @@ mod tests {
         for index in [plate_top, last] {
             assert_eq!(wide.layers[index].paths, plain.layers[index].paths);
         }
+    }
+
+    #[test]
+    fn inner_walls_cut_back_for_a_top_surface_turn_into_each_other() {
+        // A plate with a wall along its back edge: on the plate's top layer
+        // the two inner walls end at the front of the wall, where each
+        // turns into the other.
+        let mut mesh = Mesh::cuboid(20.0, 20.0, 2.0);
+        let mut back = Mesh::cuboid(20.0, 6.0, 2.0);
+        back.translate([0.0, 14.0, 2.0]);
+        mesh.merge(&back);
+        let settings = Settings {
+            wall_loops: 3,
+            only_one_wall_top: true,
+            ..Settings::default()
+        };
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let plate_top = toolpaths.layers.iter().rposition(|l| l.z < 2.001).unwrap();
+        let layer = &toolpaths.layers[plate_top];
+        let inner: Vec<&Path> = layer
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::InnerWall)
+            .collect();
+        assert_eq!(inner.len(), 1, "{inner:?}");
+        let line = inner[0];
+        assert!(!line.closed);
+        // Both of its ends and the turn lie at the front of the wall.
+        let (first, last) = (line.points[0], line.points[line.points.len() - 1]);
+        // Where the plate's outline is, wherever it was placed on the bed.
+        let near = layer
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::OuterWall)
+            .flat_map(|p| p.points.iter().map(|q| q[1]))
+            .fold(f64::INFINITY, f64::min);
+        let front = near - 0.5 * settings.line_width + 14.0;
+        for p in [first, last] {
+            assert!((p[1] - front).abs() < 1e-6, "{p:?} {front}");
+        }
+        let turns = line
+            .points
+            .windows(2)
+            .filter(|w| (w[0][1] - front).abs() < 1e-6 && (w[1][1] - front).abs() < 1e-6)
+            .map(|w| distance(w[0], w[1]))
+            .collect::<Vec<f64>>();
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert!((turns[0] - settings.line_width).abs() < 1e-6, "{turns:?}");
+        // Without the top surface the walls are loops as before.
+        let below = &toolpaths.layers[plate_top - 1];
+        assert!(
+            below
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::InnerWall)
+                .all(|p| p.closed)
+        );
     }
 
     #[test]
@@ -8128,6 +8315,29 @@ mod tests {
         }
         let (begin, last) = chain.unwrap();
         assert_eq!(begin, last);
+        // Every piece knows how long the loop it was cut from is, so that
+        // a small loop stays small (`small_perimeter_speed`).
+        let mut begin = None;
+        let (mut sum, mut known) = (0.0, Vec::new());
+        for path in after.paths.iter().filter(|p| wall(p.kind)) {
+            if path.closed {
+                assert_eq!(path.loop_length, None);
+                continue;
+            }
+            let from = *begin.get_or_insert(path.points[0]);
+            sum += path.length();
+            known.push(path.loop_length.unwrap());
+            if *path.points.last().unwrap() == from {
+                assert!(
+                    known.iter().all(|l| (l - sum).abs() < 1e-9),
+                    "{known:?} {sum}"
+                );
+                (begin, sum) = (None, 0.0);
+                known.clear();
+            }
+        }
+        assert_eq!(begin, None);
+        assert!(before.paths.iter().all(|p| p.loop_length.is_none()));
         // What hangs lies beside the column.
         let column: Vec<f64> = split.layers[first - 1]
             .paths
