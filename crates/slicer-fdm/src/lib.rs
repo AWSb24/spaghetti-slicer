@@ -3136,6 +3136,17 @@ fn sparse_infill(
     let other = HatchDirection::degrees(settings.infill_angle + turn + 90.0);
     let min_length = 0.5 * settings.line_width;
     let density = settings.infill_density / 100.0;
+    // Sparse lines overlap the innermost wall by `infill_overlap` of their
+    // own width, not of the solid infill's that the fill area is spaced for.
+    let overlap = settings.infill_overlap / 100.0;
+    let shift = (0.5 - overlap) * (width_of(settings, PathKind::SolidInfill) - width);
+    let moved;
+    let (sparse, fill_area) = if shift != 0.0 && density > 0.0 && density < 1.0 {
+        moved = along_walls(sparse, fill_area, shift);
+        (&moved.0, &moved.1)
+    } else {
+        (sparse, fill_area)
+    };
     if density > 0.0 {
         if density >= 1.0 {
             let width = width_of(settings, PathKind::SolidInfill);
@@ -3210,6 +3221,22 @@ fn sparse_infill(
             }
         }
     }
+}
+
+/// `sparse`, part of `fill_area`, with its edges along the walls moved
+/// `shift` mm out towards them (in for a negative shift), and the fill
+/// area moved alike. Its edges along the rest of the fill area (solid
+/// infill, bridges) stay.
+fn along_walls(sparse: &Shapes, fill_area: &Shapes, shift: f64) -> (Shapes, Shapes) {
+    let moved = polygon::offset(fill_area, shift);
+    let sparse = if shift > 0.0 {
+        let rest = polygon::difference(fill_area, sparse);
+        let grown = polygon::intersection(&polygon::offset(sparse, shift), &moved);
+        polygon::difference(&grown, &rest)
+    } else {
+        polygon::intersection(sparse, &moved)
+    };
+    (sparse, moved)
 }
 
 /// `contour` with a point every `fuzzy_skin_point_distance` along it, each
@@ -3368,8 +3395,8 @@ fn fill_area(slice: &Shapes, settings: &Settings) -> Shapes {
                 + f64::from(n - 1) * (width_of(settings, PathKind::InnerWall) - solid)
         }
     };
-    // ponytail: spaced for the solid infill; sparse infill of another width
-    // overlaps the walls a little more or less.
+    // Spaced for the solid infill; sparse infill of another width moves its
+    // edges along the walls (see `along_walls`).
     let inset = (walls + 0.5 - overlap) * solid + wider;
     polygon::offset(slice, -inset)
 }
@@ -7497,6 +7524,40 @@ mod tests {
         let slab = layers.iter().position(|l| l.z > 4.0 + 1e-6).unwrap();
         assert_eq!(bottom(slab), 0.0);
         assert!(extruded_length(&layers[slab], PathKind::Bridge) > 50.0);
+    }
+
+    #[test]
+    fn sparse_infill_keeps_from_the_walls_by_its_own_width() {
+        // How far the sparse infill of a middle layer of a 20 mm cube stays
+        // inside its outer wall.
+        let gap = |sparse_width: f64| -> f64 {
+            let settings = Settings {
+                sparse_infill_line_width: sparse_width,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&Mesh::cuboid(20.0, 20.0, 10.0), &settings).unwrap();
+            let layer = toolpaths.layers.iter().find(|l| l.z > 5.0).unwrap();
+            let least = |kind: PathKind| -> f64 {
+                let points = layer.paths.iter().filter(|p| p.kind == kind);
+                points
+                    .flat_map(|p| &p.points)
+                    .map(|p| p[0])
+                    .fold(f64::MAX, f64::min)
+            };
+            least(PathKind::SparseInfill) - least(PathKind::OuterWall)
+        };
+        // 15 % overlap: the edge moves by 0.35 of the difference in width.
+        let plain = gap(0.0);
+        assert!(
+            (gap(0.8) - plain - 0.35 * 0.35).abs() < 0.01,
+            "{} {plain}",
+            gap(0.8)
+        );
+        assert!(
+            (plain - gap(0.3) - 0.35 * 0.15).abs() < 0.01,
+            "{} {plain}",
+            gap(0.3)
+        );
     }
 
     #[test]
