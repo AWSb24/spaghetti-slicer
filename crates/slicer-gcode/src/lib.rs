@@ -354,7 +354,13 @@ struct Machine {
 /// r = d * sin(45°) / (1 - sin(45°)) = d / (sqrt(2) - 1), that is a
 /// deviation d = v² * (sqrt(2) - 1) / a.
 fn klipper_corners(v: f64, accel: f64) -> Corners {
-    Corners::Deviation(v * v * (2.0_f64.sqrt() - 1.0) / accel)
+    Corners::Deviation(klipper_deviation(v, accel))
+}
+
+/// Klipper's junction deviation in mm for the square corner velocity `v`
+/// (mm/s) at the acceleration `accel` (mm/s²), see [`klipper_corners`].
+fn klipper_deviation(v: f64, accel: f64) -> f64 {
+    v * v * (2.0_f64.sqrt() - 1.0) / accel
 }
 
 impl Machine {
@@ -520,12 +526,7 @@ impl Machine {
         } else {
             m.speed.min(self.velocity)
         };
-        let (default, cap) = if m.kind.is_some() {
-            (self.extruding, self.caps[0])
-        } else {
-            (self.travel, self.caps[1])
-        };
-        let mut accel = m.accel.map_or(default, |asked| asked.min(cap));
+        let mut accel = self.asked_accel(m);
         for (axis, &share) in m.axes.iter().enumerate() {
             let share = share.abs();
             if share <= 0.0 || (axis == 3 && self.klipper && !alone) {
@@ -537,9 +538,21 @@ impl Machine {
         (speed, accel)
     }
 
-    /// The highest speed (mm/s) where move `a` turns into move `b`, both
-    /// accelerating at `accel` (mm/s²); infinite when the corner does not
-    /// slow the printer.
+    /// The acceleration (mm/s²) in effect for move `m` before the limits
+    /// per axis: what the G-code set for it, at most the cap of its kind of
+    /// move, or the printer's acceleration for its kind.
+    fn asked_accel(&self, m: &Move) -> f64 {
+        let (default, cap) = if m.kind.is_some() {
+            (self.extruding, self.caps[0])
+        } else {
+            (self.travel, self.caps[1])
+        };
+        m.accel.map_or(default, |asked| asked.min(cap))
+    }
+
+    /// The highest speed (mm/s) where move `a` turns into move `b`, which
+    /// accelerate at `accel[0]` and `accel[1]` (mm/s², after the limits per
+    /// axis); infinite when the corner does not slow the printer.
     ///
     /// With a deviation d the printer is thought to go round the circle
     /// that touches both moves and passes d from the corner, at the speed
@@ -547,8 +560,17 @@ impl Machine {
     /// between the two moves at the corner (180° for going straight on),
     /// the centre lies r / sin(θ/2) from the corner, so d = r / sin(θ/2) - r
     /// and r = d * sin(θ/2) / (1 - sin(θ/2)); sin(θ/2) = sqrt((1 + u·w) / 2)
-    /// for the unit directions u of `a` and w of `b`.
-    fn corner(&self, a: &Move, b: &Move, accel: f64) -> f64 {
+    /// for the unit directions u of `a` and w of `b`. The corner takes the
+    /// slower of the two moves' a * d.
+    ///
+    /// Klipper derives d from its square corner velocity and the
+    /// acceleration in effect ([`klipper_corners`]), so each move has the d
+    /// of the acceleration the G-code set for it ([`Machine::asked_accel`]):
+    /// a 90° corner goes at the square corner velocity whatever the
+    /// acceleration, as Klipper's documentation defines it, and slower only
+    /// where a limit per axis lowers a move's acceleration below that.
+    /// Marlin's junction deviation is one d in mm for all moves.
+    fn corner(&self, a: &Move, b: &Move, accel: [f64; 2]) -> f64 {
         match self.corners {
             Corners::Jerk(jerk) => {
                 let change = distance(a.direction, b.direction);
@@ -573,7 +595,15 @@ impl Machine {
                     return f64::INFINITY;
                 }
                 let sine = half.sqrt();
-                (accel * deviation * sine / (1.0 - sine)).sqrt()
+                let deviation_of = |m: &Move| {
+                    if self.klipper {
+                        klipper_deviation(self.square_corner, self.asked_accel(m))
+                    } else {
+                        deviation
+                    }
+                };
+                let reach = (accel[0] * deviation_of(a)).min(accel[1] * deviation_of(b));
+                (reach * sine / (1.0 - sine)).sqrt()
             }
         }
     }
@@ -667,7 +697,7 @@ fn move_times(moves: &[Move], machine: &Machine) -> Vec<f64> {
     let mut junction = vec![0.0; moves.len() + 1];
     for i in 1..moves.len() {
         let ((speed_a, accel_a), (speed_b, accel_b)) = (limits[i - 1], limits[i]);
-        let corner = machine.corner(&moves[i - 1], &moves[i], accel_a.min(accel_b));
+        let corner = machine.corner(&moves[i - 1], &moves[i], [accel_a, accel_b]);
         junction[i] = speed_a.min(speed_b).min(corner);
     }
     for i in 0..moves.len() {
@@ -3008,26 +3038,29 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         let go = |x: f64, y: f64| shift([x, y, 0.0, 0.0], 10.0, 100.0, None);
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
         // A 90° corner at the acceleration: the square corner velocity.
-        let square = machine.corner(&go(1.0, 0.0), &go(0.0, 1.0), 1000.0);
+        let square = machine.corner(&go(1.0, 0.0), &go(0.0, 1.0), [1000.0; 2]);
         assert!(close(square, 5.0), "{square}");
         // Also at another acceleration of the printer.
         let fast = Settings {
             acceleration: 4000.0,
             ..klipper.clone()
         };
-        let square = Machine::of(&fast).corner(&go(1.0, 0.0), &go(0.0, -1.0), 4000.0);
+        let square = Machine::of(&fast).corner(&go(1.0, 0.0), &go(0.0, -1.0), [4000.0; 2]);
         assert!(close(square, 5.0), "{square}");
         // Wider corners are faster, sharper ones slower; straight on does not
         // slow down, turning back stops.
         let half = 0.5_f64.sqrt();
-        let wide = machine.corner(&go(1.0, 0.0), &go(half, half), 1000.0);
-        let sharp = machine.corner(&go(1.0, 0.0), &go(-half, half), 1000.0);
+        let wide = machine.corner(&go(1.0, 0.0), &go(half, half), [1000.0; 2]);
+        let sharp = machine.corner(&go(1.0, 0.0), &go(-half, half), [1000.0; 2]);
         assert!(wide > 5.0 && sharp < 5.0, "{wide} {sharp}");
         assert_eq!(
-            machine.corner(&go(1.0, 0.0), &go(1.0, 0.0), 1000.0),
+            machine.corner(&go(1.0, 0.0), &go(1.0, 0.0), [1000.0; 2]),
             f64::INFINITY
         );
-        assert_eq!(machine.corner(&go(1.0, 0.0), &go(-1.0, 0.0), 1000.0), 0.0);
+        assert_eq!(
+            machine.corner(&go(1.0, 0.0), &go(-1.0, 0.0), [1000.0; 2]),
+            0.0
+        );
         // 45° off straight on: sin(67.5°) in r = d * s / (1 - s).
         let d = 25.0 * (2.0_f64.sqrt() - 1.0) / 1000.0;
         let s = ((1.0 + half) / 2.0).sqrt();
@@ -3037,7 +3070,7 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             junction_deviation: 0.02,
             ..Settings::default()
         };
-        let square = Machine::of(&marlin).corner(&go(1.0, 0.0), &go(0.0, 1.0), 1000.0);
+        let square = Machine::of(&marlin).corner(&go(1.0, 0.0), &go(0.0, 1.0), [1000.0; 2]);
         let expected = (1000.0 * 0.02 / (2.0_f64.sqrt() - 1.0)).sqrt();
         assert!(close(square, expected), "{square} {expected}");
         // A corner with the square corner velocity is slower than one with
@@ -3049,6 +3082,53 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             ..klipper.clone()
         };
         assert!(planned_time(&corner, &Machine::of(&no_cruise)) > jerk);
+    }
+
+    #[test]
+    fn klipper_corners_follow_the_acceleration_of_the_moves() {
+        let klipper = Settings {
+            flavor: Flavor::Klipper,
+            acceleration: 1000.0,
+            square_corner_velocity: 5.0,
+            ..Settings::default()
+        };
+        let machine = Machine::of(&klipper);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let wall = |x: f64, y: f64, accel: f64| Move {
+            accel: Some(accel),
+            ..shift([x, y, 0.0, 0.05], 10.0, 100.0, Some(PathKind::OuterWall))
+        };
+        let (along, across) = (wall(1.0, 0.0, 500.0), wall(0.0, 1.0, 500.0));
+        let limits = [machine.limits(&along).1, machine.limits(&across).1];
+        assert_eq!(limits, [500.0; 2]);
+        // An outer wall at 500 mm/s² takes a 90° corner at the square corner
+        // velocity, not at that of the printer's 1000 mm/s² scaled down to
+        // 500 (5 * sqrt(0.5) = 3.5 mm/s).
+        let square = machine.corner(&along, &across, limits);
+        assert!(close(square, 5.0), "{square}");
+        // Also where the acceleration changes at the corner.
+        let faster = wall(0.0, 1.0, 3000.0);
+        let square = machine.corner(&along, &faster, [500.0, 3000.0]);
+        assert!(close(square, 5.0), "{square}");
+        // A limit per axis that lowers a move's acceleration below the one
+        // set slows the corner: v² shrinks with it.
+        let slow_x = Machine::of(&Settings {
+            max_accel_x: 250.0,
+            ..klipper.clone()
+        });
+        let limits = [slow_x.limits(&along).1, slow_x.limits(&across).1];
+        assert_eq!(limits, [250.0, 500.0]);
+        let square = slow_x.corner(&along, &across, limits);
+        assert!(close(square, 5.0 * 0.5_f64.sqrt()), "{square}");
+        // So the outer wall takes less time than with one deviation for all
+        // moves, that of the printer's acceleration (the estimate before;
+        // Marlin's junction deviation still works that way).
+        let moves = [along.clone(), across.clone(), along.clone()];
+        let before = Machine {
+            klipper: false,
+            ..machine
+        };
+        assert!(planned_time(&moves, &machine) < planned_time(&moves, &before));
     }
 
     #[test]
