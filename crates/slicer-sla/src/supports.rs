@@ -6,13 +6,16 @@
 //! allows, plus every vertex that is a local minimum of the mesh (no
 //! neighbour lower). Each point gets a support straight down to the raft: a
 //! cone from `support_tip_diameter` at the model to `support_pillar_diameter`
-//! over `support_tip_length`, then a cylinder. Neighbouring pillars that are
-//! tall enough are tied together by crossed diagonal braces at 45 degrees.
-//! Own design along the lines of the usual resin supports.
+//! over `support_tip_length`, then a cylinder. Where the model lies below a
+//! point and `support_on_build_plate_only` is off, the support stands on the
+//! model instead, on a foot that is the same cone upside down. Neighbouring
+//! pillars that are tall enough are tied together by crossed diagonal braces
+//! at 45 degrees. Own design along the lines of the usual resin supports.
 
-// ponytail: a support whose way down is blocked by the model is dropped
-// instead of standing on the model, so overhangs above other parts of the
-// model stay unsupported; so do the ceilings of hollowed cavities. Small
+// ponytail: with `support_on_build_plate_only` (the default) a support whose
+// way down is blocked by the model is dropped, so overhangs above other
+// parts of the model stay unsupported. The ceilings of hollowed cavities
+// never get supports, since cavities are cut from the layers, not the mesh. Small
 // overhang islands between grid points are only caught when they contain a
 // local minimum. Pillars are not checked against walls next to them except
 // at four points around their edge.
@@ -30,10 +33,14 @@ use crate::{SlaSettings, disc, unit_circle};
 /// support.
 const SEGMENTS: usize = 16;
 
-/// A support from the raft up to `top`, where it touches the model.
+/// A support from the raft (or from `foot` on the model) up to `top`, where
+/// it touches the model.
 struct Pillar {
     at: Point,
     top: f64,
+    /// Height of the model surface the support stands on; `None` when it
+    /// stands on the raft or the build plate.
+    foot: Option<f64>,
 }
 
 /// A diagonal strut from `from` at height `bottom` to `to` at `top`.
@@ -60,13 +67,13 @@ pub(crate) struct Structures {
 impl Structures {
     /// Finds the support points of `mesh` (already placed on the screen and
     /// raised) and lays out raft, pillars and braces. `slices` are the
-    /// model's layers; `drains` the drain holes, which supports keep clear
-    /// of.
+    /// model's layers; `drains` the centres and radii of the drain holes,
+    /// which supports keep clear of.
     pub(crate) fn build(
         mesh: &Mesh,
         slices: &[Shapes],
         settings: &SlaSettings,
-        drains: &[Point],
+        drains: &[(Point, f64)],
     ) -> Self {
         let mut structures = Structures {
             raft: Vec::new(),
@@ -90,6 +97,7 @@ impl Structures {
             let mut points: Vec<Point> = structures
                 .pillars
                 .iter()
+                .filter(|p| p.foot.is_none())
                 .flat_map(|p| disc(&structures.unit, p.at, r))
                 .collect();
             if let Some(lowest) = slices.iter().find(|s| !s.is_empty()) {
@@ -103,13 +111,22 @@ impl Structures {
         structures
     }
 
-    /// Points that need support and have a free way down to the raft.
-    fn pillars(&self, surface: &Surface, settings: &SlaSettings, drains: &[Point]) -> Vec<Pillar> {
+    /// Points that need support and have a free way down to the raft, or to
+    /// the model below them when supports may stand on it.
+    fn pillars(
+        &self,
+        surface: &Surface,
+        settings: &SlaSettings,
+        drains: &[(Point, f64)],
+    ) -> Vec<Pillar> {
         let mesh = surface.mesh;
         let spacing = settings.support_spacing;
         let (steep, _) = sin_cos_degrees(settings.support_overhang_angle);
-        // Keyed by grid cell: one point per cell, the lowest.
-        let mut points: BTreeMap<(i64, i64), [f64; 3]> = BTreeMap::new();
+        // Keyed by grid cell: one point per cell and surface, the lowest of
+        // those less than a layer apart. Points above the lowest one can
+        // only stand on the model, since that one's surface lies below.
+        let layer = self.layer_height;
+        let mut points: BTreeMap<(i64, i64), Vec<[f64; 3]>> = BTreeMap::new();
         let mut lowest_neighbour = vec![f64::INFINITY; mesh.vertices.len()];
         for (t, tri) in mesh.triangles.iter().enumerate() {
             for k in 0..3 {
@@ -138,9 +155,11 @@ impl Structures {
                 for j in cells(low[1], high[1]) {
                     let (x, y) = (i as f64 * spacing, j as f64 * spacing);
                     if let Some(z) = surface.z_at(t, x, y) {
-                        let point = points.entry((i, j)).or_insert([x, y, z]);
-                        if z < point[2] {
-                            *point = [x, y, z];
+                        let cell = points.entry((i, j)).or_default();
+                        match cell.iter_mut().find(|p| (p[2] - z).abs() < layer) {
+                            Some(point) if z < point[2] => *point = [x, y, z],
+                            Some(_) => {}
+                            None => cell.push([x, y, z]),
                         }
                     }
                 }
@@ -152,26 +171,71 @@ impl Structures {
                     (vertex[0] / spacing).round() as i64,
                     (vertex[1] / spacing).round() as i64,
                 );
-                points.entry(key).or_insert(*vertex);
+                let cell = points.entry(key).or_default();
+                let free = if settings.support_on_build_plate_only {
+                    cell.is_empty()
+                } else {
+                    cell.iter().all(|p| (p[2] - vertex[2]).abs() >= layer)
+                };
+                if free {
+                    cell.push(*vertex);
+                }
             }
         }
 
         let r = self.pillar_radius;
-        let drain_radius = settings.drain_hole_diameter / 2.0;
+        let edges = [[r, 0.0], [-r, 0.0], [0.0, r], [0.0, -r]];
         points
             .into_values()
-            .filter(|&[x, y, z]| {
-                z - self.raft_top >= self.layer_height
-                    && drains
+            .flatten()
+            .filter_map(|[x, y, z]| {
+                if z - self.raft_top < self.layer_height
+                    || drains
                         .iter()
-                        .all(|&d| distance(d, [x, y]) >= drain_radius + r)
-                    && !surface.below(x, y, z - self.layer_height)
-                    && [[r, 0.0], [-r, 0.0], [0.0, r], [0.0, -r]]
+                        .any(|&(d, drain_radius)| distance(d, [x, y]) < drain_radius + r)
+                {
+                    return None;
+                }
+                if !surface.below(x, y, z - self.layer_height)
+                    && edges
                         .iter()
                         .all(|d| !surface.below(x + d[0], y + d[1], z - self.tip_length))
+                {
+                    return Some(Pillar {
+                        at: [x, y],
+                        top: z,
+                        foot: None,
+                    });
+                }
+                if settings.support_on_build_plate_only {
+                    return None;
+                }
+                // Stand on the highest surface below, which must face up
+                // (else the point lies inside the model). The model must
+                // leave room for at least two layers of support, and around
+                // the pillar's edge nothing may stick up higher than the
+                // foot's cone.
+                let foot = surface.floor_below(x, y, z - self.layer_height)?;
+                let clear = z - foot >= 2.0 * self.layer_height
+                    && edges.iter().all(|d| {
+                        surface
+                            .highest_below(x + d[0], y + d[1], z - self.tip_length)
+                            .is_none_or(|h| h <= foot + self.tip_length)
+                    });
+                clear.then_some(Pillar {
+                    at: [x, y],
+                    top: z,
+                    foot: Some(foot),
+                })
             })
-            .map(|[x, y, z]| Pillar { at: [x, y], top: z })
             .collect()
+    }
+
+    /// Height where the straight part of a pillar begins.
+    fn base(&self, pillar: &Pillar) -> f64 {
+        pillar
+            .foot
+            .map_or(self.raft_top, |foot| foot + self.tip_length)
     }
 
     /// Crossed braces between every pillar and its nearest neighbour when
@@ -200,6 +264,15 @@ impl Structures {
         for (i, j) in pairs {
             let (a, b) = (&self.pillars[i], &self.pillars[j]);
             let top = a.top.min(b.top) - self.tip_length;
+            let base = self.base(a).max(self.base(b));
+            // Between two pillars on the raft nothing of the model may lie
+            // below the braces; next to a pillar standing on the model, the
+            // model may lie below the lowest brace.
+            let floor = if a.foot.is_none() && b.foot.is_none() {
+                f64::NEG_INFINITY
+            } else {
+                base
+            };
             let rise = distance(a.at, b.at);
             let lerp = |t: f64| {
                 [
@@ -207,15 +280,17 @@ impl Structures {
                     a.at[1] + t * (b.at[1] - a.at[1]),
                 ]
             };
-            if top - self.raft_top < settings.support_brace_height
+            if top - base < settings.support_brace_height
                 || [0.25, 0.5, 0.75].iter().any(|&t| {
                     let p = lerp(t);
-                    surface.below(p[0], p[1], top)
+                    surface
+                        .highest_below(p[0], p[1], top)
+                        .is_some_and(|h| h > floor)
                 })
             {
                 continue;
             }
-            let mut z = self.raft_top;
+            let mut z = base;
             while z + rise <= top {
                 for (from, to) in [(a.at, b.at), (b.at, a.at)] {
                     braces.push(Brace {
@@ -239,18 +314,16 @@ impl Structures {
         }
         let mut discs: Vec<Contour> = Vec::new();
         for pillar in &self.pillars {
-            let below_top = pillar.top - z;
-            let radius = if below_top < -self.tip_radius {
+            let Some(mut radius) = self.cone_radius(pillar.top - z) else {
                 continue;
-            } else if below_top <= 0.0 {
-                // Reaches a little into the model so the tip holds.
-                self.tip_radius
-            } else if below_top < self.tip_length {
-                self.tip_radius
-                    + (self.pillar_radius - self.tip_radius) * below_top / self.tip_length
-            } else {
-                self.pillar_radius
             };
+            if let Some(foot) = pillar.foot {
+                // The foot is the same cone upside down.
+                let Some(foot_radius) = self.cone_radius(z - foot) else {
+                    continue;
+                };
+                radius = radius.min(foot_radius);
+            }
             discs.push(disc(&self.unit, pillar.at, radius));
         }
         for brace in &self.braces {
@@ -267,6 +340,25 @@ impl Structures {
             return slice.clone();
         }
         union(slice, &from_oriented_loops(&discs))
+    }
+
+    /// Radius of a support `distance` mm from the end of its cone (the tip
+    /// at the model): the tip radius up to one tip radius inside the model,
+    /// widening to the pillar radius over the cone. `None` beyond that.
+    fn cone_radius(&self, distance: f64) -> Option<f64> {
+        if distance < -self.tip_radius {
+            None
+        } else if distance <= 0.0 {
+            // Reaches a little into the model so the tip holds.
+            Some(self.tip_radius)
+        } else if distance < self.tip_length {
+            Some(
+                self.tip_radius
+                    + (self.pillar_radius - self.tip_radius) * distance / self.tip_length,
+            )
+        } else {
+            Some(self.pillar_radius)
+        }
     }
 }
 
@@ -304,6 +396,51 @@ impl<'a> Surface<'a> {
         let s = (px * v[1] - py * v[0]) / d;
         let r = (u[0] * py - u[1] * px) / d;
         (s >= 0.0 && r >= 0.0 && s + r <= 1.0).then(|| a[2] + s * u[2] + r * v[2])
+    }
+
+    /// Height of the highest surface of the model under (x, y) lower than
+    /// `z`, if any.
+    fn highest_below(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+        let key = (
+            (x / self.cell).floor() as i64,
+            (y / self.cell).floor() as i64,
+        );
+        self.cells
+            .get(&key)?
+            .iter()
+            .filter_map(|&t| self.z_at(t, x, y))
+            .filter(|&height| height < z)
+            .max_by(f64::total_cmp)
+    }
+
+    /// Height of the highest surface of the model under (x, y) lower than
+    /// `z` when it faces up, so that something can stand on it.
+    fn floor_below(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+        let key = (
+            (x / self.cell).floor() as i64,
+            (y / self.cell).floor() as i64,
+        );
+        let mut highest: Option<(f64, bool)> = None;
+        for &t in self.cells.get(&key)? {
+            let Some(height) = self.z_at(t, x, y).filter(|&h| h < z) else {
+                continue;
+            };
+            let up = self.faces_up(t);
+            highest = match highest {
+                Some((h, u)) if h > height => Some((h, u)),
+                // Of touching surfaces, one facing up is enough.
+                Some((h, u)) if h == height => Some((h, u || up)),
+                _ => Some((height, up)),
+            };
+        }
+        highest.filter(|&(_, up)| up).map(|(height, _)| height)
+    }
+
+    /// Whether triangle `t` faces up (counter-clockwise seen from above).
+    fn faces_up(&self, t: usize) -> bool {
+        let [a, b, c] = self.mesh.triangles[t].map(|i| self.mesh.vertices[i as usize]);
+        let (u, v) = (sub(b, a), sub(c, a));
+        u[0] * v[1] - u[1] * v[0] > 0.0
     }
 
     /// Whether some surface of the model lies under (x, y) lower than `z`.

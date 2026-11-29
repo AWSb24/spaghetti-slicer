@@ -438,3 +438,204 @@ fn switched_off_features_leave_the_manifest_alone() {
     let keys: Vec<&String> = settings.as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 13, "{keys:?}");
 }
+
+/// The T of [`t_shape`] standing on a 20 × 4 × 2 mm slab: the arms
+/// overhang the slab, 8 mm above it.
+fn t_on_slab() -> Mesh {
+    let mut slab = Mesh::cuboid(20.0, 4.0, 2.0);
+    let mut t = t_shape();
+    t.translate([0.0, 0.0, 2.0]);
+    slab.merge(&t);
+    slab
+}
+
+/// Lit pixels of an image outside the columns of the stem of the T.
+fn beside_stem(image: &[u8]) -> Vec<usize> {
+    (0..image.len())
+        .filter(|&i| image[i] > 0 && !(935..985).contains(&(i % 1920)))
+        .collect()
+}
+
+#[test]
+fn supports_stand_on_the_model_when_allowed() {
+    let settings = SlaSettings {
+        supports: true,
+        ..coarse(0.1)
+    };
+    // Slab up to 2 mm, stem up to 12 mm, bar up to 16 mm.
+    let plate_only = slice_ok(&t_on_slab(), &settings);
+    assert_eq!(plate_only.stats.layers, 160);
+    let images: Vec<Vec<u8>> = plate_only
+        .layers
+        .iter()
+        .map(|l| decode_png(&l.png).2)
+        .collect();
+    // By default the arms above the slab get no supports.
+    assert!(
+        images[20..120]
+            .iter()
+            .all(|image| beside_stem(image).is_empty())
+    );
+
+    let on_model = SlaSettings {
+        support_on_build_plate_only: false,
+        ..settings
+    };
+    let print = slice_ok(&t_on_slab(), &on_model);
+    let images: Vec<Vec<u8>> = print.layers.iter().map(|l| decode_png(&l.png).2).collect();
+    // Under the bar (layer 119, 11.9 to 12 mm): tips on both arms.
+    let tips = beside_stem(&images[119]);
+    assert!(tips.iter().any(|&i| i % 1920 < 935), "left arm unsupported");
+    assert!(
+        tips.iter().any(|&i| i % 1920 >= 985),
+        "right arm unsupported"
+    );
+    // The supports reach down to the slab (layer 20, 2 to 2.1 mm) and stand
+    // on it with a foot as narrow as a tip; the pillar is wider.
+    let feet = beside_stem(&images[20]).len();
+    let pillars = beside_stem(&images[70]).len();
+    assert!(feet > 0 && feet * 3 < pillars, "{feet} {pillars}");
+    // Every layer between slab and bar holds the supports.
+    assert!(
+        images[20..120]
+            .iter()
+            .all(|image| !beside_stem(image).is_empty())
+    );
+    // The slab itself is unchanged.
+    assert_eq!(print.layers[10].png, plate_only.layers[10].png);
+    assert_eq!(
+        manifest(&print)["settings"]["support_on_build_plate_only"],
+        false
+    );
+}
+
+#[test]
+fn auto_orient_lays_the_t_flat() {
+    let settings = SlaSettings {
+        auto_orient: true,
+        ..coarse(0.1)
+    };
+    // Upright the arms need 64 mm² of supports and the T is 14 mm tall;
+    // lying on its 20 × 14 mm side it needs none and is 4 mm tall.
+    let print = slice_ok(&t_shape(), &settings);
+    let orientation = print.orientation.unwrap();
+    assert_eq!(
+        (orientation.rotate_x, orientation.rotate_y),
+        (90.0, 0.0),
+        "{orientation:?}"
+    );
+    assert_eq!(orientation.support_area, 0.0);
+    assert_eq!(orientation.height, 4.0);
+    assert_eq!(orientation.score, 40.0);
+    assert_eq!(print.stats.layers, 40);
+    let json = manifest(&print);
+    assert_eq!(json["model_orientation"]["rotate_x"], 90.0);
+    assert_eq!(json["settings"]["auto_orient"], true);
+    assert_eq!(
+        write_archive(&print).unwrap(),
+        write_archive(&slice_ok(&t_shape(), &settings)).unwrap()
+    );
+
+    // A cube is best as it is: the same layers as without auto_orient.
+    let cube = Mesh::cuboid(10.0, 10.0, 10.0);
+    let turned = slice_ok(&cube, &settings);
+    let orientation = turned.orientation.unwrap();
+    assert_eq!((orientation.rotate_x, orientation.rotate_y), (0.0, 0.0));
+    let plain = slice_ok(&cube, &coarse(0.1));
+    assert!(plain.orientation.is_none());
+    assert!(manifest(&plain).get("model_orientation").is_none());
+    assert_eq!(turned.layers, plain.layers);
+
+    // Raised on supports the bottom counts as overhang too: lying flat
+    // would need 120 mm² of supports (score 160), tilted it needs less.
+    let raised = SlaSettings {
+        elevation: 2.0,
+        supports: true,
+        ..settings
+    };
+    let orientation = slice_ok(&t_shape(), &raised).orientation.unwrap();
+    assert!(orientation.score < 160.0, "{orientation:?}");
+    assert!(orientation.support_area < 120.0, "{orientation:?}");
+}
+
+#[test]
+fn drain_holes_are_read_from_text() {
+    let mut settings = SlaSettings::default();
+    settings.set("drain_holes", "5,5,20,3; 1, 2, 3").unwrap();
+    assert_eq!(
+        settings.drain_holes,
+        vec![
+            DrainHole {
+                at: [5.0, 5.0, 20.0],
+                diameter: Some(3.0)
+            },
+            DrainHole {
+                at: [1.0, 2.0, 3.0],
+                diameter: None
+            }
+        ]
+    );
+    settings.validate().unwrap();
+    for bad in ["1,2", "1,2,3,0", "1,2,3,4,5", "a,b,c", "1,2,inf"] {
+        assert!(
+            matches!(
+                settings.clone().set("drain_holes", bad),
+                Err(SlaError::OutOfRange { .. })
+            ),
+            "{bad}"
+        );
+    }
+    settings.set("drain_holes", "").unwrap();
+    assert!(settings.drain_holes.is_empty());
+}
+
+#[test]
+fn drain_holes_go_where_the_user_wants_them() {
+    let cube = Mesh::cuboid(20.0, 20.0, 20.0);
+    // Raised on supports, as in `hollow_cube_has_walls_and_an_open_cavity`.
+    let automatic = SlaSettings {
+        hollow_wall: 2.0,
+        elevation: 3.0,
+        raft_thickness: 1.0,
+        supports: true,
+        ..coarse(0.2)
+    };
+    let auto_print = slice_ok(&cube, &automatic);
+    // One 3 mm hole in the top, at x = y = 5 of the model.
+    let mut wished = automatic.clone();
+    wished.set("drain_holes", "5,5,20,3").unwrap();
+    let mut warnings = Diagnostics::new();
+    let print = slice(&cube, &wished, &mut warnings).unwrap();
+    assert!(warnings.as_slice().is_empty(), "{:?}", warnings.as_slice());
+    let around = (415, 545, 235, 365);
+    let trapped = enclosed_volume(&print, around);
+    assert!(trapped < 1.0, "{trapped} mm³ trapped");
+    // The top layer lacks the 3 mm hole (177 pixels of 0.2 mm), the bottom
+    // of the model (layer 20) keeps its floor: no automatic hole.
+    let top = auto_print.layers[119].lit_pixels - print.layers[119].lit_pixels;
+    assert!((140..220).contains(&top), "{top}");
+    assert!(print.layers[20].lit_pixels > auto_print.layers[20].lit_pixels + 40);
+    // Only the cavity's upper part is opened, nothing below the top wall.
+    assert_eq!(print.layers[100].png, auto_print.layers[100].png);
+    assert_eq!(
+        manifest(&print)["settings"]["drain_holes"][0]["diameter"],
+        3.0
+    );
+
+    // A hole beside the model misses: warning, and the automatic hole
+    // drains the cavity instead.
+    let mut beside = automatic.clone();
+    beside.set("drain_holes", "30,5,20").unwrap();
+    let mut warnings = Diagnostics::new();
+    let print = slice(&cube, &beside, &mut warnings).unwrap();
+    assert!(
+        warnings
+            .as_slice()
+            .iter()
+            .any(|d| d.code == "sla.drain_hole_missed")
+    );
+    assert_eq!(
+        print.layers.iter().map(|l| &l.png).collect::<Vec<_>>(),
+        auto_print.layers.iter().map(|l| &l.png).collect::<Vec<_>>()
+    );
+}

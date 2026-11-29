@@ -136,7 +136,9 @@ enum Command {
     /// Slice an STL or 3MF model into layer images for a resin (MSLA) printer
     ///
     /// Writes a ZIP archive with one PNG per layer and a JSON manifest
-    /// (docs/sla-format.md). No supports and no hollowing yet.
+    /// (docs/sla-format.md). Supports, raft, hollowing with drain holes
+    /// (`drain_holes=x,y,z[,diameter];...` at chosen points) and automatic
+    /// orientation (`auto_orient=1`) are settings.
     SliceSla {
         /// Model file (STL or 3MF)
         input: PathBuf,
@@ -1019,11 +1021,15 @@ fn slice_sla(
     let archive = slicer_sla::write_archive(&print).map_err(|e| e.diagnostic())?;
     let output = output.unwrap_or_else(|| input.with_extension("sla.zip"));
     fs::write(&output, archive).map_err(|e| io_error("io.write", &output, &e))?;
-    Ok(json!({
+    let mut result = json!({
         "output": output.display().to_string(),
         "stats": print.stats,
         "warnings": warnings.as_slice(),
-    }))
+    });
+    if let Some(orientation) = &print.orientation {
+        result["orientation"] = json!(orientation);
+    }
+    Ok(result)
 }
 
 fn print_sla_summary(result: &serde_json::Value) {
@@ -1036,6 +1042,13 @@ fn print_sla_summary(result: &serde_json::Value) {
     let stats = &result["stats"];
     let seconds = stats["print_time_s"].as_f64().unwrap_or(0.0) as u64;
     println!("Wrote {}", result["output"].as_str().unwrap_or_default());
+    let orientation = &result["orientation"];
+    if orientation.is_object() {
+        println!(
+            "  turned:    {} deg about Y, then {} deg about X",
+            orientation["rotate_y"], orientation["rotate_x"]
+        );
+    }
     println!("  layers:    {}", stats["layers"]);
     println!(
         "  resin:     {:.2} ml",
