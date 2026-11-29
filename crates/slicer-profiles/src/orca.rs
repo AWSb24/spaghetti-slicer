@@ -233,6 +233,21 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "seam_slope_entire_loop",
         Kind::Flag,
     ),
+    (
+        "seam_slope_conditional",
+        "seam_slope_conditional",
+        Kind::Flag,
+    ),
+    (
+        "scarf_angle_threshold",
+        "scarf_angle_threshold",
+        Kind::Number,
+    ),
+    (
+        "scarf_overhang_threshold",
+        "scarf_overhang_threshold",
+        Kind::Percent,
+    ),
     ("skirt_loops", "skirt_loops", Kind::Number),
     ("skirt_distance", "skirt_distance", Kind::Number),
     ("skirt_height", "skirt_height", Kind::Number),

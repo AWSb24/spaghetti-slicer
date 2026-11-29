@@ -399,6 +399,18 @@ pub struct Settings {
     /// Whether the ramp of a scarf joint runs round the whole loop instead
     /// of `seam_slope_min_length`.
     pub seam_slope_entire_loop: bool,
+    /// Whether scarf joints go only on smooth loops, where no sharp corner
+    /// hides the seam: none of their corners sharper than
+    /// `scarf_angle_threshold` and nowhere hanging over the layer below by
+    /// more than `scarf_overhang_threshold`.
+    pub seam_slope_conditional: bool,
+    /// Sharpest corner in degrees (180 runs straight on) a loop may have
+    /// to get a scarf joint with `seam_slope_conditional`.
+    pub scarf_angle_threshold: f64,
+    /// Largest share in percent of its line width a loop may hang over the
+    /// edge of the layer below anywhere to get a scarf joint with
+    /// `seam_slope_conditional`.
+    pub scarf_overhang_threshold: f64,
     /// Whether top surfaces get only the outer wall: where nothing of the
     /// model lies on the layer above, the inner walls give way to the top
     /// surface, which reaches out to the outer wall. Strips narrower than
@@ -928,6 +940,9 @@ impl Default for Settings {
             scarf_joint_speed: 0.0,
             scarf_joint_flow_ratio: 1.0,
             seam_slope_entire_loop: false,
+            seam_slope_conditional: false,
+            scarf_angle_threshold: 155.0,
+            scarf_overhang_threshold: 40.0,
             only_one_wall_top: false,
             min_width_top_surface: 0.0,
             avoid_crossing_walls: false,
@@ -1696,6 +1711,18 @@ impl Settings {
                 self.scarf_joint_flow_ratio,
                 0.5,
                 2.0,
+            ),
+            (
+                "scarf_angle_threshold",
+                self.scarf_angle_threshold,
+                0.0,
+                180.0,
+            ),
+            (
+                "scarf_overhang_threshold",
+                self.scarf_overhang_threshold,
+                0.0,
+                100.0,
             ),
             ("raft_layers", f64::from(self.raft_layers), 0.0, 20.0),
             ("raft_expansion", self.raft_expansion, 0.0, 50.0),

@@ -229,6 +229,7 @@ mod tests {
             width: None,
             height: None,
             travel: Vec::new(),
+            hanging: false,
         }
     }
 

@@ -1350,6 +1350,36 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// The angle in degrees at the sharpest corner of the closed line through
+/// `points`, between the side coming in and the one going out: 180 where
+/// it runs straight on, 90 at the corner of a square. Sides shorter than
+/// 1e-6 mm are left out.
+// ponytail: corner by corner, so a rounded corner of many short sides
+// counts as smooth; measuring the turn over a stretch would catch it.
+fn sharpest_corner(points: &[Point]) -> f64 {
+    let mut corners: Vec<Point> = Vec::with_capacity(points.len());
+    for &p in points {
+        if corners.last().is_none_or(|&q| distance(p, q) >= 1e-6) {
+            corners.push(p);
+        }
+    }
+    while corners.len() > 1 && distance(corners[0], corners[corners.len() - 1]) < 1e-6 {
+        corners.pop();
+    }
+    let n = corners.len();
+    if n < 3 {
+        return 180.0;
+    }
+    (0..n)
+        .map(|i| {
+            let (a, b, c) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
+            let (u, v) = ([a[0] - b[0], a[1] - b[1]], [c[0] - b[0], c[1] - b[1]]);
+            let cos = (u[0] * v[0] + u[1] * v[1]) / (distance(a, b) * distance(b, c));
+            cos.clamp(-1.0, 1.0).acos().to_degrees()
+        })
+        .fold(180.0, f64::min)
+}
+
 /// The scarf joint a closed wall loop starts and ends in (see
 /// `Settings::seam_slope_type`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1372,7 +1402,8 @@ impl Scarf {
     /// `seam_slope_type` says (those around the outside run
     /// counter-clockwise, those of holes clockwise), closed inner walls
     /// also with `seam_slope_inner_walls`; never on the first layer or in
-    /// vase mode.
+    /// vase mode. With `seam_slope_conditional` only loops without a corner
+    /// sharper than `scarf_angle_threshold` that do not hang too far.
     fn of(own: &Settings, path: &Path, layer: &Layer, index: usize) -> Option<Self> {
         let wall = match path.kind {
             PathKind::OuterWall => true,
@@ -1388,6 +1419,8 @@ impl Scarf {
             || own.spiral_vase
             || path.points.len() < 3
             || drop <= 0.0
+            || own.seam_slope_conditional
+                && (path.hanging || sharpest_corner(&path.points) < own.scarf_angle_threshold)
         {
             return None;
         }
@@ -2554,6 +2587,38 @@ mod tests {
     }
 
     #[test]
+    fn conditional_scarf_joints_go_only_on_loops_without_sharp_corners() {
+        let settings = Settings {
+            seam_slope_type: SeamSlopeType::External,
+            seam_slope_conditional: true,
+            ..Settings::default()
+        };
+        // Moves that extrude while rising.
+        let rising = |mesh: &Mesh, settings: &Settings| {
+            (slice(mesh, settings).gcode.lines())
+                .filter(|l| l.starts_with("G1") && word(l, 'X').is_some())
+                .filter(|l| word(l, 'Z').is_some() && word(l, 'E').unwrap_or(0.0) > 0.0)
+                .count()
+        };
+        let round = slicer_core::primitives::cylinder(10.0, 2.0, 64);
+        let square = Mesh::cuboid(20.0, 20.0, 2.0);
+        assert!(rising(&round, &settings) > 0);
+        assert_eq!(rising(&square, &settings), 0);
+        // Corners of 90° are smooth enough below a threshold of 85°.
+        let blunt = Settings {
+            scarf_angle_threshold: 85.0,
+            ..settings.clone()
+        };
+        assert!(rising(&square, &blunt) > 0);
+        assert_eq!(
+            sharpest_corner(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]),
+            90.0
+        );
+        let hexagon = slicer_core::primitives::regular_polygon(5.0, 6);
+        assert!((sharpest_corner(&hexagon) - 120.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn small_wall_loops_print_slower() {
         let square = |side: f64, kind: PathKind, closed: bool| Path {
             kind,
@@ -2565,6 +2630,7 @@ mod tests {
             width: None,
             height: None,
             travel: Vec::new(),
+            hanging: false,
         };
         let mut settings = Settings::default();
         let small = square(5.0, PathKind::OuterWall, true);

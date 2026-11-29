@@ -92,6 +92,7 @@ fn settings_reference_is_current() {
                 | "thick_bridges"
                 | "seam_slope_inner_walls"
                 | "seam_slope_entire_loop"
+                | "seam_slope_conditional"
                 | "infill_combination"
                 | "arc_fitting"
                 | "emit_machine_limits"

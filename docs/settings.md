@@ -65,6 +65,9 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `scarf_joint_speed` | 0 | mm/s | 0 to 1000 | Highest speed in mm/s on the ramp of a scarf joint and where the end of the loop goes over it again; 0 keeps the speed of the wall. |
 | `scarf_joint_flow_ratio` | 1 |  | 0.5 to 2 | Multiplier on the material of both passes over the ramp of a scarf joint, on top of `flow_ratio`. |
 | `seam_slope_entire_loop` | false |  | `true`, `false` | Whether the ramp of a scarf joint runs round the whole loop instead of `seam_slope_min_length`. |
+| `seam_slope_conditional` | false |  | `true`, `false` | Whether scarf joints go only on smooth loops, where no sharp corner hides the seam: none of their corners sharper than `scarf_angle_threshold` and nowhere hanging over the layer below by more than `scarf_overhang_threshold`. |
+| `scarf_angle_threshold` | 155 | ° | 0 to 180 | Sharpest corner in degrees (180 runs straight on) a loop may have to get a scarf joint with `seam_slope_conditional`. |
+| `scarf_overhang_threshold` | 40 | % | 0 to 100 | Largest share in percent of its line width a loop may hang over the edge of the layer below anywhere to get a scarf joint with `seam_slope_conditional`. |
 | `only_one_wall_top` | false |  | `true`, `false` | Whether top surfaces get only the outer wall: where nothing of the model lies on the layer above, the inner walls give way to the top surface, which reaches out to the outer wall. Strips narrower than three line widths keep their walls. |
 | `min_width_top_surface` | 0 | mm | 0 to 100 | Narrowest top surface in mm that gets only the outer wall with `only_one_wall_top`; narrower strips keep their walls. 0 takes three line widths. |
 | `avoid_crossing_walls` | false |  | `true`, `false` | Whether travel moves go round holes and notches inside the part instead of crossing them over open air, which also spares their retraction. |

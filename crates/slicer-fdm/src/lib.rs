@@ -37,8 +37,8 @@ use slicer_core::polygon::{self, HatchDirection, distance};
 use slicer_core::slice::{slice_mesh, slice_mesh_reporting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
-    BrimType, InfillPattern, SeamPosition, Settings, SupportInterfacePattern, SupportStyle,
-    WallOrder,
+    BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
+    SupportStyle, WallOrder,
 };
 
 /// Difference in Y below which two points count as equally far back when
@@ -205,6 +205,11 @@ pub struct Path {
     /// previous path and the start of this one; empty for a straight move
     /// (see `Settings::avoid_crossing_walls`).
     pub travel: Vec<Point>,
+    /// Whether the closed wall hangs over the edge of the layer below by
+    /// more than `Settings::scarf_overhang_threshold` of its width
+    /// somewhere, so it gets no scarf joint; only worked out with
+    /// `Settings::seam_slope_conditional` and false otherwise.
+    pub hanging: bool,
 }
 
 impl Path {
@@ -1379,6 +1384,32 @@ pub fn generate_plate_with_own_settings(
             }
         }
     }
+    // With conditional scarf joints, closed walls that hang over the layer
+    // below too far get none; each with the settings of its object and the
+    // height range of its layer.
+    let conditional =
+        |s: &Settings| s.seam_slope_conditional && s.seam_slope_type != SeamSlopeType::None;
+    if std::iter::once(plate_settings)
+        .chain(&object_settings)
+        .chain(range_settings.iter().map(|r| &r.settings))
+        .any(conditional)
+    {
+        let marks = parallel_map(layers.len(), |index| match index {
+            0 => Vec::new(),
+            _ if layers[index].spiral => Vec::new(),
+            _ => hanging_walls(&layers[index].paths, &slices[index - 1], |path| {
+                let z = cut_heights[index];
+                let own = settings_at(&object_settings, &range_settings, path, z, plate_settings);
+                let width = path.width.unwrap_or_else(|| width_of(own, path.kind));
+                conditional(own).then(|| (own.scarf_overhang_threshold / 100.0 - 0.5) * width)
+            }),
+        });
+        for (layer, marks) in layers.iter_mut().zip(marks) {
+            for index in marks {
+                layer.paths[index].hanging = true;
+            }
+        }
+    }
     // Vase mode prints a layer flat that holds more than closed outer
     // walls: lines along parts too narrow for a wall loop, or the prime
     // tower.
@@ -2029,6 +2060,47 @@ fn combed(
     routes
 }
 
+/// Indices of the closed walls among `paths` that hang over the edge of
+/// `below`, the layer below, too far somewhere: where the middle of the
+/// line lies outside `below` grown by the distance `grow` gives for the
+/// wall (`None`: not looked at). Looked at every [`OVERHANG_STEP`] mm along
+/// the wall.
+fn hanging_walls(
+    paths: &[Path],
+    below: &Shapes,
+    grow: impl Fn(&Path) -> Option<f64>,
+) -> Vec<usize> {
+    let mut grown: Vec<(f64, Shapes)> = Vec::new();
+    let mut out = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let wall = matches!(path.kind, PathKind::OuterWall | PathKind::InnerWall);
+        let Some(by) = grow(path).filter(|_| wall && path.closed && path.points.len() >= 3) else {
+            continue;
+        };
+        let at = match grown.iter().position(|g| g.0 == by) {
+            Some(at) => at,
+            None => {
+                grown.push((by, polygon::offset(below, by)));
+                grown.len() - 1
+            }
+        };
+        let area = &grown[at].1;
+        let n = path.points.len();
+        let hangs = (0..n).any(|i| {
+            let (a, b) = (path.points[i], path.points[(i + 1) % n]);
+            let steps = (distance(a, b) / OVERHANG_STEP).ceil().max(1.0) as usize;
+            (0..steps).any(|k| {
+                let f = k as f64 / steps as f64;
+                !point_inside(area, [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
+            })
+        });
+        if hangs {
+            out.push(index);
+        }
+    }
+    out
+}
+
 /// The paths of a layer with the parts of walls whose line middle lies
 /// outside `below`, the layer below, turned into overhang walls; `None` if
 /// nothing changes. Where a wall changes between overhanging and supported
@@ -2137,6 +2209,7 @@ fn split_overhangs(
             width: path.width,
             height: path.height,
             travel: Vec::new(),
+            hanging: false,
         };
         let mut run = vec![corners[0]];
         let mut kind = kinds[0];
@@ -4268,6 +4341,7 @@ fn push_loops(
             width: None,
             height: None,
             travel: Vec::new(),
+            hanging: false,
         };
         if path.length() >= width {
             *position = path.points[0];
@@ -4320,6 +4394,7 @@ fn push_lines<L: AsRef<[Point]>>(
                     width: None,
                     height: None,
                     travel: Vec::new(),
+                    hanging: false,
                 });
             }
         }
@@ -4368,6 +4443,7 @@ fn push_centred(
             width: Some(width),
             height: None,
             travel: Vec::new(),
+            hanging: false,
         });
     }
 }
@@ -7935,6 +8011,53 @@ mod tests {
         tower.translate([15.0, 0.0, 0.0]);
         apart.merge(&tower);
         assert_eq!(ironed(&generate(&apart, &settings).unwrap()), all);
+    }
+
+    #[test]
+    fn conditional_scarf_joints_skip_walls_that_hang_too_far() {
+        let settings = Settings {
+            seam_slope_type: slicer_profiles::SeamSlopeType::External,
+            seam_slope_conditional: true,
+            ..Settings::default()
+        };
+        // A round part 4 mm high whose side leans out by `degrees` from
+        // the vertical.
+        let flared = |degrees: f64| {
+            let top = 5.0 + 4.0 * degrees.to_radians().tan();
+            slicer_core::primitives::revolve(
+                &[[0.0, 0.0], [5.0, 0.0], [top, 4.0], [0.0, 4.0]],
+                false,
+                64,
+            )
+        };
+        let hanging = |mesh: &Mesh, settings: &Settings| {
+            let toolpaths = generate(mesh, settings).unwrap();
+            let walls: Vec<bool> = toolpaths.layers[1..]
+                .iter()
+                .flat_map(|l| &l.paths)
+                .filter(|p| p.kind == PathKind::OuterWall && p.closed)
+                .map(|p| p.hanging)
+                .collect();
+            assert!(!walls.is_empty());
+            walls
+        };
+        // Leaning out 60° every layer hangs by more than 40% of the line
+        // width, leaning out 15° or standing straight never.
+        assert!(hanging(&flared(60.0), &settings).iter().all(|&h| h));
+        assert!(!hanging(&flared(15.0), &settings).iter().any(|&h| h));
+        assert!(!hanging(&flared(0.0), &settings).iter().any(|&h| h));
+        // With a threshold of 100% the line may hang half its width out.
+        let lenient = Settings {
+            scarf_overhang_threshold: 100.0,
+            ..settings.clone()
+        };
+        assert!(!hanging(&flared(45.0), &lenient).iter().any(|&h| h));
+        // Without conditional scarf joints nothing is worked out.
+        let plain = Settings {
+            seam_slope_conditional: false,
+            ..settings
+        };
+        assert!(!hanging(&flared(60.0), &plain).iter().any(|&h| h));
     }
 
     #[test]
