@@ -1029,9 +1029,18 @@ impl<'a> Writer<'a> {
                 self.go(corner);
             }
         }
-        let length = self
-            .position
-            .map_or(f64::INFINITY, |from| distance(from, to));
+        // A travel that leaves the part over corners (a hop from one island
+        // to another, see `Path::travel`) goes over them after retracting.
+        let length = self.position.map_or(f64::INFINITY, |from| {
+            let corners = if inside { &[][..] } else { via };
+            let mut last = from;
+            let mut sum = 0.0;
+            for &p in corners.iter().chain(std::iter::once(&to)) {
+                sum += distance(last, p);
+                last = p;
+            }
+            sum
+        });
         if length < 1e-4 {
             return;
         }
@@ -1041,16 +1050,21 @@ impl<'a> Writer<'a> {
         if long {
             self.wipe_and_retract();
         }
+        if hop {
+            self.move_z(self.z + self.retraction.z_hop);
+        }
+        if !inside {
+            for &corner in via {
+                self.go(corner);
+            }
+        }
         // The travel is recorded between the hop moves, where it happens,
-        // from where a wipe left the nozzle.
+        // from where a wipe or the last corner left the nozzle.
         let length = self.position.map_or(length, |from| distance(from, to));
         let direction = self
             .position
             .filter(|_| length > 0.0)
             .map(|from| [(to[0] - from[0]) / length, (to[1] - from[1]) / length]);
-        if hop {
-            self.move_z(self.z + self.retraction.z_hop);
-        }
         let f = self.feed_word(self.settings.travel_speed);
         let _ = writeln!(self.out, "G0 X{:.3} Y{:.3}{f}", to[0], to[1]);
         self.trail.clear();
@@ -3317,6 +3331,89 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         // Same material.
         assert!(
             (output.stats.filament_length_mm - slice(&tube, &plain).stats.filament_length_mm).abs()
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn travels_between_pins_in_a_hole_leave_the_part_once() {
+        // A 40 mm square tube with a 30 mm hole and nine pins standing in
+        // it, in the middle of the bed.
+        let mut mesh = Mesh::cuboid(40.0, 40.0, 2.0);
+        let mut hole = Mesh::cuboid(30.0, 30.0, 2.0);
+        hole.translate([5.0, 5.0, 0.0]);
+        hole.flip();
+        mesh.merge(&hole);
+        let mut pins = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                let (x, y) = (10.0 + 10.0 * f64::from(i), 10.0 + 10.0 * f64::from(j));
+                let mut pin = slicer_core::primitives::cylinder(2.5, 2.0, 32);
+                pin.translate([x, y, 0.0]);
+                mesh.merge(&pin);
+                pins.push([90.0 + x, 90.0 + y]);
+            }
+        }
+        // Whether a point lies on the part, a little inside its outline.
+        let on_part = |p: Point| {
+            let (x, y) = (p[0] - 90.0, p[1] - 90.0);
+            let inner = (4.95..35.05).contains(&x) && (4.95..35.05).contains(&y);
+            let tube = (0.05..39.95).contains(&x) && (0.05..39.95).contains(&y) && !inner;
+            tube || pins.iter().any(|&c| distance(p, c) < 2.45)
+        };
+        // Travels within a layer that leave the part more than once on
+        // their way, and retractions.
+        let count = |gcode: &str| {
+            let (mut crossing, mut retractions) = (0, 0);
+            let mut at: Option<Point> = None;
+            let mut left = 0;
+            for line in gcode.lines() {
+                if line.starts_with(";LAYER_CHANGE") {
+                    at = None;
+                }
+                if line.starts_with("G1 E-") {
+                    retractions += 1;
+                }
+                let (Some(x), Some(y)) = (word(line, 'X'), word(line, 'Y')) else {
+                    continue;
+                };
+                if line.starts_with("G0") {
+                    if let Some(from) = at {
+                        let steps = (distance(from, [x, y]) / 0.02).ceil().max(1.0) as usize;
+                        let mut on = on_part(from);
+                        for k in 1..=steps {
+                            let t = k as f64 / steps as f64;
+                            let p = [from[0] + (x - from[0]) * t, from[1] + (y - from[1]) * t];
+                            if on && !on_part(p) {
+                                left += 1;
+                            }
+                            on = on_part(p);
+                        }
+                    }
+                } else {
+                    crossing += usize::from(left > 1);
+                    left = 0;
+                }
+                at = Some([x, y]);
+            }
+            (crossing, retractions)
+        };
+        let plain = Settings {
+            skirt_loops: 0,
+            ..Settings::default()
+        };
+        let combing = Settings {
+            avoid_crossing_walls: true,
+            ..plain.clone()
+        };
+        let (crossed, retracted) = count(&slice(&mesh, &plain).gcode);
+        assert!(crossed > 0, "the test needs travels over several gaps");
+        let output = slice(&mesh, &combing);
+        let (crossed_now, retracted_now) = count(&output.gcode);
+        assert_eq!(crossed_now, 0);
+        assert!(retracted_now < retracted, "{retracted_now} {retracted}");
+        assert!(
+            (output.stats.filament_length_mm - slice(&mesh, &plain).stats.filament_length_mm).abs()
                 < 1e-6
         );
     }

@@ -203,7 +203,9 @@ pub struct Path {
     pub height: Option<f64>,
     /// Corners the travel to this path goes round, between the end of the
     /// previous path and the start of this one; empty for a straight move
-    /// (see `Settings::avoid_crossing_walls`).
+    /// (see `Settings::avoid_crossing_walls`). Without `travel_inside` the
+    /// travel hops over open air from one island to another on its way and
+    /// the nozzle retracts before it.
     pub travel: Vec<Point>,
     /// Whether the closed wall hangs over the edge of the layer below by
     /// more than `Settings::scarf_overhang_threshold` of its width
@@ -1447,9 +1449,9 @@ pub fn generate_plate_with_own_settings(
     for (layer, (flags, routes)) in layers.iter_mut().zip(inside) {
         for (index, (path, flag)) in layer.paths.iter_mut().zip(flags).enumerate() {
             path.travel_inside = flag;
-            if let Some(Some(route)) = routes.get(index) {
+            if let Some(Some((route, inside))) = routes.get(index) {
                 path.travel.clone_from(route);
-                path.travel_inside = true;
+                path.travel_inside = *inside;
             }
         }
     }
@@ -2022,18 +2024,21 @@ fn purge_fill(
 /// an outer wall the nozzle always retracts, to keep the visible surface
 /// clean.
 /// For every path of a layer whose travel would leave the part, the way
-/// round inside it (see [`comb::route`]), if there is one; `None` where the
-/// travel stays straight. The way keeps a quarter line width inside the
-/// outline, over the outer wall at most. With `support` (see
-/// [`support_travel_area`]) a travel from one support piece to another
-/// goes round inside that instead.
+/// round inside it (see [`comb::route`]), if there is one, and whether it
+/// stays inside all the way (`false`: it hops once over open air to
+/// another island and retracts); `None` where the travel stays straight.
+/// The way keeps a quarter line width inside the outline, over the outer
+/// wall at most; a hop that bends round another island keeps three
+/// quarters of a line width outside its outline there. With `support`
+/// (see [`support_travel_area`]) a travel from one support piece to
+/// another goes round inside that instead.
 fn combed(
     layer: &Layer,
     slice: &Shapes,
     support: Option<&Shapes>,
     inside: &[bool],
     settings: &Settings,
-) -> Vec<Option<Vec<Point>>> {
+) -> Vec<Option<(Vec<Point>, bool)>> {
     let region = polygon::offset(slice, -0.25 * settings.line_width);
     let mut routes = vec![None];
     for (index, pair) in layer.paths.windows(2).enumerate() {
@@ -2048,9 +2053,10 @@ fn combed(
                 if !inside[index + 1] && previous.extruder == path.extruder =>
             {
                 let pieces = previous.kind == PathKind::Support && path.kind == PathKind::Support;
+                let clearance = settings.line_width;
                 match support {
-                    Some(area) if pieces => comb::route(area, from, to),
-                    _ => comb::route(&region, from, to),
+                    Some(area) if pieces => comb::route(area, from, to, clearance),
+                    _ => comb::route(&region, from, to, clearance),
                 }
             }
             _ => None,
