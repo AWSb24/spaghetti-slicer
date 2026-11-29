@@ -91,6 +91,7 @@ fn settings_reference_is_current() {
                 | "only_one_wall_top"
                 | "thick_bridges"
                 | "seam_slope_inner_walls"
+                | "seam_slope_entire_loop"
                 | "infill_combination"
                 | "arc_fitting"
                 | "emit_machine_limits"

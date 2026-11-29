@@ -393,6 +393,12 @@ pub struct Settings {
     /// Highest speed in mm/s on the ramp of a scarf joint and where the end
     /// of the loop goes over it again; 0 keeps the speed of the wall.
     pub scarf_joint_speed: f64,
+    /// Multiplier on the material of both passes over the ramp of a scarf
+    /// joint, on top of `flow_ratio`.
+    pub scarf_joint_flow_ratio: f64,
+    /// Whether the ramp of a scarf joint runs round the whole loop instead
+    /// of `seam_slope_min_length`.
+    pub seam_slope_entire_loop: bool,
     /// Whether top surfaces get only the outer wall: where nothing of the
     /// model lies on the layer above, the inner walls give way to the top
     /// surface, which reaches out to the outer wall. Strips narrower than
@@ -920,6 +926,8 @@ impl Default for Settings {
             seam_slope_steps: 10,
             seam_slope_inner_walls: false,
             scarf_joint_speed: 0.0,
+            scarf_joint_flow_ratio: 1.0,
+            seam_slope_entire_loop: false,
             only_one_wall_top: false,
             min_width_top_surface: 0.0,
             avoid_crossing_walls: false,
@@ -1683,6 +1691,12 @@ impl Settings {
                 1000.0,
             ),
             ("scarf_joint_speed", self.scarf_joint_speed, 0.0, 1000.0),
+            (
+                "scarf_joint_flow_ratio",
+                self.scarf_joint_flow_ratio,
+                0.5,
+                2.0,
+            ),
             ("raft_layers", f64::from(self.raft_layers), 0.0, 20.0),
             ("raft_expansion", self.raft_expansion, 0.0, 50.0),
             (

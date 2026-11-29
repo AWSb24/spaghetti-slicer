@@ -1238,7 +1238,8 @@ impl<'a> Writer<'a> {
     /// where the ramp starts, up along the ramp with the flow in proportion
     /// to the height above the layer below, round the rest of the loop at
     /// `z`, then over the ramp again at `z` with the flow that is missing
-    /// there, so the loop gets the material of a plain one. The loop
+    /// there, so the loop gets the material of a plain one (times
+    /// `scarf_joint_flow_ratio` on the ramp). The loop
     /// prints at `speed`, both passes over the ramp at `ramp_speed` and
     /// without arcs.
     fn scarf_loop(
@@ -1263,14 +1264,14 @@ impl<'a> Writer<'a> {
         let share = |a: f64, b: f64| 1.0 - (below(a) + below(b)) / (2.0 * scarf.height);
         let mut from = 0.0;
         for &(point, d) in &ramp {
-            let flow = filament_per_mm * share(from, d);
+            let flow = filament_per_mm * scarf.flow * share(from, d);
             self.extrude_rising(point, z - below(d), flow, ramp_speed, kind);
             from = d;
         }
         self.extrude_all(&rest, filament_per_mm, speed, kind);
         let mut from = 0.0;
         for &(point, d) in &ramp {
-            let flow = filament_per_mm * (1.0 - share(from, d));
+            let flow = filament_per_mm * scarf.flow * (1.0 - share(from, d));
             self.extrude(point, flow, ramp_speed, kind);
             from = d;
         }
@@ -1361,6 +1362,8 @@ struct Scarf {
     drop: f64,
     /// Height of the layer in mm, which the full flow fills.
     height: f64,
+    /// Multiplier on the material of both passes over the ramp.
+    flow: f64,
 }
 
 impl Scarf {
@@ -1389,12 +1392,16 @@ impl Scarf {
             return None;
         }
         let wanted = own.seam_slope_type == SeamSlopeType::All || signed_area(&path.points) > 0.0;
-        let length = own.seam_slope_min_length.min(path.length());
+        let length = match own.seam_slope_entire_loop {
+            true => path.length(),
+            false => own.seam_slope_min_length.min(path.length()),
+        };
         (wanted && length >= 0.01).then_some(Self {
             length,
             steps: own.seam_slope_steps.max(1),
             drop,
             height: layer.height,
+            flow: own.scarf_joint_flow_ratio,
         })
     }
 
@@ -2487,6 +2494,63 @@ mod tests {
         let (fa, fb) = (a.stats.filament_length_mm, b.stats.filament_length_mm);
         assert!((fa - fb).abs() < 1e-6 * fa, "{fa} {fb}");
         assert!(b.stats.print_time_s > a.stats.print_time_s);
+    }
+
+    #[test]
+    fn scarf_joints_can_ramp_round_the_whole_loop_with_less_material() {
+        let mesh = Mesh::cuboid(20.0, 20.0, 2.0);
+        let plain = Settings::default();
+        let scarf = Settings {
+            seam_slope_type: SeamSlopeType::External,
+            seam_slope_entire_loop: true,
+            scarf_joint_flow_ratio: 0.8,
+            ..Settings::default()
+        };
+        // Per layer: the length of the outer wall's moves, of those that
+        // rise, and their filament.
+        let walls = |gcode: &str| {
+            let mut layers: Vec<[f64; 3]> = Vec::new();
+            let (mut at, mut kind) = ([0.0, 0.0], "");
+            for line in gcode.lines() {
+                if line.starts_with(";Z:") {
+                    layers.push([0.0; 3]);
+                }
+                if let Some(rest) = line.strip_prefix(";TYPE:") {
+                    kind = rest;
+                }
+                let (x, y) = (word(line, 'X'), word(line, 'Y'));
+                let next = [x.unwrap_or(at[0]), y.unwrap_or(at[1])];
+                let e = word(line, 'E').unwrap_or(0.0);
+                if let Some(layer) = layers.last_mut()
+                    && kind == "Outer wall"
+                    && line.starts_with("G1")
+                    && x.is_some()
+                    && e > 0.0
+                {
+                    let d = distance(at, next);
+                    layer[0] += d;
+                    if word(line, 'Z').is_some() {
+                        layer[1] += d;
+                    }
+                    layer[2] += e;
+                }
+                at = next;
+            }
+            layers
+        };
+        let (flat, scarfed) = (
+            walls(&slice(&mesh, &plain).gcode),
+            walls(&slice(&mesh, &scarf).gcode),
+        );
+        assert_eq!(flat.len(), scarfed.len());
+        assert_eq!(flat[0], scarfed[0]);
+        for (a, b) in flat.iter().zip(&scarfed).skip(1) {
+            // The ramp is the whole loop, which the cover goes round again.
+            assert!((b[1] - a[0]).abs() < 1e-2, "{a:?} {b:?}");
+            assert!((b[0] - 2.0 * a[0]).abs() < 2e-2, "{a:?} {b:?}");
+            // Ramp and cover together take 0.8 of the loop's material.
+            assert!((b[2] - 0.8 * a[2]).abs() < 1e-3 * a[2], "{a:?} {b:?}");
+        }
     }
 
     #[test]

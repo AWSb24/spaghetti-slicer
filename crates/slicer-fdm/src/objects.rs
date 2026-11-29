@@ -25,6 +25,14 @@ pub const OBJECT_SETTINGS: &[&str] = &[
     "min_width_top_surface",
     "wall_order",
     "seam_position",
+    "seam_slope_type",
+    "seam_slope_start_height",
+    "seam_slope_min_length",
+    "seam_slope_steps",
+    "seam_slope_inner_walls",
+    "seam_slope_entire_loop",
+    "scarf_joint_speed",
+    "scarf_joint_flow_ratio",
     "top_layers",
     "bottom_layers",
     "infill_density",
@@ -76,7 +84,7 @@ pub const OBJECT_SETTINGS: &[&str] = &[
 /// Settings that an object may also set for a range of its height (see
 /// [`HeightRange`]): all of [`OBJECT_SETTINGS`] (walls and their seam, top
 /// and bottom shells, sparse infill, whether it gets supports, and the
-/// speeds, accelerations, fan, flow ratio and retraction that the G-code
+/// speeds, accelerations, fan, flow ratio, retraction and scarf joint that the G-code
 /// writer takes for every path by its object and layer, see
 /// [`crate::Toolpaths::settings_on`]) and the layer height.
 ///
@@ -93,6 +101,14 @@ pub const RANGE_SETTINGS: &[&str] = &[
     "min_width_top_surface",
     "wall_order",
     "seam_position",
+    "seam_slope_type",
+    "seam_slope_start_height",
+    "seam_slope_min_length",
+    "seam_slope_steps",
+    "seam_slope_inner_walls",
+    "seam_slope_entire_loop",
+    "scarf_joint_speed",
+    "scarf_joint_flow_ratio",
     "top_layers",
     "bottom_layers",
     "infill_density",
@@ -471,7 +487,7 @@ impl Group {
 
 /// `settings` with the values an object may set for itself that only the
 /// G-code writer uses taken from `values`: speeds, accelerations, fan,
-/// flow ratio and retraction. They change how the writer prints the
+/// flow ratio, retraction and the scarf joint seam. They change how the writer prints the
 /// lines of an object (and whether its overhanging walls are slowed
 /// down), not where the lines go.
 fn with_writer_values(settings: &Settings, values: &Settings) -> Settings {
@@ -506,6 +522,14 @@ fn with_writer_values(settings: &Settings, values: &Settings) -> Settings {
         retract_restart_extra: values.retract_restart_extra,
         z_hop: values.z_hop,
         wipe_distance: values.wipe_distance,
+        seam_slope_type: values.seam_slope_type,
+        seam_slope_start_height: values.seam_slope_start_height,
+        seam_slope_min_length: values.seam_slope_min_length,
+        seam_slope_steps: values.seam_slope_steps,
+        seam_slope_inner_walls: values.seam_slope_inner_walls,
+        seam_slope_entire_loop: values.seam_slope_entire_loop,
+        scarf_joint_speed: values.scarf_joint_speed,
+        scarf_joint_flow_ratio: values.scarf_joint_flow_ratio,
         ..settings.clone()
     }
 }
@@ -1003,7 +1027,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use slicer_core::Diagnostics;
-    use slicer_profiles::{InfillPattern, SeamPosition, WallOrder};
+    use slicer_profiles::{InfillPattern, SeamPosition, SeamSlopeType, WallOrder};
 
     use super::*;
     use crate::{
@@ -1337,6 +1361,14 @@ mod tests {
             min_width_top_surface: 2.0,
             wall_order: WallOrder::OuterInner,
             seam_position: SeamPosition::Corner,
+            seam_slope_type: SeamSlopeType::All,
+            seam_slope_start_height: 0.05,
+            seam_slope_min_length: 10.0,
+            seam_slope_steps: 5,
+            seam_slope_inner_walls: true,
+            seam_slope_entire_loop: true,
+            scarf_joint_speed: 30.0,
+            scarf_joint_flow_ratio: 0.9,
             top_layers: 2,
             bottom_layers: 7,
             infill_density: 100.0,

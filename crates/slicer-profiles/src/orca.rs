@@ -223,6 +223,16 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Flag,
     ),
     ("scarf_joint_speed", "scarf_joint_speed", Kind::Number),
+    (
+        "scarf_joint_flow_ratio",
+        "scarf_joint_flow_ratio",
+        Kind::Number,
+    ),
+    (
+        "seam_slope_entire_loop",
+        "seam_slope_entire_loop",
+        Kind::Flag,
+    ),
     ("skirt_loops", "skirt_loops", Kind::Number),
     ("skirt_distance", "skirt_distance", Kind::Number),
     ("skirt_height", "skirt_height", Kind::Number),

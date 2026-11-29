@@ -62,6 +62,8 @@
     ("seam_slope_steps", ""),
     ("seam_slope_inner_walls", ""),
     ("scarf_joint_speed", "mm/s"),
+    ("scarf_joint_flow_ratio", ""),
+    ("seam_slope_entire_loop", ""),
     ("only_one_wall_top", ""),
     ("min_width_top_surface", "mm"),
     ("avoid_crossing_walls", ""),
