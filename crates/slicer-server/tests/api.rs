@@ -1180,3 +1180,92 @@ async fn negative_volumes_are_cut_out_of_their_model() {
         ["schema"]["patternProperties"];
     assert_eq!(fields["^negative_[1-9][0-9]*$"]["format"], "binary");
 }
+
+/// A project of the desktop app with two plates: a flat cube that prints
+/// with four walls of its own on the first, a taller block on the second;
+/// three skirt loops for the whole project.
+fn app_project() -> Vec<u8> {
+    use slicer_fdm::project::{
+        CommonSettings, Placement, Project, ProjectItem, ProjectModel, ProjectSettings,
+        write_project,
+    };
+    let item = |model, overrides: &[(&str, &str)]| ProjectItem {
+        model,
+        placement: Placement {
+            center: [100.0, 100.0],
+            rotation_deg: 20.0,
+            scale: 1.0,
+        },
+        overrides: overrides
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        extruder: None,
+        parts: Vec::new(),
+        ranges: Vec::new(),
+        volumes: Vec::new(),
+    };
+    let project = Project {
+        settings: ProjectSettings {
+            files: Vec::new(),
+            common: CommonSettings::from_settings(&slicer_profiles::Settings::default()),
+            edits: std::collections::BTreeMap::new(),
+            overrides: "skirt_loops = 3".into(),
+        },
+        models: vec![
+            ProjectModel {
+                name: "flat".into(),
+                mesh: Mesh::cuboid(10.0, 10.0, 2.0),
+            },
+            ProjectModel {
+                name: "tall".into(),
+                mesh: Mesh::cuboid(10.0, 10.0, 6.0),
+            },
+        ],
+        plates: vec![vec![item(0, &[("wall_loops", "4")])], vec![item(1, &[])]],
+    };
+    write_project(&project, Vec::new()).unwrap()
+}
+
+#[tokio::test]
+async fn a_project_of_the_app_is_sliced_as_the_app_slices_it() {
+    let router = App::new(Config::default()).router();
+    let project = app_project();
+    let first = sliced(&router, &[("model", &project)]).await;
+    assert!(
+        first.contains("; skirt_loops = 3"),
+        "the project's settings"
+    );
+    let layers = |gcode: &str| gcode.matches(";LAYER_CHANGE").count();
+    // The plate field picks the second plate.
+    let second = sliced(&router, &[("model", &project), ("plate", b"2")]).await;
+    assert!(layers(&second) > layers(&first));
+    let same = sliced(&router, &[("model", &project), ("plate", b"1")]).await;
+    assert_eq!(same, first);
+    // The settings and set fields go over the project's settings.
+    let plain = sliced(&router, &[("model", &project), ("set", b"skirt_loops=1")]).await;
+    assert!(
+        plain.contains("; skirt_loops = 1"),
+        "set goes over the project"
+    );
+
+    let (_, created) = create(&router, &[("model", &project), ("plate", b"3")]).await;
+    let job = finished(&router, created["id"].as_str().unwrap()).await;
+    assert_eq!(job["error"]["code"], "model.unknown_plate", "{job}");
+
+    // A project comes alone and without settings for single objects.
+    let stl = cube();
+    let (status, body) = create(&router, &[("model", &project), ("model", &stl)]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "project.with_models");
+    let (status, body) = create(
+        &router,
+        &[
+            ("model", &project),
+            ("object_settings_1", b"wall_loops = 2"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "project.with_object_settings");
+}

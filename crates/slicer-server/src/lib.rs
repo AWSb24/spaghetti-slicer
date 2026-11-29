@@ -618,10 +618,10 @@ pub fn openapi() -> Value {
                     "type": "object",
                     "required": ["model"],
                     "properties": {
-                        "model": { "type": "string", "format": "binary", "description": "STL or 3MF file, one object; may be repeated: several objects are arranged side by side and numbered from 1 in the order sent" },
+                        "model": { "type": "string", "format": "binary", "description": "STL or 3MF file, one object; may be repeated: several objects are arranged side by side and numbered from 1 in the order sent. A project saved by the desktop app (3MF with Metadata/spaghetti-project.toml) is sliced as the app slices it: the plate given by plate (else the first) with its models where they lie, its settings below the settings and set fields, and the settings, height ranges, modifiers, negative volumes and support volumes of its objects; it must be the only model (otherwise 400 project.with_models) and comes without object_settings_<n>, range_settings_..., modifier_<n>, negative_<n>, support_blocker_<n> and support_enforcer_<n> fields (otherwise 400 project.with_object_settings); a plate it does not have fails the job with model.unknown_plate, an empty one with project.empty_plate" },
                         "settings": { "type": "string", "description": "Settings in TOML form; may be repeated, later ones override earlier ones" },
                         "set": { "type": "string", "description": "One override KEY=VALUE; may be repeated" },
-                        "plate": { "type": "integer", "description": "Build plate of a project file with several plates" },
+                        "plate": { "type": "integer", "minimum": 1, "description": "Build plate of a project file with several plates (desktop app, Orca Slicer, Bambu Studio), counted from 1; default the first" },
                         "project_settings": { "type": "boolean", "default": false, "description": "Use the print settings stored in project files of Orca Slicer or Bambu Studio (3MF): the project's settings below the settings and set fields, the settings of single objects over the plate's and below object_settings_<n>, the settings of height ranges of objects below range_settings_..., the modifiers of objects (modifier parts with their settings) before the modifier_<n> fields, the support blockers and enforcers of objects before the support_blocker_<n> and support_enforcer_<n> fields; a project whose objects have settings, height ranges, modifiers, support blockers or enforcers of their own is sliced as those objects. Settings without a counterpart are reported as warnings (project.settings_skipped, project.object_settings_skipped, project.part_settings_skipped, project.range_settings_skipped, project.range_invalid, project.modifier_settings_skipped, project.no_settings). Modifier parts, negative parts and support blockers or enforcers of a project are never printed; negative parts are cut out of their objects with or without this field, and a project with negative parts is sliced as its objects; without project_settings support blockers and enforcers of a project are left out (model.support_parts_not_applied)" }
                     },
                     "patternProperties": {
@@ -907,7 +907,9 @@ struct JobInput {
 }
 
 /// Slices a job's models; the body of every background job. One model is
-/// centred on the bed, several are arranged side by side; with
+/// centred on the bed, several are arranged side by side; a project file of
+/// the desktop app is sliced as the app slices it (see
+/// [`load::read_project_plate`]); with
 /// `project_settings` a project file whose objects have settings of their
 /// own is split into them, as the command line tool does. Returns the
 /// G-code, the warnings and what the `.gcode.3mf` container says about the
@@ -1331,6 +1333,15 @@ async fn create_job(State(app): State<App>, mut multipart: Multipart) -> Respons
         } else {
             slicer_fdm::SupportVolume::enforcer(mesh)
         });
+    }
+
+    // A project file of the desktop app is sliced alone, with the settings
+    // of its objects.
+    let bytes: Vec<&[u8]> = models.iter().map(|model| model.as_ref()).collect();
+    let own = objects.iter().any(|layers| !layers.is_empty())
+        || support_volumes.iter().any(|volumes| !volumes.is_empty());
+    if let Err(error) = load::check_project(&bytes, own) {
+        return error_response(StatusCode::BAD_REQUEST, &error);
     }
 
     let id = Uuid::new_v4();

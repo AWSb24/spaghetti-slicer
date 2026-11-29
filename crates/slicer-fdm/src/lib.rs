@@ -10,6 +10,7 @@ mod negatives;
 mod objects;
 mod plate;
 pub mod preview;
+pub mod project;
 mod raft;
 mod sequential;
 mod support_volumes;

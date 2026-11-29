@@ -873,6 +873,9 @@ pub struct Plate {
 /// and are put on the bed ([`Objects::place`]).
 /// Warnings, among them those about stored settings that are left out, go
 /// to `warnings`.
+///
+/// A project file of this program as the only model is read with
+/// [`read_project_plate`] instead (see [`check_project`]).
 pub fn read_plate(
     models: &[Model],
     options: Options,
@@ -881,6 +884,11 @@ pub fn read_plate(
     support_volumes: &[Vec<SupportVolume>],
     warnings: &mut Diagnostics,
 ) -> Result<Plate, Diagnostic> {
+    let own = layers.iter().any(|l| !l.is_empty()) || support_volumes.iter().any(|v| !v.is_empty());
+    let bytes: Vec<&[u8]> = models.iter().map(|model| model.bytes).collect();
+    if let (true, [model]) = (check_project(&bytes, own)?, models) {
+        return read_project_plate(*model, options.plate, settings, warnings);
+    }
     let mut base = Settings::default();
     let mut stored = Vec::new();
     if options.project_settings {
@@ -896,6 +904,100 @@ pub fn read_plate(
         settings,
         objects,
         placement,
+    })
+}
+
+/// Whether `models` are one project file of this program (see
+/// [`crate::project`]), which is sliced as the app slices it. Fails if a
+/// project file comes with other model files (`project.with_models`) or,
+/// when `own` says that settings, height ranges or volumes were given for
+/// single objects, with those (`project.with_object_settings`): a project
+/// stores them itself. Other model files, also other 3MF files, are not
+/// projects.
+pub fn check_project(models: &[&[u8]], own: bool) -> Result<bool, Diagnostic> {
+    if !models.iter().any(|bytes| crate::project::is_project(bytes)) {
+        return Ok(false);
+    }
+    if models.len() > 1 {
+        return Err(Diagnostic::error(
+            "project.with_models",
+            "a project file of Spaghetti Slicer is sliced alone; give it without other model files",
+        ));
+    }
+    if own {
+        return Err(Diagnostic::error(
+            "project.with_object_settings",
+            "a project file of Spaghetti Slicer stores the settings, height ranges and volumes of its objects; they cannot be given for it",
+        ));
+    }
+    Ok(true)
+}
+
+/// Reads plate `plate` (from 1; the first without) of a project file of
+/// this program, as the app slices it: the project's models where it
+/// placed them, its settings with what `settings` makes of them (the
+/// caller's settings for the plate) and the settings, height ranges,
+/// modifiers, negative volumes and support volumes of its objects. Fails
+/// for a plate the project does not have (`model.unknown_plate`) or one
+/// without models (`project.empty_plate`); what could not be taken over
+/// from the file goes to `warnings`.
+pub fn read_project_plate(
+    model: Model,
+    plate: Option<u32>,
+    settings: impl FnOnce(Settings) -> Result<Settings, Diagnostic>,
+    warnings: &mut Diagnostics,
+) -> Result<Plate, Diagnostic> {
+    let name = model.name;
+    let (project, found) = crate::project::read_project(model.bytes).map_err(|e| named(name, e))?;
+    for warning in found.as_slice() {
+        warnings.push(named(name, warning.clone()));
+    }
+    let count = project.plates.len();
+    let index = match plate {
+        None => 0,
+        Some(number) => (number as usize)
+            .checked_sub(1)
+            .filter(|&index| index < count)
+            .ok_or_else(|| {
+                let available = (1..=count).filter_map(|n| u32::try_from(n).ok()).collect();
+                named(
+                    name,
+                    slicer_formats::ThreeMfError::UnknownPlate {
+                        plate: number,
+                        available,
+                    }
+                    .diagnostic(),
+                )
+            })?,
+    };
+    if project.plates.get(index).is_none_or(Vec::is_empty) {
+        return Err(named(
+            name,
+            Diagnostic::error(
+                "project.empty_plate",
+                format!("plate {} of the project has no models", index + 1),
+            )
+            .with("plate", index + 1),
+        ));
+    }
+    let base = project.settings.settings().map_err(|e| named(name, e))?;
+    let settings = settings(base)?;
+    let (meshes, own) = project
+        .plate_input(index, &settings)
+        .map_err(|e| named(name, e))?;
+    let objects = Objects {
+        model: vec![0; meshes.len()],
+        meshes,
+        settings: own.object_settings,
+        ranges: own.ranges,
+        modifiers: own.modifiers,
+        negatives: own.negatives,
+        support_volumes: own.support_volumes,
+    };
+    Ok(Plate {
+        settings,
+        objects,
+        placement: Placement::AsGiven,
     })
 }
 
@@ -1417,5 +1519,73 @@ mod tests {
         let error =
             read_plate(&models, options, Ok, &[], &many, &mut Diagnostics::new()).unwrap_err();
         assert_eq!(error.code, "settings.too_many_support_volumes");
+    }
+
+    #[test]
+    fn a_project_of_the_app_is_read_alone() {
+        use crate::project::{
+            CommonSettings, Project, ProjectItem, ProjectModel, ProjectSettings, write_project,
+        };
+        let project = Project {
+            settings: ProjectSettings {
+                files: Vec::new(),
+                common: CommonSettings::from_settings(&Settings::default()),
+                edits: std::collections::BTreeMap::new(),
+                overrides: "wall_loops = 5".into(),
+            },
+            models: vec![ProjectModel {
+                name: "cube".into(),
+                mesh: Mesh::cuboid(10.0, 10.0, 10.0),
+            }],
+            plates: vec![
+                Vec::new(),
+                vec![ProjectItem {
+                    model: 0,
+                    placement: crate::project::Placement {
+                        center: [50.0, 60.0],
+                        rotation_deg: 0.0,
+                        scale: 1.0,
+                    },
+                    overrides: std::collections::BTreeMap::new(),
+                    extruder: None,
+                    parts: Vec::new(),
+                    ranges: Vec::new(),
+                    volumes: Vec::new(),
+                }],
+            ],
+        };
+        let bytes = write_project(&project, Vec::new()).unwrap();
+        let model = Model {
+            bytes: &bytes,
+            name: None,
+        };
+        let read = |models: &[Model], plate| {
+            read_plate(
+                models,
+                Options {
+                    plate,
+                    ..Options::default()
+                },
+                Ok,
+                &[],
+                &[],
+                &mut Diagnostics::new(),
+            )
+        };
+        // The first plate is empty; the cube is on the second.
+        let plate = read(&[model], Some(2)).unwrap();
+        assert_eq!(plate.settings.wall_loops, 5);
+        assert_eq!(plate.placement, Placement::AsGiven);
+        let (lo, hi) = plate.objects.meshes[0].bounds().unwrap();
+        assert_eq!([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0], [50.0, 60.0]);
+        let code = |result: Result<Plate, Diagnostic>| result.unwrap_err().code;
+        assert_eq!(code(read(&[model], None)), "project.empty_plate");
+        assert_eq!(code(read(&[model], Some(3))), "model.unknown_plate");
+        let cube = slicer_formats::write_stl_binary(&Mesh::cuboid(5.0, 5.0, 5.0));
+        let other = Model {
+            bytes: &cube,
+            name: None,
+        };
+        assert_eq!(code(read(&[other, model], None)), "project.with_models");
     }
 }

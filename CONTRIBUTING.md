@@ -108,6 +108,7 @@ All three must pass. New behaviour needs a test.
 | Resin supports, raft and hollowing (grid support points, cone tips, 45° braces, hollowing as erosion by a ball, drain holes at cavity minima) | Own design; erosion from textbook mathematical morphology |
 | Import of Orca Slicer profiles | Key names and value formats read from profiles a user saved in Orca Slicer, as data files; no source code or shipped profile read |
 | Arranging objects on the plate (shelf packing of bounding boxes) | Next-fit decreasing height: Coffman, Garey, Johnson, Tarjan, "Performance bounds for level-oriented two-dimensional packing algorithms", SIAM J. Comput. 9(4), 1980 |
+| Slicing projects of the desktop app in the command line tool and the server (`slicer_fdm::project`) | Own design: the app's own project format and placement code, moved into `slicer-fdm` unchanged except for deterministic sine and cosine (`sin_cos_degrees`) in turns |
 
 The initial implementation was written with an AI coding assistant, without consulting the source code of other slicers.
 
