@@ -29,37 +29,46 @@ pub(crate) fn lift(settings: &Settings) -> f64 {
     }
 }
 
-/// The layers of the raft under `first`, everything printed on the first
-/// layer of the model (model, supports, prime tower), printed by
-/// `extruder`, with the skirt of `settings` around the raft on its lowest
-/// layer. `None` if `raft_layers` is 0 or there is nothing to stand on the
-/// raft. The model goes [`lift`] higher.
-// ponytail: the whole raft prints with one extruder, the one of skirt and
-// brim, even where supports or their interface have extruders of their
-// own; a soluble top for the raft is the upgrade.
-pub(crate) fn build(first: &[&Shapes], settings: &Settings, extruder: u32) -> Option<Vec<Layer>> {
-    let count = settings.raft_layers as usize;
-    if count == 0 {
-        return None;
-    }
-    let normal = settings.line_width;
+/// Where the raft lies under `first`, everything printed on the first
+/// layer of the model (model, supports, prime tower): `raft_expansion`
+/// around its outline, holes covered. Empty without anything to stand on
+/// it.
+pub(crate) fn footprint(first: &[&Shapes], settings: &Settings) -> Shapes {
     let all = first
         .iter()
         .fold(Shapes::new(), |all, shapes| polygon::union(&all, shapes));
     // Around the outside only: holes of the first layer are covered.
     // Grown one by one and joined: grown together, shapes that come to
     // overlap would leave their overlap out.
-    let footprint = outer_contours(&all)
+    outer_contours(&all)
         .into_iter()
         .fold(Shapes::new(), |raft, outline| {
             polygon::union(
                 &raft,
                 &polygon::offset(&vec![vec![outline]], settings.raft_expansion),
             )
-        });
-    if footprint.is_empty() {
+        })
+}
+
+/// The layers of the raft on `footprint` ([`footprint`]), printed by
+/// `extruder`, with the skirt of `settings` around the raft and the points
+/// `around` on its lowest layer, and with `draft_shield` the same skirt
+/// without the brim on every layer above. `None` if `raft_layers` is 0 or
+/// the footprint is empty. The model goes [`lift`] higher.
+// ponytail: the whole raft prints with one extruder, the one of skirt and
+// brim, even where supports or their interface have extruders of their
+// own; a soluble top for the raft is the upgrade.
+pub(crate) fn build(
+    footprint: &Shapes,
+    around: &[Point],
+    settings: &Settings,
+    extruder: u32,
+) -> Option<Vec<Layer>> {
+    let count = settings.raft_layers as usize;
+    if count == 0 || footprint.is_empty() {
         return None;
     }
+    let normal = settings.line_width;
     let solid = (settings.support_interface_layers as usize).clamp(1, count);
     let mut layers = Vec::with_capacity(count);
     let mut z = 0.0;
@@ -79,15 +88,16 @@ pub(crate) fn build(first: &[&Shapes], settings: &Settings, extruder: u32) -> Op
         } else {
             normal
         };
-        let inner = polygon::offset(&footprint, -0.5 * width);
+        let inner = polygon::offset(footprint, -0.5 * width);
         let mut work = Vec::new();
-        if index == 0 {
+        // A draft shield goes up from the skirt around the raft.
+        if index == 0 || settings.draft_shield {
             let skirt_only = Settings {
                 brim_width: 0.0,
                 line_width: width,
                 ..settings.clone()
             };
-            adhesion_work(&footprint, None, &[], true, &skirt_only, &mut work);
+            adhesion_work(footprint, None, around, true, &skirt_only, &mut work);
         }
         let top = index + solid >= count;
         let (spacing, kind) = if top {
@@ -125,7 +135,7 @@ pub(crate) fn build(first: &[&Shapes], settings: &Settings, extruder: u32) -> Op
             }
             path.travel_inside = match (from, path.points.first()) {
                 (Some(from), Some(&to)) if path.kind != PathKind::Skirt => {
-                    polygon::segment_inside(&footprint, from, to)
+                    polygon::segment_inside(footprint, from, to)
                 }
                 _ => false,
             };
@@ -169,12 +179,12 @@ mod tests {
         };
         // 2 mm apart, each grown by 1.5 mm: one raft.
         let (a, b) = (square(0.0, 0.0, 10.0), square(12.0, 0.0, 10.0));
-        let layers = build(&[&a, &b], &settings, 0).unwrap();
+        let layers = build(&footprint(&[&a, &b], &settings), &[], &settings, 0).unwrap();
         let loops = layers[1].paths.iter().filter(|p| p.closed).count();
         assert_eq!(loops, 1);
         // 5 mm apart: two.
         let c = square(15.0, 0.0, 10.0);
-        let layers = build(&[&a, &c], &settings, 0).unwrap();
+        let layers = build(&footprint(&[&a, &c], &settings), &[], &settings, 0).unwrap();
         let loops = layers[1].paths.iter().filter(|p| p.closed).count();
         assert_eq!(loops, 2);
     }
