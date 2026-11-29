@@ -440,6 +440,7 @@ mod tests {
             height: None,
             travel: Vec::new(),
             hanging: false,
+            overhang: 0,
         }
     }
 

@@ -124,6 +124,17 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                     "support_interface_speed",
                 ],
             ),
+            (
+                "Overhang speed",
+                &[
+                    "overhang_speed",
+                    "overhang_speed_full",
+                    "overhang_1_4_speed",
+                    "overhang_2_4_speed",
+                    "overhang_3_4_speed",
+                    "overhang_4_4_speed",
+                ],
+            ),
             ("Travel speed", &["travel_speed"]),
             (
                 "Volumetric speed",

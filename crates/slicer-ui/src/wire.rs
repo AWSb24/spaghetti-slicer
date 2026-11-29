@@ -420,6 +420,7 @@ fn write_path(out: &mut Writer, path: &Path) {
         height,
         travel,
         hanging,
+        overhang,
     } = path;
     out.u8(kind_code(*kind));
     out.bool(*closed);
@@ -431,6 +432,7 @@ fn write_path(out: &mut Writer, path: &Path) {
     out.bool(height.is_some());
     out.f64(height.unwrap_or(0.0));
     out.bool(*hanging);
+    out.u8(*overhang);
     for list in [points, travel] {
         out.len(list.len());
         for point in list {
@@ -451,6 +453,7 @@ fn read_path(input: &mut Reader) -> Result<Path, Malformed> {
     let has_height = input.bool()?;
     let height = input.f64()?;
     let hanging = input.bool()?;
+    let overhang = input.u8()?;
     let points = input.list(|input| Ok([input.f64()?, input.f64()?]))?;
     let travel = input.list(|input| Ok([input.f64()?, input.f64()?]))?;
     Ok(Path {
@@ -464,6 +467,7 @@ fn read_path(input: &mut Reader) -> Result<Path, Malformed> {
         height: has_height.then_some(height),
         travel,
         hanging,
+        overhang,
     })
 }
 

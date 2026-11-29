@@ -147,6 +147,10 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `small_perimeter_threshold` | 5 | mm | 0 to 100 | Radius in millimetres of the largest circle whose wall loop counts as small (see `small_perimeter_speed`). |
 | `overhang_speed` | 0 | mm/s | 0 to 1000 | Speed of walls where more than half the line hangs over the edge of the layer below; these parts of walls are printed as overhang walls with `overhang_fan_speed`. 0 turns it off: walls keep their speed. |
 | `overhang_speed_full` | 0 | mm/s | 0 to 1000 | Speed of walls that hang free entirely, the middle of the line more than half a line width beyond the edge of the layer below; only with `overhang_speed`. 0 turns it off: they print at `overhang_speed`. |
+| `overhang_1_4_speed` | 0 | mm/s | 0 to 1000 | Speed of walls where more than a tenth and up to a quarter of the line width hangs over the edge of the layer below (Orca's band from 10 % to 25 %). Like the other three bands it takes precedence over `overhang_speed` and `overhang_speed_full` where set; 0 leaves the band to them, or to the wall speed. |
+| `overhang_2_4_speed` | 0 | mm/s | 0 to 1000 | Speed of walls where more than a quarter and up to half of the line width hangs over the layer below, see `overhang_1_4_speed`. |
+| `overhang_3_4_speed` | 0 | mm/s | 0 to 1000 | Speed of walls where more than half and up to three quarters of the line width hangs over the layer below, see `overhang_1_4_speed`. |
+| `overhang_4_4_speed` | 0 | mm/s | 0 to 1000 | Speed of walls where more than three quarters of the line width hangs over the layer below, up to walls that hang free entirely, see `overhang_1_4_speed`. |
 | `ironing_speed` | 20 | mm/s | 1 to 1000 | Speed of ironing. |
 | `support_speed` | 0 | mm/s | 0 to 1000 | Speed of supports; 0 prints them at `infill_speed`. |
 | `support_interface_speed` | 0 | mm/s | 0 to 1000 | Speed of the dense support interface layers; 0 prints them at `support_speed`. |

@@ -718,6 +718,22 @@ pub struct Settings {
     /// than half a line width beyond the edge of the layer below; only with
     /// `overhang_speed`. 0 turns it off: they print at `overhang_speed`.
     pub overhang_speed_full: f64,
+    /// Speed of walls where more than a tenth and up to a quarter of the
+    /// line width hangs over the edge of the layer below (Orca's band from
+    /// 10 % to 25 %). Like the other three bands it takes precedence over
+    /// `overhang_speed` and `overhang_speed_full` where set; 0 leaves the
+    /// band to them, or to the wall speed.
+    pub overhang_1_4_speed: f64,
+    /// Speed of walls where more than a quarter and up to half of the line
+    /// width hangs over the layer below, see `overhang_1_4_speed`.
+    pub overhang_2_4_speed: f64,
+    /// Speed of walls where more than half and up to three quarters of the
+    /// line width hangs over the layer below, see `overhang_1_4_speed`.
+    pub overhang_3_4_speed: f64,
+    /// Speed of walls where more than three quarters of the line width
+    /// hangs over the layer below, up to walls that hang free entirely, see
+    /// `overhang_1_4_speed`.
+    pub overhang_4_4_speed: f64,
     /// Speed of ironing.
     pub ironing_speed: f64,
     /// Speed of supports; 0 prints them at `infill_speed`.
@@ -1028,6 +1044,10 @@ impl Default for Settings {
             small_perimeter_threshold: 5.0,
             overhang_speed: 0.0,
             overhang_speed_full: 0.0,
+            overhang_1_4_speed: 0.0,
+            overhang_2_4_speed: 0.0,
+            overhang_3_4_speed: 0.0,
+            overhang_4_4_speed: 0.0,
             ironing_speed: 20.0,
             support_speed: 0.0,
             support_interface_speed: 0.0,
@@ -1388,6 +1408,20 @@ impl Settings {
         let limits = self.filament_max_volumetric_speeds().unwrap_or_default();
         let own = usize::try_from(extruder).ok().and_then(|e| limits.get(e));
         own.copied().unwrap_or(self.max_volumetric_speed)
+    }
+
+    /// Speed in mm/s of the walls in overhang band `band`, the quarters of
+    /// the line width that hang over the layer below counted from 1 (see
+    /// `overhang_1_4_speed`); 0 where that band has no speed of its own
+    /// and for band 0, walls that hang by a tenth of their width or less.
+    pub fn overhang_band_speed(&self, band: u8) -> f64 {
+        match band {
+            1 => self.overhang_1_4_speed,
+            2 => self.overhang_2_4_speed,
+            3 => self.overhang_3_4_speed,
+            4 => self.overhang_4_4_speed,
+            _ => 0.0,
+        }
     }
 
     /// The entries of a list with one value per extruder, separated by
@@ -1859,6 +1893,10 @@ impl Settings {
             ("overhang_fan_speed", self.overhang_fan_speed, 0.0, 100.0),
             ("overhang_speed", self.overhang_speed, 0.0, 1000.0),
             ("overhang_speed_full", self.overhang_speed_full, 0.0, 1000.0),
+            ("overhang_1_4_speed", self.overhang_1_4_speed, 0.0, 1000.0),
+            ("overhang_2_4_speed", self.overhang_2_4_speed, 0.0, 1000.0),
+            ("overhang_3_4_speed", self.overhang_3_4_speed, 0.0, 1000.0),
+            ("overhang_4_4_speed", self.overhang_4_4_speed, 0.0, 1000.0),
             ("first_layer_speed", self.first_layer_speed, 1.0, 1000.0),
             ("travel_speed", self.travel_speed, 1.0, 2000.0),
             ("acceleration", self.acceleration, 10.0, 100_000.0),
