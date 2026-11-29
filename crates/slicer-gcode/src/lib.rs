@@ -1460,7 +1460,6 @@ fn write_layer(
         // object says.
         let own = context.toolpaths.settings_on(path, layer, settings);
         w.retraction = Retraction::of(own);
-        let bridge = path.kind == PathKind::Bridge;
         let wanted = match path.kind {
             PathKind::Bridge => own.bridge_fan_speed,
             PathKind::OverhangWall | PathKind::OverhangWallFull => own.overhang_fan_speed,
@@ -1473,34 +1472,19 @@ fn write_layer(
             carry.fan = wanted;
             let _ = writeln!(w.out, "M106 S{:.0}", carry.fan * 2.55);
         }
-        let filament_per_mm =
-            settings.line_width * layer.height * own.flow_ratio / context.filament_area;
-        let filament_per_mm = if bridge {
-            filament_per_mm * settings.bridge_flow
-        } else {
-            filament_per_mm
-        };
-        let filament_per_mm = if path.kind == PathKind::Ironing {
-            filament_per_mm * settings.ironing_flow / 100.0
-        } else {
-            filament_per_mm
-        };
-        // Lines of their own width get material in proportion to it.
-        let filament_per_mm = match path.width {
-            Some(width) => filament_per_mm * width / settings.line_width,
-            None => filament_per_mm,
-        };
-        // So do lines as thick as several layers (combined sparse infill).
-        let filament_per_mm = match path.height {
-            Some(height) => filament_per_mm * height / layer.height,
-            None => filament_per_mm,
-        };
+        let filament_per_mm = filament_per_mm(settings, own, path, layer, context.filament_area);
         if current_kind != Some(path.kind) {
             current_kind = Some(path.kind);
             let _ = writeln!(w.out, ";TYPE:{}", label(path.kind));
         }
-        // `slow` stretches the speeds of all paths alike.
-        let speed = slowed(speed_of(own, path, index), slow, settings);
+        // `slow` stretches the speeds of all paths alike; it only slows
+        // down, so the volumetric limit holds after it as well.
+        let speed = volume_limited(
+            speed_of(own, path, index),
+            own,
+            filament_per_mm * context.filament_area,
+        );
+        let speed = slowed(speed, slow, settings);
         w.set_accel(path_acceleration(settings, path.kind, index));
         if let Some(from) = rise_from {
             // Z climbs in proportion to the length gone round.
@@ -1722,6 +1706,11 @@ fn slowed(speed: f64, slow: f64, settings: &Settings) -> f64 {
 /// say), comes down to that starting height again there and climbs along
 /// that loop as well.
 ///
+/// With `max_volumetric_speed` every extruding move is slowed down so
+/// that its line takes at most that much filament volume per second
+/// ([`print_speed`]); the slowdown for `min_layer_time` only slows down
+/// further.
+///
 /// The paths of objects with settings of their own
 /// ([`Toolpaths::object_settings`]) print with their speeds (except on the
 /// first layer), fan (`M106` only where the value changes) and flow ratio,
@@ -1846,6 +1835,69 @@ pub fn speed_of(settings: &Settings, path: &Path, layer: usize) -> f64 {
     } else {
         speed
     }
+}
+
+/// Filament in mm that every mm of `path` on `layer` takes, for a filament
+/// of cross-section `filament_area` in mm²: line width times layer height
+/// times `flow_ratio` (that of the path's object, `own`), times
+/// `bridge_flow` for bridges and `ironing_flow` for ironing, in
+/// proportion to the path's own width and height where it has them.
+fn filament_per_mm(
+    settings: &Settings,
+    own: &Settings,
+    path: &Path,
+    layer: &Layer,
+    filament_area: f64,
+) -> f64 {
+    let filament_per_mm = settings.line_width * layer.height * own.flow_ratio / filament_area;
+    let filament_per_mm = if path.kind == PathKind::Bridge {
+        filament_per_mm * settings.bridge_flow
+    } else {
+        filament_per_mm
+    };
+    let filament_per_mm = if path.kind == PathKind::Ironing {
+        filament_per_mm * settings.ironing_flow / 100.0
+    } else {
+        filament_per_mm
+    };
+    // Lines of their own width get material in proportion to it.
+    let filament_per_mm = match path.width {
+        Some(width) => filament_per_mm * width / settings.line_width,
+        None => filament_per_mm,
+    };
+    // So do lines as thick as several layers (combined sparse infill).
+    match path.height {
+        Some(height) => filament_per_mm * height / layer.height,
+        None => filament_per_mm,
+    }
+}
+
+/// `speed` in mm/s, no faster than `max_volumetric_speed` allows for a
+/// line that takes `volume_per_mm` mm³ of filament per mm. The volume is
+/// the one actually extruded, flow ratio and bridge or ironing flow
+/// included, since the limit is how fast the hot end can melt filament.
+fn volume_limited(speed: f64, settings: &Settings, volume_per_mm: f64) -> f64 {
+    let limit = settings.max_volumetric_speed;
+    if limit > 0.0 && volume_per_mm > 0.0 {
+        speed.min(limit / volume_per_mm)
+    } else {
+        speed
+    }
+}
+
+/// Speed in mm/s at which `path` on layer `layer` (counted from 0) prints
+/// before any slowdown for `min_layer_time`: [`speed_of`], no faster than
+/// `max_volumetric_speed` allows for the filament the path takes. The
+/// writer prints at this speed; `settings` are those of the path's
+/// object and layer ([`Toolpaths::settings_on`]).
+pub fn print_speed(settings: &Settings, path: &Path, layer: &Layer, index: usize) -> f64 {
+    let filament_area = PI * (settings.filament_diameter / 2.0).powi(2);
+    let filament_per_mm = filament_per_mm(settings, settings, path, layer, filament_area);
+    volume_limited(
+        speed_of(settings, path, index),
+        settings,
+        filament_per_mm * filament_area,
+    )
 }
 
 /// Like [`write_gcode`], and reports how far it has got in `progress`,
@@ -2179,6 +2231,62 @@ mod tests {
 
     fn slice(mesh: &Mesh, settings: &Settings) -> Output {
         write_gcode(&slicer_fdm::generate(mesh, settings).unwrap(), settings).unwrap()
+    }
+
+    #[test]
+    fn max_volumetric_speed_slows_thick_lines_in_proportion() {
+        let mesh = Mesh::cuboid(20.0, 20.0, 6.0);
+        // The feed rates of the sparse infill above the first layer, and
+        // the print time.
+        let infill = |settings: &Settings| {
+            let output = slice(&mesh, settings);
+            let (mut feeds, mut z, mut feed, mut this) = (Vec::new(), 0.0, 0.0, false);
+            for line in output.gcode.lines() {
+                if let Some(height) = line.strip_prefix(";Z:") {
+                    z = height.parse().unwrap();
+                }
+                if let Some(name) = line.strip_prefix(";TYPE:") {
+                    this = name == "Sparse infill";
+                }
+                if let Some(f) = word(line, 'F') {
+                    feed = f;
+                }
+                let moving = word(line, 'X').is_some() || word(line, 'Y').is_some();
+                if this && moving && word(line, 'E').is_some_and(|e| e > 0.0) && z > 0.3 {
+                    feeds.push(feed);
+                }
+            }
+            feeds.sort_by(f64::total_cmp);
+            feeds.dedup();
+            (feeds, output.stats.print_time_s)
+        };
+        let plain = Settings {
+            min_layer_time: 0.0,
+            fan_layer_time: 0.0,
+            ..Settings::default()
+        };
+        let (feeds, time) = infill(&plain);
+        assert_eq!(feeds, [plain.infill_speed * 60.0]);
+        // 3 mm³/s through lines of 0.45 × 0.2 mm: 33.3 mm/s.
+        let limited = Settings {
+            max_volumetric_speed: 3.0,
+            ..plain.clone()
+        };
+        let (slow, slow_time) = infill(&limited);
+        assert_eq!(slow, [2000.0]);
+        assert!(slow_time > time, "{slow_time} {time}");
+        // Combined over two layers the lines are twice as thick and half as
+        // fast; what stays sparse on one layer only keeps its speed.
+        let combined = Settings {
+            infill_combination: true,
+            ..limited.clone()
+        };
+        assert_eq!(infill(&combined).0, [1000.0, 2000.0]);
+        let unlimited = Settings {
+            max_volumetric_speed: 0.0,
+            ..combined
+        };
+        assert_eq!(infill(&unlimited).0, [plain.infill_speed * 60.0]);
     }
 
     #[test]

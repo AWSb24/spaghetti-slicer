@@ -51,6 +51,11 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("filament_diameter", "filament_diameter", Kind::Number),
     ("filament_density", "filament_density", Kind::Number),
     ("filament_flow_ratio", "flow_ratio", Kind::Number),
+    (
+        "filament_max_volumetric_speed",
+        "max_volumetric_speed",
+        Kind::Number,
+    ),
     ("nozzle_temperature", "nozzle_temp", Kind::Number),
     (
         "nozzle_temperature_initial_layer",
@@ -606,6 +611,7 @@ mod tests {
             "nozzle_temperature": ["225"],
             "hot_plate_temp_initial_layer": ["60"],
             "filament_flow_ratio": ["0.95"],
+            "filament_max_volumetric_speed": ["15"],
             "filament_retraction_length": ["nil"],
             "pressure_advance": ["0.02"]
         }"#;
@@ -634,6 +640,7 @@ mod tests {
         assert_eq!(settings.nozzle_temp, 225.0);
         assert_eq!(settings.bed_temp_first_layer, 60.0);
         assert_eq!(settings.flow_ratio, 0.95);
+        assert_eq!(settings.max_volumetric_speed, 15.0);
         assert_eq!(settings.layer_height, 0.16);
         assert_eq!(settings.wall_loops, 3);
         assert_eq!(settings.infill_density, 10.0);

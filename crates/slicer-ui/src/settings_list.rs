@@ -108,6 +108,7 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                 ],
             ),
             ("Travel speed", &["travel_speed"]),
+            ("Volumetric speed", &["max_volumetric_speed"]),
             (
                 "Acceleration",
                 &[
