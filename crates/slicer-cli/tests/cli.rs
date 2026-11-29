@@ -502,6 +502,26 @@ fn slices_a_cube_for_a_resin_printer() {
     assert_eq!(report["stats"]["print_time_s"], 852.0);
     let archive = fs::read(dir.join("cube.sla.zip")).unwrap();
     assert_eq!(&archive[..2], b"PK");
+    assert!(report.get("orientation").is_none());
+
+    // Automatic orientation keeps the cube as it is and says so; a drain
+    // hole in a solid cube meets no cavity.
+    let out = run(&[
+        "slice-sla",
+        stl.to_str().unwrap(),
+        "--set",
+        "layer_height=0.1",
+        "--set",
+        "auto_orient=1",
+        "--set",
+        "drain_holes=5,5,0,2",
+        "--json",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["orientation"]["rotate_x"], 0.0);
+    assert_eq!(report["orientation"]["height"], 10.0);
+    assert_eq!(report["warnings"][0]["code"], "sla.drain_hole_missed");
 
     let out = run(&["slice-sla", stl.to_str().unwrap(), "-s", "nozzle_temp=200"]);
     assert!(!out.status.success());

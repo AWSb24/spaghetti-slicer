@@ -74,7 +74,8 @@ the same program version gives a byte-identical archive.
 | `format`, `format_version` | Always `spaghetti-sla` and `1` for this description. Readers should reject other versions. |
 | `generator` | Program and version that wrote the archive. |
 | `image.pixel_size` | Width and height of one pixel in mm. |
-| `settings` | Every setting the print was sliced with (table below). Settings of a feature that is switched off are left out: `elevation` and `raft_thickness` when 0, `supports` and all `support_*` keys without supports, `hollow_wall` and `drain_hole_diameter` without hollowing. A reader should take the defaults for missing keys. |
+| `settings` | Every setting the print was sliced with (table below). Settings of a feature that is switched off are left out: `elevation` and `raft_thickness` when 0, `supports` and all `support_*` keys without supports, `hollow_wall`, `drain_hole_diameter` and `drain_holes` without hollowing (`drain_holes` also when empty), `auto_orient` when off. A reader should take the defaults for missing keys. |
+| `model_orientation` | Only with `auto_orient`: the turn applied to the model, `rotate_y` then `rotate_x` in degrees, and its `support_area` (mm²), `height` (mm) and `score`, see step 0 below. |
 | `stats.layers` | Number of layers, raft and elevation included. |
 | `stats.resin_volume_ml` | Cured resin of model, raft and supports together, after hollowing; partly lit pixels count in proportion. |
 | `stats.print_time_s` | Exposure of every layer plus lifting and lowering the plate after it. Acceleration, pauses and the light-off delay of the printer are not included. |
@@ -109,6 +110,7 @@ Set with `--set key=value`. Lengths in mm, times in seconds, speeds in mm/s.
 | `elevation` | 0 | 0–100 | Gap between the top of the raft (or the plate) and the lowest point of the model; needs supports |
 | `raft_thickness` | 0 | 0–10 | Raft under model and supports; 0 prints none |
 | `supports` | 0 | 0 or 1 | 1 prints supports from the raft up to overhangs |
+| `support_on_build_plate_only` | 1 | 0 or 1 | 1: supports stand only on the raft or the plate; 0: where the model lies below a support point, the support stands on the model |
 | `support_overhang_angle` | 45 | 0–89 | Downward-facing surfaces tilted further than this (degrees) from the vertical get supports |
 | `support_spacing` | 3 | 0.5–20 | Distance between support points on an overhang |
 | `support_tip_diameter` | 0.4 | 0.05–5 | Diameter where a support touches the model |
@@ -117,6 +119,8 @@ Set with `--set key=value`. Lengths in mm, times in seconds, speeds in mm/s.
 | `support_brace_height` | 10 | 0–1000 | Neighbouring pillars at least this tall get crossed braces; 0 none |
 | `hollow_wall` | 0 | 0–20 | Wall thickness of a hollowed model; 0 prints it solid |
 | `drain_hole_diameter` | 2 | 0–20 | Drain holes at the lowest points of each cavity; 0 none |
+| `drain_holes` | none | list | Drain holes at chosen points, `x,y,z` or `x,y,z,diameter` separated by `;` (diameter above 0 up to 20, else `drain_hole_diameter`), in the coordinates of the model file; a cavity one of them reaches gets no automatic hole |
+| `auto_orient` | 0 | 0 or 1 | 1 turns the model into the orientation with the lowest score before slicing (step 0 below) |
 
 Screen and height defaults are those of the reference printer, the Anycubic
 Photon Mono X: 8.9" monochrome LCD with 3840 × 2400 pixels, XY resolution
@@ -130,6 +134,21 @@ the resin; they have not been verified on the device.
 
 ## How the layers are made
 
+0. Automatic orientation (`auto_orient` = 1): the model is turned about
+   the Y axis by −75° to 90°, then about the X axis by 0° to 345°, both in
+   steps of 15° (288 turns, so every direction of the model can point
+   down). Each turn gets the score `support_area + 10 · height`:
+   `support_area` is the area in mm², seen from below, of the triangles
+   that face down more than `support_overhang_angle` from the vertical,
+   leaving out those within one layer of the model's bottom when
+   `elevation` is 0 (they rest on the plate or raft); `height` is the
+   height of the turned model in mm. The lowest score wins among the turns
+   that fit the screen and the build height; on a tie the smaller turn
+   (sum of both angles counted from 0 either way, then the angle about X)
+   wins, so a model that is best as loaded stays as it is. If no turn
+   fits, the model stays as loaded. Sine and cosine come from additions
+   and multiplications only, so the turn gives the same bits on every
+   platform. The model is never turned about the vertical axis.
 1. The mesh is centred on the screen. Its lowest point is placed
    `raft_thickness + elevation` above the build plate.
 2. Layer `i` (from 0) covers `i · layer_height` to `(i + 1) · layer_height`
@@ -146,22 +165,47 @@ the resin; they have not been verified on the device.
    through the floor until it leaves the model. With `elevation` 0 such a
    hole faces the plate and is closed by it (warning `sla.drain_on_plate`);
    without holes the warning is `sla.sealed_cavity`.
+   Holes at chosen points (`drain_holes`) come first. Each point is moved
+   and turned with the model; the hole is vertical through it. From the
+   layer of the point, the nearest layer whose cavity the hole meets is
+   searched, upwards first at equal distance. When that cavity lies above
+   the point (a point on the bottom), the hole is cut from the cavity
+   straight down until it leaves the model, as above; when it lies below
+   (a point on the top), straight up. Cavity regions that overlap from one
+   layer to the next count as one cavity; a cavity reached by a chosen
+   hole gets no automatic hole. A chosen hole that meets no cavity is
+   skipped with warning `sla.drain_hole_missed` (also when the model is
+   not hollowed). Points on the sides of a model do not work, since the
+   holes are vertical.
 4. Supports (`supports` = 1): support points are the points of a grid of
    `support_spacing` (anchored at the screen's corner) under every triangle
    facing down more than `support_overhang_angle` from the vertical, plus
    every vertex that no neighbour lies below (local minimum), at most one
    per grid cell. A point is dropped when it is less than one layer above
-   the raft, when it is near a drain hole, or when the model lies below it
-   (checked at its centre and at four points on the pillar's edge). Each
+   the raft, or when it is near a drain hole. When the model lies below a
+   point (checked at its centre and at four points on the pillar's edge),
+   the point is dropped with `support_on_build_plate_only` = 1. With 0 it
+   stands on the model instead: on the highest surface below it, which
+   must face up and lie at least two layers lower, and at the four edge
+   points nothing between that surface plus `support_tip_length` and the
+   point minus `support_tip_length` may lie in the way. Only then does a
+   grid cell hold more than one point: one per surface, points less than a
+   layer apart in height counting as one. Each
    remaining point gets a support drawn as discs in every layer: from the
    raft up a pillar of `support_pillar_diameter`, then over
    `support_tip_length` a cone narrowing to `support_tip_diameter`, which
-   reaches one tip radius into the model. Every pillar and its nearest
+   reaches one tip radius into the model. A support standing on the model
+   starts with the same cone upside down (its foot), reaching one tip
+   radius into the surface below; where the support is shorter than two
+   cones, the narrower of both cones counts. Every pillar and its nearest
    neighbour within twice the spacing get crossed braces rising at 45°
    (half the pillar diameter thick) when both pillars' straight parts are
    at least `support_brace_height` tall and the model is not in between.
+   Braces start at the raft, or above the foot of the higher-standing of
+   two pillars when one of them stands on the model.
    Circles are 16-sided polygons (32 for drain holes).
-5. Raft (`raft_thickness` > 0): the convex hull of the pillar feet and the
+5. Raft (`raft_thickness` > 0): the convex hull of the feet of the pillars
+   standing on it and the
    model's lowest layer, grown by half a pillar diameter, in every layer
    below `raft_thickness`.
 6. Each layer's contours are filled with the non-zero winding rule (outer
@@ -173,9 +217,10 @@ Raft, elevation and supports add layers, so they add exposure and plate
 moves to `stats.print_time_s`; raft, supports and hollowing change
 `stats.resin_volume_ml`. Both are computed from the images as before.
 
-Not done yet: auto-orientation; supports standing on the model (a point
-above another part of the model gets none, nor do the ceilings of
-cavities); small overhang islands between grid points that hold no local
-minimum; drain holes at positions given by the user; a chamfered raft
-edge; anti-aliasing by grey-level correction for a given resin; vendor
-formats. None of it has been printed.
+Not done yet: supports for the ceilings of cavities; small overhang
+islands between grid points that hold no local minimum; drain holes that
+are not vertical (on the sides of a model); turning about the vertical
+axis in automatic orientation; a chamfered raft edge; anti-aliasing by
+grey-level correction for a given resin; vendor formats (needs a decision
+which, PRD question Q9); image orientation and exposure checked on a
+device. None of it has been printed.

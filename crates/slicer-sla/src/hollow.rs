@@ -1,6 +1,7 @@
 //! Hollowing: the model keeps a wall of `hollow_wall` millimetres all round,
 //! sides, top and bottom; everything further inside becomes a cavity. Drain
-//! holes are drilled straight down from the lowest points of every cavity.
+//! holes are drilled straight down from the lowest points of every cavity,
+//! or vertically through points the user chose.
 //!
 //! A point of a layer belongs to the cavity when a ball of radius `wall`
 //! around it lies inside the model (erosion by a ball, textbook
@@ -22,12 +23,16 @@ use crate::{SlaSettings, disc, unit_circle};
 const SAMPLED_LAYERS: usize = 8;
 
 /// Hollows `slices` (the model's layers, from the build plate up) in place
-/// and drills the drain holes. Returns the centres of the drain holes.
+/// and drills the drain holes: first those the user chose (`holes`, points
+/// on their axes in the coordinates of the layers, with their radii), then
+/// automatic ones in every cavity that none of those reaches. Returns the
+/// centres and radii of the drain holes.
 pub(crate) fn hollow(
     slices: &mut [Shapes],
     settings: &SlaSettings,
+    holes: &[([f64; 3], f64)],
     diagnostics: &mut Diagnostics,
-) -> Vec<Point> {
+) -> Vec<(Point, f64)> {
     let wall = settings.hollow_wall;
     let height = settings.layer_height;
     // At least one layer, so a wall thinner than a layer still closes the
@@ -71,35 +76,100 @@ pub(crate) fn hollow(
     }
 
     let mut drains = Vec::new();
+    let missed = |diagnostics: &mut Diagnostics, number: usize| {
+        diagnostics.push(
+            Diagnostic::warning(
+                "sla.drain_hole_missed",
+                format!(
+                    "drain hole {number} of `drain_holes` meets no cavity straight above or below it"
+                ),
+            )
+            .with("hole", number),
+        );
+    };
     if cavities.iter().all(Vec::is_empty) {
-        return drains;
-    }
-    if settings.drain_hole_diameter == 0.0 {
-        diagnostics.push(Diagnostic::warning(
-            "sla.sealed_cavity",
-            "the hollowed model has no drain holes; uncured resin stays trapped inside".to_owned(),
-        ));
+        for number in 1..=holes.len() {
+            missed(diagnostics, number);
+        }
         return drains;
     }
     let unit = unit_circle(32);
     let first_layer = solid.iter().position(|s| !s.is_empty()).unwrap_or(0);
     let mut on_plate = false;
-    for i in 0..count {
-        for shape in &cavities[i] {
-            // A cavity region that overlaps the layer below continues a
-            // cavity that already has its hole.
-            if i > 0 && !intersection(&vec![shape.clone()], &cavities[i - 1]).is_empty() {
-                continue;
+    // Which cavity every region of a layer belongs to; only needed to tell
+    // the cavities the user's holes reach.
+    let mut cavity_of = (!holes.is_empty()).then(|| Cavities::new(&cavities));
+    for (number, &(at, radius)) in (1..).zip(holes) {
+        let hole = vec![vec![disc(&unit, [at[0], at[1]], radius)]];
+        let hits = |m: usize| -> Vec<usize> {
+            (0..cavities[m].len())
+                .filter(|&a| !intersection(&vec![cavities[m][a].clone()], &hole).is_empty())
+                .collect()
+        };
+        // The nearest layer whose cavity the hole meets, looking up first.
+        let k = ((at[2] / height).floor().max(0.0) as usize).min(count - 1);
+        let found = (0..count).find_map(|d| {
+            [Some(k + d).filter(|&m| m < count), k.checked_sub(d)]
+                .into_iter()
+                .flatten()
+                .find_map(|m| Some((m, hits(m))).filter(|(_, hit)| !hit.is_empty()))
+        });
+        let Some((m, hit)) = found else {
+            missed(diagnostics, number);
+            continue;
+        };
+        if let Some(cavity_of) = &mut cavity_of {
+            for a in hit {
+                cavity_of.drain(m, a);
             }
-            let at = inside_point(shape);
-            let hole = vec![vec![disc(&unit, at, settings.drain_hole_diameter / 2.0)]];
-            let mut j = i;
+        }
+        // From the cavity through the wall until the hole leaves the model:
+        // down when the point lies below the cavity, else up.
+        let mut j = m;
+        if m >= k {
             while j > 0 && !intersection(&solid[j - 1], &hole).is_empty() {
                 j -= 1;
                 slices[j] = difference(&slices[j], &hole);
             }
             on_plate |= j == first_layer && settings.elevation == 0.0;
-            drains.push(at);
+        } else {
+            while j + 1 < count && !intersection(&solid[j + 1], &hole).is_empty() {
+                j += 1;
+                slices[j] = difference(&slices[j], &hole);
+            }
+        }
+        drains.push(([at[0], at[1]], radius));
+    }
+    if settings.drain_hole_diameter == 0.0 {
+        if cavity_of.is_none_or(|c| !c.all_drained()) {
+            diagnostics.push(Diagnostic::warning(
+                "sla.sealed_cavity",
+                "the hollowed model has no drain holes; uncured resin stays trapped inside"
+                    .to_owned(),
+            ));
+        }
+    } else {
+        for i in 0..count {
+            for (a, shape) in cavities[i].iter().enumerate() {
+                // A cavity region that overlaps the layer below continues a
+                // cavity that already has its hole.
+                if i > 0 && !intersection(&vec![shape.clone()], &cavities[i - 1]).is_empty() {
+                    continue;
+                }
+                if cavity_of.as_ref().is_some_and(|c| c.drained(i, a)) {
+                    continue;
+                }
+                let at = inside_point(shape);
+                let radius = settings.drain_hole_diameter / 2.0;
+                let hole = vec![vec![disc(&unit, at, radius)]];
+                let mut j = i;
+                while j > 0 && !intersection(&solid[j - 1], &hole).is_empty() {
+                    j -= 1;
+                    slices[j] = difference(&slices[j], &hole);
+                }
+                on_plate |= j == first_layer && settings.elevation == 0.0;
+                drains.push((at, radius));
+            }
         }
     }
     if on_plate {
@@ -109,6 +179,67 @@ pub(crate) fn hollow(
         ));
     }
     drains
+}
+
+/// The connected cavities: every region of every layer, joined with the
+/// regions of the layer below that it overlaps (union-find).
+struct Cavities {
+    /// Number of the first region of every layer.
+    first: Vec<usize>,
+    parent: Vec<usize>,
+    drained: Vec<bool>,
+}
+
+impl Cavities {
+    fn new(cavities: &[Shapes]) -> Self {
+        let first: Vec<usize> = cavities
+            .iter()
+            .scan(0, |next, layer| {
+                let at = *next;
+                *next += layer.len();
+                Some(at)
+            })
+            .collect();
+        let total = cavities.iter().map(Vec::len).sum();
+        let mut joined = Cavities {
+            first,
+            parent: (0..total).collect(),
+            drained: vec![false; total],
+        };
+        for i in 1..cavities.len() {
+            for (a, shape) in cavities[i].iter().enumerate() {
+                let shape = vec![shape.clone()];
+                for (b, below) in cavities[i - 1].iter().enumerate() {
+                    if !intersection(&shape, &vec![below.clone()]).is_empty() {
+                        let (x, y) = (joined.root(i, a), joined.root(i - 1, b));
+                        joined.parent[x.max(y)] = x.min(y);
+                    }
+                }
+            }
+        }
+        joined
+    }
+
+    fn root(&self, layer: usize, region: usize) -> usize {
+        let mut n = self.first[layer] + region;
+        while self.parent[n] != n {
+            n = self.parent[n];
+        }
+        n
+    }
+
+    fn drain(&mut self, layer: usize, region: usize) {
+        let root = self.root(layer, region);
+        self.drained[root] = true;
+    }
+
+    fn drained(&self, layer: usize, region: usize) -> bool {
+        self.drained[self.root(layer, region)]
+    }
+
+    fn all_drained(&self) -> bool {
+        (0..self.parent.len()).all(|n| self.parent[n] != n || self.drained[n])
+    }
 }
 
 /// A point inside a shape: the middle of the widest stretch of the

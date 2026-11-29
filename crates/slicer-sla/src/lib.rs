@@ -4,11 +4,11 @@
 //!
 //! All lengths are millimetres, times seconds.
 
-// ponytail: the model is printed in the orientation it was loaded in (no
-// auto-orientation). Vendor formats (.pwmx and similar) are not written,
-// only the open archive.
+// ponytail: vendor formats (.pwmx and similar) are not written, only the
+// open archive.
 
 mod hollow;
+mod orient;
 pub mod raster;
 mod supports;
 
@@ -60,6 +60,10 @@ pub struct SlaSettings {
     pub raft_thickness: f64,
     /// Whether to print supports from the raft up to overhangs.
     pub supports: bool,
+    /// Whether supports stand only on the raft or the build plate. When
+    /// off, a support whose way down is blocked by the model stands on the
+    /// model, on a foot shaped like its tip.
+    pub support_on_build_plate_only: bool,
     /// Downward-facing surfaces tilted further than this from the vertical
     /// (degrees) get supports; 0 supports every downward-facing surface.
     pub support_overhang_angle: f64,
@@ -79,6 +83,55 @@ pub struct SlaSettings {
     /// Diameter in mm of the drain holes at the lowest points of every
     /// cavity; 0 leaves cavities closed.
     pub drain_hole_diameter: f64,
+    /// Drain holes at positions chosen by the user. A cavity one of them
+    /// reaches gets no automatic hole.
+    pub drain_holes: Vec<DrainHole>,
+    /// Whether to turn the model before slicing into the orientation that
+    /// needs the fewest supports for its height (see `docs/sla-format.md`).
+    pub auto_orient: bool,
+}
+
+/// A drain hole at a position chosen by the user: a vertical hole through
+/// `at` from the nearest cavity above or below it out of the model.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DrainHole {
+    /// A point on the axis of the hole in the coordinates of the model
+    /// file, before centring and automatic orientation; usually on the
+    /// model's bottom or top.
+    pub at: [f64; 3],
+    /// Diameter in mm; `None` takes `drain_hole_diameter`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter: Option<f64>,
+}
+
+/// What `drain_holes` accepts, for the error message.
+const DRAIN_HOLES_ALLOWED: &str =
+    "points x,y,z or x,y,z,diameter separated by ';', diameter above 0 up to 20";
+
+impl DrainHole {
+    /// Reads `x,y,z` or `x,y,z,diameter`.
+    fn parse(text: &str) -> Option<Self> {
+        let numbers = text
+            .split(',')
+            .map(|n| n.trim().parse::<f64>().ok())
+            .collect::<Option<Vec<f64>>>()?;
+        let hole = match numbers[..] {
+            [x, y, z] => DrainHole {
+                at: [x, y, z],
+                diameter: None,
+            },
+            [x, y, z, d] => DrainHole {
+                at: [x, y, z],
+                diameter: Some(d),
+            },
+            _ => return None,
+        };
+        hole.is_valid().then_some(hole)
+    }
+
+    fn is_valid(&self) -> bool {
+        self.at.iter().all(|v| v.is_finite()) && self.diameter.is_none_or(|d| d > 0.0 && d <= 20.0)
+    }
 }
 
 impl Default for SlaSettings {
@@ -100,6 +153,7 @@ impl Default for SlaSettings {
             elevation: 0.0,
             raft_thickness: 0.0,
             supports: false,
+            support_on_build_plate_only: true,
             support_overhang_angle: 45.0,
             support_spacing: 3.0,
             support_tip_diameter: 0.4,
@@ -108,6 +162,8 @@ impl Default for SlaSettings {
             support_brace_height: 10.0,
             hollow_wall: 0.0,
             drain_hole_diameter: 2.0,
+            drain_holes: Vec::new(),
+            auto_orient: false,
         }
     }
 }
@@ -116,9 +172,10 @@ impl Default for SlaSettings {
 /// no area and are removed before slicing, as for filament printers.
 const DEGENERATE_HEIGHT: f64 = 1e-6;
 
-/// Allowed range of every setting and whether it must be a whole number.
-/// `supports` is a switch: 0 or 1.
-const LIMITS: [(&str, f64, f64, bool); 24] = [
+/// Allowed range of every number setting and whether it must be a whole
+/// number. Switches such as `supports` take 0 or 1. `drain_holes` is a list
+/// and checked on its own.
+const LIMITS: [(&str, f64, f64, bool); 26] = [
     ("resolution_x", 1.0, 20000.0, true),
     ("resolution_y", 1.0, 20000.0, true),
     ("display_width", 1.0, 1000.0, false),
@@ -135,6 +192,7 @@ const LIMITS: [(&str, f64, f64, bool); 24] = [
     ("elevation", 0.0, 100.0, false),
     ("raft_thickness", 0.0, 10.0, false),
     ("supports", 0.0, 1.0, true),
+    ("support_on_build_plate_only", 0.0, 1.0, true),
     ("support_overhang_angle", 0.0, 89.0, false),
     ("support_spacing", 0.5, 20.0, false),
     ("support_tip_diameter", 0.05, 5.0, false),
@@ -143,6 +201,7 @@ const LIMITS: [(&str, f64, f64, bool); 24] = [
     ("support_brace_height", 0.0, 1000.0, false),
     ("hollow_wall", 0.0, 20.0, false),
     ("drain_hole_diameter", 0.0, 20.0, false),
+    ("auto_orient", 0.0, 1.0, true),
 ];
 
 /// Settings that belong to a feature that is switched off. The manifest
@@ -153,6 +212,8 @@ fn unused(settings: &SlaSettings, key: &str) -> bool {
         "elevation" => settings.elevation == 0.0,
         "raft_thickness" => settings.raft_thickness == 0.0,
         "hollow_wall" | "drain_hole_diameter" => settings.hollow_wall == 0.0,
+        "drain_holes" => settings.hollow_wall == 0.0 || settings.drain_holes.is_empty(),
+        "auto_orient" => !settings.auto_orient,
         _ => (key == "supports" || key.starts_with("support_")) && !settings.supports,
     }
 }
@@ -166,8 +227,22 @@ impl SlaSettings {
         ]
     }
 
-    /// Sets one setting from text, e.g. `("exposure_time", "2.5")`.
+    /// Sets one setting from text, e.g. `("exposure_time", "2.5")`, or
+    /// `("drain_holes", "10,0,0;-10,0,0,3")`.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), SlaError> {
+        if key == "drain_holes" {
+            self.drain_holes = value
+                .split(';')
+                .filter(|item| !item.trim().is_empty())
+                .map(DrainHole::parse)
+                .collect::<Option<_>>()
+                .ok_or_else(|| SlaError::OutOfRange {
+                    key: "drain_holes",
+                    value: value.to_owned(),
+                    allowed: DRAIN_HOLES_ALLOWED.to_owned(),
+                })?;
+            return Ok(());
+        }
         let &(key, min, max, whole) = LIMITS
             .iter()
             .find(|limit| limit.0 == key)
@@ -209,6 +284,13 @@ impl SlaSettings {
                     allowed: allowed(min, max, whole),
                 });
             }
+        }
+        if let Some(hole) = self.drain_holes.iter().find(|hole| !hole.is_valid()) {
+            return Err(SlaError::OutOfRange {
+                key: "drain_holes",
+                value: format!("{hole:?}"),
+                allowed: DRAIN_HOLES_ALLOWED.to_owned(),
+            });
         }
         Ok(())
     }
@@ -351,7 +433,11 @@ pub struct SlaPrint {
     pub layers: Vec<Layer>,
     /// Totals.
     pub stats: SlaStats,
+    /// Turn chosen by `auto_orient`, `None` without it.
+    pub orientation: Option<Orientation>,
 }
+
+pub use orient::Orientation;
 
 /// Cuts `mesh` into layers and renders each one. The model is centred on
 /// the screen and placed on the build plate.
@@ -364,6 +450,26 @@ pub fn slice(
     let mut mesh = mesh.clone();
     // The same repair as for filament printers, see `slicer_core::repair`.
     mesh.repair(DEGENERATE_HEIGHT).report(diagnostics);
+    // Drain holes chosen by the user, with their radius, moved with the
+    // model; holes without a diameter of their own and
+    // `drain_hole_diameter` 0 are left out.
+    let mut holes: Vec<([f64; 3], f64)> = settings
+        .drain_holes
+        .iter()
+        .map(|hole| {
+            let diameter = hole.diameter.unwrap_or(settings.drain_hole_diameter);
+            (hole.at, diameter / 2.0)
+        })
+        .filter(|&(_, radius)| radius > 0.0)
+        .collect();
+    let orientation = settings.auto_orient.then(|| {
+        let orientation = orient::best(&mesh, settings);
+        orientation.apply(&mut mesh);
+        for (at, _) in &mut holes {
+            *at = orientation.turn(*at);
+        }
+        orientation
+    });
     let (min, max) = mesh.bounds().ok_or(SlaError::EmptyModel)?;
     // The model's lowest point sits this high above the build plate.
     let base = settings.raft_thickness + settings.elevation;
@@ -379,11 +485,15 @@ pub fn slice(
             volume,
         });
     }
-    mesh.translate([
+    let delta = [
         volume[0] / 2.0 - (min[0] + max[0]) / 2.0,
         volume[1] / 2.0 - (min[1] + max[1]) / 2.0,
         base - min[2],
-    ]);
+    ];
+    mesh.translate(delta);
+    for (at, _) in &mut holes {
+        *at = [at[0] + delta[0], at[1] + delta[1], at[2] + delta[2]];
+    }
 
     // Layer i ends at (i + 1) * layer_height and is cut at its mid-height.
     let height = settings.layer_height;
@@ -395,8 +505,15 @@ pub fn slice(
     }
 
     let drains = if settings.hollow_wall > 0.0 {
-        hollow::hollow(&mut slices, settings, diagnostics)
+        hollow::hollow(&mut slices, settings, &holes, diagnostics)
     } else {
+        if !holes.is_empty() {
+            diagnostics.push(Diagnostic::warning(
+                "sla.drain_hole_missed",
+                "drain holes are given but the model is not hollowed (`hollow_wall` is 0)"
+                    .to_owned(),
+            ));
+        }
         Vec::new()
     };
     if settings.elevation > 0.0 && !settings.supports {
@@ -447,6 +564,7 @@ pub fn slice(
         settings: settings.clone(),
         layers,
         stats,
+        orientation,
     })
 }
 
@@ -504,7 +622,7 @@ pub fn manifest(print: &SlaPrint) -> serde_json::Value {
     if let Some(fields) = used_settings.as_object_mut() {
         fields.retain(|key, _| !unused(settings, key));
     }
-    json!({
+    let mut manifest = json!({
         "format": "spaghetti-sla",
         "format_version": 1,
         "generator": concat!("spaghetti-slicer ", env!("CARGO_PKG_VERSION")),
@@ -518,7 +636,11 @@ pub fn manifest(print: &SlaPrint) -> serde_json::Value {
         "settings": used_settings,
         "stats": print.stats,
         "layers": layers,
-    })
+    });
+    if let Some(orientation) = &print.orientation {
+        manifest["model_orientation"] = json!(orientation);
+    }
+    manifest
 }
 
 /// Packs the print into a ZIP archive: `manifest.json` followed by one PNG

@@ -14,7 +14,7 @@ What works: STL and 3MF import (geometry, and 3MF materials as extruders; one pl
 - The time estimate has not been compared with a real print. Heating counts only when you give the heat rates of your printer (`nozzle_heat_rate`, `bed_heat_rate`).
 - Mesh repair does not fix parts that touch or overlap along an edge or a face (edges with more than two triangles) and does not check that a patch over a hole stays clear of the rest of the model; such models are sliced as they are and reported as `mesh.not_repairable`. Objects with settings of their own are repaired without removing repeated triangles or turning inside-out shells.
 - The desktop app is a first version.
-- The resin output (`slice-sla`) is a first step: an open archive of layer images, not a file any printer reads, and without supports or hollowing.
+- The resin output (`slice-sla`) is a first step: an open archive of layer images, not a file any printer reads, and not yet checked on a device.
 - Server jobs that are still queued or running are lost when the server stops; finished ones survive only with `SPAGHETTI_DATA_DIR`.
 
 ## Trying it on a printer
@@ -136,6 +136,10 @@ cargo run --release -p slicer-cli -- slice-sla model.stl -o model.sla.zip --set 
 
 Add `--set supports=1 --set elevation=5 --set raft_thickness=1` for supports on a raft, and `--set hollow_wall=2` to hollow the model with a 2 mm wall and drain holes.
 
+- `support_on_build_plate_only = 0` lets supports stand on the model where it lies below an overhang, on a foot shaped like the tip; by default such overhangs get no supports. A 3DBenchy at 0.1 mm raised by 5 mm on a raft: 18.34 instead of 17.48 ml of resin.
+- `drain_holes = x,y,z[,diameter];...` drills vertical drain holes through points of the model (in the coordinates of the model file, usually on its bottom or top) from the nearest cavity above or below them; a cavity they reach gets no automatic hole. A point that meets no cavity gives warning `sla.drain_hole_missed`.
+- `auto_orient = 1` turns the model before slicing: of 288 turns about Y and X in steps of 15°, the one that fits and has the lowest score `support_area + 10 · height` (area in mm² of the surfaces needing supports, seen from below; height in mm) wins, the smallest turn on a tie. The turn is reported as `orientation` in the `--json` output and as `model_orientation` in the manifest. A 3DBenchy is turned by −45° about Y and 165° about X (227 mm² of supported area, 57.9 mm high); slicing it took about 2 s longer.
+
 ### Several models on one plate
 
 ```bash
@@ -239,6 +243,8 @@ Errors go to stderr with exit code 1. With `--json`, errors and warnings are obj
 | `slicing.thin_regions` (warning) | Some layers have parts narrower than half a line width that are not printed (parts between half and one line width get a single line of their own width) |
 | `slicing.vase_islands` (warning) | In vase mode some layers have lines along parts too narrow for a wall loop besides the outer walls of their islands; they print flat. Context: `layers`, `first_layer`, `last_layer` |
 | `slicing.vase_holes` (warning) | In vase mode the outline of some layers has holes; only the outer outline of every island is printed. Context: `layers`, `first_layer`, `last_layer` |
+| `sla.floating_model`, `sla.sealed_cavity`, `sla.drain_on_plate` (warnings) | Resin: the model is raised without supports; a hollowed model has no drain holes; a drain hole opens onto the plate or raft |
+| `sla.drain_hole_missed` (warning) | Resin: a drain hole of `drain_holes` meets no cavity straight above or below it, or the model is not hollowed. Context: `hole` (counted from 1) when hollowed |
 
 ## Desktop app (preview)
 
