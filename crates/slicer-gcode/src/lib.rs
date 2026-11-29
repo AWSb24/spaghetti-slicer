@@ -2097,10 +2097,16 @@ fn travel_acceleration(settings: &Settings) -> f64 {
 }
 
 /// Speed in mm/s at which `path` is printed on layer `layer` (counted
-/// from 0): that of its kind ([`path_speed`]), for a small wall loop no
-/// faster than `small_perimeter_speed`.
+/// from 0): that of its overhang band ([`Path::overhang`]) where that has
+/// a speed, otherwise that of its kind ([`path_speed`]); for a small wall
+/// loop no faster than `small_perimeter_speed`.
 pub fn speed_of(settings: &Settings, path: &Path, layer: usize) -> f64 {
-    let speed = path_speed(settings, path.kind, layer);
+    let band = settings.overhang_band_speed(path.overhang);
+    let speed = if band > 0.0 && layer > 0 {
+        band
+    } else {
+        path_speed(settings, path.kind, layer)
+    };
     let wall = matches!(path.kind, PathKind::OuterWall | PathKind::InnerWall);
     let small = settings.small_perimeter_speed > 0.0
         && wall
@@ -2685,6 +2691,7 @@ mod tests {
             height: None,
             travel: Vec::new(),
             hanging: false,
+            overhang: 0,
         };
         let mut settings = Settings::default();
         let small = square(5.0, PathKind::OuterWall, true);
@@ -4495,6 +4502,88 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         // The slab hangs free entirely: with its own speed.
         settings.overhang_speed_full = 5.0;
         overhang_feeds(&settings, 300.0);
+    }
+
+    #[test]
+    fn walls_slow_down_by_the_quarter_of_the_line_that_hangs() {
+        // A box whose four sides lean out by different amounts per layer:
+        // the outer wall of each layer hangs over the one below by the
+        // given share of the line width, the left side least.
+        let settings = Settings::default();
+        let shares = [0.175, 0.375, 0.625, 0.875]; // left, right, front, back
+        let (height, step) = (4.0, settings.layer_height);
+        let lean = shares.map(|share| share * settings.line_width * height / step);
+        let mut mesh = Mesh::cuboid(10.0, 10.0, height);
+        for vertex in mesh.vertices.iter_mut().filter(|v| v[2] == height) {
+            vertex[0] += if vertex[0] == 0.0 { -lean[0] } else { lean[1] };
+            vertex[1] += if vertex[1] == 0.0 { -lean[2] } else { lean[3] };
+        }
+        // The feed rates of the outer wall along the middle of each side,
+        // above the first layers.
+        let side_feeds = |settings: &Settings| -> [Vec<f64>; 4] {
+            let gcode = slice(&mesh, settings).gcode;
+            let mut feeds: [Vec<f64>; 4] = Default::default();
+            let mut layer: Vec<([f64; 2], f64)> = Vec::new();
+            let (mut z, mut feed, mut at) = (0.0, 0.0, [0.0, 0.0]);
+            let mut sort = |layer: &mut Vec<([f64; 2], f64)>, z: f64| {
+                let points = layer.iter().map(|m| m.0);
+                let low = |axis: usize| points.clone().map(|p| p[axis]).fold(f64::MAX, f64::min);
+                let high = |axis: usize| points.clone().map(|p| p[axis]).fold(f64::MIN, f64::max);
+                let (x, y) = ([low(0), high(0)], [low(1), high(1)]);
+                let inner = |v: f64, r: [f64; 2]| (v - r[0]) / (r[1] - r[0]);
+                for (p, f) in layer.drain(..).filter(|_| z > 0.5 && z < height - 0.1) {
+                    let along_y = (0.3..0.7).contains(&inner(p[1], y));
+                    let along_x = (0.3..0.7).contains(&inner(p[0], x));
+                    let side = [
+                        along_y && p[0] < x[0] + 0.1,
+                        along_y && p[0] > x[1] - 0.1,
+                        along_x && p[1] < y[0] + 0.1,
+                        along_x && p[1] > y[1] - 0.1,
+                    ];
+                    if let Some(side) = side.iter().position(|&s| s)
+                        && !feeds[side].contains(&f)
+                    {
+                        feeds[side].push(f);
+                    }
+                }
+            };
+            for line in gcode.lines() {
+                if let Some(text) = line.strip_prefix(";Z:") {
+                    sort(&mut layer, z);
+                    z = text.parse().unwrap();
+                }
+                if !(line.starts_with("G1 ") || line.starts_with("G0 ")) {
+                    continue;
+                }
+                feed = word(line, 'F').unwrap_or(feed);
+                let to = [
+                    word(line, 'X').unwrap_or(at[0]),
+                    word(line, 'Y').unwrap_or(at[1]),
+                ];
+                if word(line, 'E').is_some_and(|e| e > 0.0) && to != at {
+                    layer.push(([(at[0] + to[0]) / 2.0, (at[1] + to[1]) / 2.0], feed / 60.0));
+                }
+                at = to;
+            }
+            sort(&mut layer, z);
+            feeds
+        };
+        let outer = settings.outer_wall_speed;
+        assert_eq!(side_feeds(&settings), [[outer], [outer], [outer], [outer]]);
+        // Each side in its own band.
+        let mut bands = settings.clone();
+        bands.overhang_1_4_speed = 36.0;
+        bands.overhang_2_4_speed = 27.0;
+        bands.overhang_3_4_speed = 18.0;
+        bands.overhang_4_4_speed = 9.0;
+        assert_eq!(side_feeds(&bands), [[36.0], [27.0], [18.0], [9.0]]);
+        // Bands without a speed of their own leave the walls to the
+        // overhang speed where more than half the line hangs, otherwise to
+        // the wall speed; bands with one go before the overhang speed.
+        bands.overhang_1_4_speed = 0.0;
+        bands.overhang_3_4_speed = 0.0;
+        bands.overhang_speed = 12.0;
+        assert_eq!(side_feeds(&bands), [[outer], [27.0], [12.0], [9.0]]);
     }
 
     /// The G-code without the settings dump at its end.

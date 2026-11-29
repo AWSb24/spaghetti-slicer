@@ -337,6 +337,10 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("inner_wall_speed", "inner_wall_speed", Kind::Number),
     ("sparse_infill_speed", "infill_speed", Kind::Number),
     ("bridge_speed", "bridge_speed", Kind::Number),
+    ("overhang_1_4_speed", "overhang_1_4_speed", Kind::Number),
+    ("overhang_2_4_speed", "overhang_2_4_speed", Kind::Number),
+    ("overhang_3_4_speed", "overhang_3_4_speed", Kind::Number),
+    ("overhang_4_4_speed", "overhang_4_4_speed", Kind::Number),
     ("thick_bridges", "thick_bridges", Kind::Flag),
     ("top_surface_speed", "top_surface_speed", Kind::Number),
     ("gap_infill_speed", "gap_infill_speed", Kind::Number),
@@ -382,6 +386,15 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("flush_multiplier", "flush_multiplier", Kind::Number),
     ("filament_colour", "filament_colours", Kind::Colours),
     ("filament_type", "filament_type", Kind::List),
+];
+
+/// The speeds of the overhang bands, which apply only with Orca's
+/// `enable_overhang_speed`.
+const OVERHANG_BANDS: &[&str] = &[
+    "overhang_1_4_speed",
+    "overhang_2_4_speed",
+    "overhang_3_4_speed",
+    "overhang_4_4_speed",
 ];
 
 /// Keys that describe the profile itself, not the print.
@@ -597,7 +610,8 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
     keys.sort();
     for key in keys {
         let value = &entries[key];
-        if METADATA.contains(&key.as_str()) {
+        // Read together with the overhang speeds, see below.
+        if METADATA.contains(&key.as_str()) || key == "enable_overhang_speed" {
             continue;
         }
         let Some((_, ours, kind)) = MAPPING.iter().find(|(orca, ..)| orca == key) else {
@@ -634,12 +648,23 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
         } else {
             let Some(value) = text(value) else { continue };
             let no_brim = entries.get("brim_type").and_then(text).as_deref() == Some("no_brim");
+            let overhang_off = matches!(
+                entries
+                    .get("enable_overhang_speed")
+                    .and_then(text)
+                    .as_deref(),
+                Some("0" | "false")
+            );
             match kind {
                 // The width of a brim that is not printed does not matter.
                 Kind::Number if *ours == "brim_width" && no_brim => continue,
                 _ => {}
             }
             match kind {
+                // Overhang speeds that are switched off do not slow down.
+                Kind::Number if OVERHANG_BANDS.contains(ours) && overhang_off => {
+                    Ok(vec![((*ours).to_string(), "0".into())])
+                }
                 // No brim is a width of 0.
                 Kind::BrimType if value == "no_brim" => Ok(vec![("brim_width".into(), "0".into())]),
                 _ => convert(*kind, &value).map(|value| vec![((*ours).to_string(), value)]),
@@ -688,6 +713,32 @@ mod tests {
         assert!(settings.validate().is_err());
         settings.filament_max_volumetric_speed = "5, 2000".into();
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn overhang_bands_apply_only_when_switched_on() {
+        let bands = |settings: &Settings| {
+            (1..=4)
+                .map(|band| settings.overhang_band_speed(band))
+                .collect::<Vec<_>>()
+        };
+        let json = r#"{"enable_overhang_speed": "1", "overhang_1_4_speed": "0",
+            "overhang_2_4_speed": "40", "overhang_3_4_speed": "50%",
+            "overhang_4_4_speed": "10"}"#;
+        let mut settings = Settings::default();
+        let import = import_orca(json, &mut settings).unwrap();
+        assert_eq!(bands(&settings), [0.0, 40.0, 0.0, 10.0]);
+        // Relative speeds have no counterpart; the switch is no setting
+        // of its own.
+        let skipped: Vec<&str> = import.skipped.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(skipped, ["overhang_3_4_speed"]);
+        let off = json.replace(
+            r#""enable_overhang_speed": "1""#,
+            r#""enable_overhang_speed": "0""#,
+        );
+        let import = import_orca(&off, &mut settings).unwrap();
+        assert_eq!(bands(&settings), [0.0; 4]);
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
     }
 
     #[test]

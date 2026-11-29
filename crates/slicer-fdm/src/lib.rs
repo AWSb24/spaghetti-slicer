@@ -125,6 +125,22 @@ const OVERHANG_STEP: f64 = 0.5;
 /// overhangs as overhang, so speed and fan do not switch back and forth.
 const MIN_OVERHANG_RUN: f64 = 1.0;
 
+/// The shares of the line width hanging over the edge of the layer below
+/// beyond which a wall is in the next overhang band ([`Path::overhang`]):
+/// the quarters of the line, the first starting at a tenth.
+const OVERHANG_BANDS: [f64; 4] = [0.1, 0.25, 0.5, 0.75];
+
+/// What [`split_overhangs`] works out for a wall, by the settings of its
+/// object.
+#[derive(Debug, Clone, Copy)]
+struct Overhangs {
+    /// Whether parts of it become overhang walls (`None`: no), and whether
+    /// those that hang free entirely get a kind of their own.
+    kinds: Option<bool>,
+    /// Whether the overhang band of its parts is worked out.
+    bands: bool,
+}
+
 /// What a path is for. Determines speed and the label in the G-code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
@@ -210,6 +226,12 @@ pub struct Path {
     /// somewhere, so it gets no scarf joint; only worked out with
     /// `Settings::seam_slope_conditional` and false otherwise.
     pub hanging: bool,
+    /// How much of the line width of a wall hangs over the edge of the
+    /// layer below, in quarters: 0 for a tenth or less, 1 up to a quarter,
+    /// 2 up to half, 3 up to three quarters, 4 for more (see
+    /// `Settings::overhang_1_4_speed`). Only worked out where a wall has
+    /// a speed for one of these bands, and 0 otherwise.
+    pub overhang: u8,
 }
 
 impl Path {
@@ -1354,18 +1376,22 @@ pub fn generate_plate_with_own_settings(
     );
     // Every wall is split with the overhang speeds of its object and the
     // height range of its layer.
+    let bands = |s: &Settings| (1..=4).any(|band| s.overhang_band_speed(band) > 0.0);
     let overhangs = |index: usize| {
         let z = cut_heights[index];
         let (table, ranges) = (&object_settings, &range_settings);
         move |path: &Path| {
             let own = settings_at(table, ranges, path, z, plate_settings);
-            (own.overhang_speed > 0.0).then_some(own.overhang_speed_full > 0.0)
+            Overhangs {
+                kinds: (own.overhang_speed > 0.0).then_some(own.overhang_speed_full > 0.0),
+                bands: bands(own),
+            }
         }
     };
     if std::iter::once(plate_settings)
         .chain(&object_settings)
         .chain(range_settings.iter().map(|r| &r.settings))
-        .any(|s| s.overhang_speed > 0.0)
+        .any(|s| s.overhang_speed > 0.0 || bands(s))
     {
         let split = parallel_map(layers.len(), |index| match index {
             0 => None,
@@ -1374,7 +1400,7 @@ pub fn generate_plate_with_own_settings(
                 &layers[index].paths,
                 &slices[index],
                 &slices[index - 1],
-                0.5 * settings.line_width,
+                settings.line_width,
                 overhangs(index),
             ),
         });
@@ -2106,33 +2132,42 @@ fn hanging_walls(
 /// nothing changes. Where a wall changes between overhanging and supported
 /// it is cut into open pieces that follow on one another, starting where
 /// the wall started. Short changes are evened out, see
-/// [`MIN_OVERHANG_RUN`]. `overhangs` tells for every path whether it is
-/// split at all (`None`: no) and whether the parts whose line middle lies
-/// farther than `free` outside `below` become overhang walls that hang
-/// free entirely.
+/// [`MIN_OVERHANG_RUN`]. `overhangs` tells for every path what to work
+/// out (see [`Overhangs`]): overhang walls, of which those whose line
+/// middle lies farther than half the line `width` outside `below` may hang
+/// free entirely, and the overhang band of every part ([`Path::overhang`],
+/// by the share of `width` that hangs, see [`OVERHANG_BANDS`]), which also
+/// cuts the wall where it changes.
 fn split_overhangs(
     paths: &[Path],
     slice: &Shapes,
     below: &Shapes,
-    free: f64,
-    overhangs: impl Fn(&Path) -> Option<bool>,
+    width: f64,
+    overhangs: impl Fn(&Path) -> Overhangs,
 ) -> Option<Vec<Path>> {
     let hanging = polygon::difference(slice, below);
-    if hanging.is_empty() {
+    // Where the line middle lies far enough outside `below` that more than
+    // each share of the line hangs.
+    let bands = paths.iter().any(|p| overhangs(p).bands).then(|| {
+        OVERHANG_BANDS
+            .map(|share| polygon::difference(slice, &polygon::offset(below, (share - 0.5) * width)))
+    });
+    if hanging.is_empty() && bands.as_ref().is_none_or(|b| b[0].is_empty()) {
         return None;
     }
     let free = paths
         .iter()
-        .any(|p| overhangs(p) == Some(true))
-        .then(|| polygon::difference(slice, &polygon::offset(below, free)));
+        .any(|p| overhangs(p).kinds == Some(true))
+        .then(|| polygon::difference(slice, &polygon::offset(below, 0.5 * width)));
     let mut out = Vec::with_capacity(paths.len());
     let mut changed = false;
     for path in paths {
         let wall = matches!(path.kind, PathKind::OuterWall | PathKind::InnerWall);
-        let Some(whole_free) = overhangs(path).filter(|_| wall && path.points.len() >= 2) else {
+        let wanted = overhangs(path);
+        if !wall || path.points.len() < 2 || (wanted.kinds.is_none() && !wanted.bands) {
             out.push(path.clone());
             continue;
-        };
+        }
         let mut corners = path.points.clone();
         if path.closed {
             corners.push(path.points[0]);
@@ -2153,7 +2188,7 @@ fn split_overhangs(
                 pieces.push((
                     at(k as f64 / n as f64),
                     k == n,
-                    point_inside(&hanging, middle),
+                    wanted.kinds.is_some() && point_inside(&hanging, middle),
                 ));
             }
         }
@@ -2164,42 +2199,49 @@ fn split_overhangs(
         // hang only partly, short stretches that hang partly next to it
         // hang free.
         let mut whole = vec![false; flags.len()];
-        if let Some(free) = free.as_ref().filter(|_| whole_free) {
+        if let Some(free) = free.as_ref().filter(|_| wanted.kinds == Some(true)) {
             whole = middles.iter().map(|&m| point_inside(free, m)).collect();
-            for (w, &hangs) in whole.iter_mut().zip(&flags) {
-                *w &= hangs;
-            }
-            even_out(&mut whole, &lengths, true);
-            for (w, &hangs) in whole.iter_mut().zip(&flags) {
-                *w |= !hangs;
-            }
-            even_out(&mut whole, &lengths, false);
-            for (w, &hangs) in whole.iter_mut().zip(&flags) {
-                *w &= hangs;
+            narrow(&mut whole, &flags, &lengths);
+        }
+        // The band of every piece: how many of the shares hang, each
+        // evened out within the one before.
+        let mut band = vec![0u8; flags.len()];
+        if let Some(regions) = bands.as_ref().filter(|_| wanted.bands) {
+            let mut within = vec![true; flags.len()];
+            for region in regions {
+                let mut more: Vec<bool> =
+                    middles.iter().map(|&m| point_inside(region, m)).collect();
+                narrow(&mut more, &within, &lengths);
+                for (b, &m) in band.iter_mut().zip(&more) {
+                    *b += u8::from(m);
+                }
+                within = more;
             }
         }
-        let kinds: Vec<PathKind> = flags
+        let kinds: Vec<(PathKind, u8)> = flags
             .iter()
             .zip(&whole)
-            .map(|(&hangs, &whole)| match (hangs, whole) {
-                (_, true) => PathKind::OverhangWallFull,
-                (true, false) => PathKind::OverhangWall,
-                (false, false) => path.kind,
+            .zip(&band)
+            .map(|((&hangs, &whole), &band)| match (hangs, whole) {
+                (_, true) => (PathKind::OverhangWallFull, band),
+                (true, false) => (PathKind::OverhangWall, band),
+                (false, false) => (path.kind, band),
             })
             .collect();
-        if kinds.iter().all(|&k| k == path.kind) {
+        if kinds.iter().all(|&k| k == (path.kind, 0)) {
             out.push(path.clone());
             continue;
         }
         changed = true;
         if kinds.iter().all(|&k| k == kinds[0]) {
             out.push(Path {
-                kind: kinds[0],
+                kind: kinds[0].0,
+                overhang: kinds[0].1,
                 ..path.clone()
             });
             continue;
         }
-        let piece = |points: Vec<Point>, kind: PathKind| Path {
+        let piece = |points: Vec<Point>, (kind, overhang): (PathKind, u8)| Path {
             kind,
             points,
             closed: false,
@@ -2210,6 +2252,7 @@ fn split_overhangs(
             height: path.height,
             travel: Vec::new(),
             hanging: false,
+            overhang,
         };
         let mut run = vec![corners[0]];
         let mut kind = kinds[0];
@@ -2230,6 +2273,23 @@ fn split_overhangs(
         out.push(piece(run, kind));
     }
     changed.then_some(out)
+}
+
+/// Narrows `inner` to where `outer` holds and evens it out there: short
+/// runs of it count as `outer` alone, short runs of `outer` alone between
+/// two of it as part of it (see [`even_out`]).
+fn narrow(inner: &mut [bool], outer: &[bool], lengths: &[f64]) {
+    for (i, &o) in inner.iter_mut().zip(outer) {
+        *i &= o;
+    }
+    even_out(inner, lengths, true);
+    for (i, &o) in inner.iter_mut().zip(outer) {
+        *i |= !o;
+    }
+    even_out(inner, lengths, false);
+    for (i, &o) in inner.iter_mut().zip(outer) {
+        *i &= o;
+    }
 }
 
 /// Flips runs of `flags` that are shorter than [`MIN_OVERHANG_RUN`] (piece
@@ -4342,6 +4402,7 @@ fn push_loops(
             height: None,
             travel: Vec::new(),
             hanging: false,
+            overhang: 0,
         };
         if path.length() >= width {
             *position = path.points[0];
@@ -4395,6 +4456,7 @@ fn push_lines<L: AsRef<[Point]>>(
                     height: None,
                     travel: Vec::new(),
                     hanging: false,
+                    overhang: 0,
                 });
             }
         }
@@ -4444,6 +4506,7 @@ fn push_centred(
             height: None,
             travel: Vec::new(),
             hanging: false,
+            overhang: 0,
         });
     }
 }
