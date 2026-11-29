@@ -284,6 +284,12 @@ pub struct Settings {
     /// bridges, ironing and `flow_ratio`) takes no more volume per second.
     /// 0 sets no limit.
     pub max_volumetric_speed: f64,
+    /// `max_volumetric_speed` of every extruder in mm³/s, separated by
+    /// commas in the order of the extruders, for filaments that melt at
+    /// different rates; 0 sets no limit for that extruder. Extruders
+    /// without an entry keep `max_volumetric_speed`, entries beyond
+    /// `extruder_count` are ignored.
+    pub filament_max_volumetric_speed: String,
     /// Pressure advance (linear advance) factor written at the start of the
     /// print: `M900 K` for Marlin, `SET_PRESSURE_ADVANCE` for Klipper. 0
     /// leaves the printer's own value.
@@ -911,6 +917,7 @@ impl Default for Settings {
             min_layer_time: 0.0,
             min_print_speed: 10.0,
             max_volumetric_speed: 0.0,
+            filament_max_volumetric_speed: String::new(),
             pressure_advance: 0.0,
             filament_colours: String::new(),
             filament_type: String::new(),
@@ -1318,6 +1325,7 @@ impl Settings {
         self.thumbnail_sizes()?;
         self.filament_colours()?;
         self.filament_types()?;
+        self.filament_max_volumetric_speeds()?;
         self.flush_matrix()?;
         Ok(())
     }
@@ -1350,6 +1358,36 @@ impl Settings {
             )));
         }
         Ok(types)
+    }
+
+    /// The limits of `filament_max_volumetric_speed` in mm³/s in the order
+    /// of the extruders; empty if none are given. Each lies between 0 and
+    /// 1000 like `max_volumetric_speed`.
+    pub fn filament_max_volumetric_speeds(&self) -> Result<Vec<f64>, SettingsError> {
+        let key = "filament_max_volumetric_speed";
+        let text = &self.filament_max_volumetric_speed;
+        if text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        text.split(',')
+            .map(|entry| {
+                let entry = entry.trim();
+                let value: f64 = entry.parse().map_err(|_| {
+                    SettingsError::Parse(format!("{key}: '{entry}' is not a number"))
+                })?;
+                range(key, value, 0.0, 1000.0)?;
+                Ok(value)
+            })
+            .collect()
+    }
+
+    /// Most filament in mm³/s extruder `extruder` (counted from 0) may
+    /// melt: its entry of `filament_max_volumetric_speed`, else
+    /// `max_volumetric_speed`; 0 sets no limit.
+    pub fn max_volumetric_speed_of(&self, extruder: u32) -> f64 {
+        let limits = self.filament_max_volumetric_speeds().unwrap_or_default();
+        let own = usize::try_from(extruder).ok().and_then(|e| limits.get(e));
+        own.copied().unwrap_or(self.max_volumetric_speed)
     }
 
     /// The entries of a list with one value per extruder, separated by

@@ -1704,7 +1704,7 @@ fn write_layer(
         // down, so the volumetric limit holds after it as well.
         let speed = volume_limited(
             speed_of(own, path, index),
-            own,
+            own.max_volumetric_speed_of(path.extruder),
             filament_per_mm * context.filament_area,
         );
         let speed = slowed(speed, slow, settings);
@@ -2119,12 +2119,12 @@ fn filament_per_mm(
     }
 }
 
-/// `speed` in mm/s, no faster than `max_volumetric_speed` allows for a
-/// line that takes `volume_per_mm` mm³ of filament per mm. The volume is
-/// the one actually extruded, flow ratio and bridge or ironing flow
-/// included, since the limit is how fast the hot end can melt filament.
-fn volume_limited(speed: f64, settings: &Settings, volume_per_mm: f64) -> f64 {
-    let limit = settings.max_volumetric_speed;
+/// `speed` in mm/s, no faster than `limit` in mm³/s (0: no limit, see
+/// `Settings::max_volumetric_speed_of`) allows for a line that takes
+/// `volume_per_mm` mm³ of filament per mm. The volume is the one actually
+/// extruded, flow ratio and bridge or ironing flow included, since the
+/// limit is how fast the hot end can melt filament.
+fn volume_limited(speed: f64, limit: f64, volume_per_mm: f64) -> f64 {
     if limit > 0.0 && volume_per_mm > 0.0 {
         speed.min(limit / volume_per_mm)
     } else {
@@ -2134,7 +2134,8 @@ fn volume_limited(speed: f64, settings: &Settings, volume_per_mm: f64) -> f64 {
 
 /// Speed in mm/s at which `path` on layer `layer` (counted from 0) prints
 /// before any slowdown for `min_layer_time`: [`speed_of`], no faster than
-/// `max_volumetric_speed` allows for the filament the path takes. The
+/// the volumetric limit of its extruder allows for the filament the path
+/// takes. The
 /// writer prints at this speed; `settings` are those of the path's
 /// object and layer ([`Toolpaths::settings_on`]).
 pub fn print_speed(settings: &Settings, path: &Path, layer: &Layer, index: usize) -> f64 {
@@ -2142,7 +2143,7 @@ pub fn print_speed(settings: &Settings, path: &Path, layer: &Layer, index: usize
     let filament_per_mm = filament_per_mm(settings, settings, path, layer, filament_area);
     volume_limited(
         speed_of(settings, path, index),
-        settings,
+        settings.max_volumetric_speed_of(path.extruder),
         filament_per_mm * filament_area,
     )
 }
@@ -2717,6 +2718,18 @@ mod tests {
         let (slow, slow_time) = infill(&limited);
         assert_eq!(slow, [2000.0]);
         assert!(slow_time > time, "{slow_time} {time}");
+        // The extruder's own limit comes first; 0 lifts it.
+        let own = Settings {
+            filament_max_volumetric_speed: "1.5".into(),
+            ..limited.clone()
+        };
+        assert_eq!(infill(&own).0, [1000.0]);
+        let free = Settings {
+            extruder_count: 2,
+            filament_max_volumetric_speed: "0, 1.5".into(),
+            ..limited.clone()
+        };
+        assert_eq!(infill(&free).0, [plain.infill_speed * 60.0]);
         // Combined over two layers the lines are twice as thick and half as
         // fast; what stays sparse on one layer only keeps its speed.
         let combined = Settings {

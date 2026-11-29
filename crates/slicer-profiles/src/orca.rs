@@ -36,6 +36,10 @@ enum Kind {
     /// One colour per filament (`#RRGGBB`, or `#RRGGBBAA` with opacity),
     /// joined by commas.
     Colours,
+    /// The highest volumetric speed of every filament: the first one as
+    /// `max_volumetric_speed`, all of them as `filament_max_volumetric_speed`
+    /// if there are several.
+    Volumetric,
 }
 
 /// Orca setting, our setting, and how to convert.
@@ -54,7 +58,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     (
         "filament_max_volumetric_speed",
         "max_volumetric_speed",
-        Kind::Number,
+        Kind::Volumetric,
     ),
     ("nozzle_temperature", "nozzle_temp", Kind::Number),
     (
@@ -464,7 +468,7 @@ fn convert(kind: Kind, value: &str) -> Result<String, String> {
         Kind::BedArea => Err(format!("'{value}' is not a list of corners")),
         // Need the whole list; see `table` and `list`.
         Kind::Table => Err(format!("'{value}' is not a list of numbers")),
-        Kind::List | Kind::Colours => Err(format!("'{value}' is not a list")),
+        Kind::List | Kind::Colours | Kind::Volumetric => Err(format!("'{value}' is not a list")),
         Kind::BrimType => match value {
             "outer_only" | "auto_brim" => Ok("outer".into()),
             "inner_only" => Ok("inner".into()),
@@ -534,6 +538,24 @@ fn list(value: &Value, colours: bool) -> Option<String> {
     Some(entries.join(","))
 }
 
+/// The settings for the highest volumetric speeds of the filaments in
+/// `text`, joined by commas: the first as `max_volumetric_speed`, all of
+/// them as `filament_max_volumetric_speed` if there are several.
+fn volumetric(text: &str) -> Result<Vec<(String, String)>, String> {
+    let speeds = text
+        .split(',')
+        .map(|entry| convert(Kind::Number, entry))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out = vec![("max_volumetric_speed".to_string(), speeds[0].clone())];
+    if speeds.len() > 1 {
+        out.push((
+            "filament_max_volumetric_speed".to_string(),
+            speeds.join(","),
+        ));
+    }
+    Ok(out)
+}
+
 /// Reads one Orca profile (printer, material or process) and checks every
 /// taken value against `settings`, which receives them. Values that our
 /// settings reject are reported as skipped. The settings of a project file
@@ -599,6 +621,11 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                 Some(text) => Ok(vec![((*ours).to_string(), text)]),
                 None => Err("not a square table of numbers".to_string()),
             }
+        } else if let Kind::Volumetric = kind {
+            match list(value, false) {
+                Some(text) => volumetric(&text),
+                None => Err("not a list of numbers".to_string()),
+            }
         } else if let Kind::List | Kind::Colours = kind {
             match list(value, matches!(kind, Kind::Colours)) {
                 Some(text) => Ok(vec![((*ours).to_string(), text)]),
@@ -645,6 +672,25 @@ mod tests {
     use crate::{InfillPattern, SeamPosition, SurfacePattern};
 
     #[test]
+    fn volumetric_speeds_of_several_filaments_are_kept_per_extruder() {
+        let mut settings = Settings::default();
+        let json = r#"{"filament_max_volumetric_speed": ["12", "4.5"]}"#;
+        let import = import_orca(json, &mut settings).unwrap();
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(settings.max_volumetric_speed, 12.0);
+        assert_eq!(settings.filament_max_volumetric_speed, "12,4.5");
+        assert_eq!(settings.max_volumetric_speed_of(0), 12.0);
+        assert_eq!(settings.max_volumetric_speed_of(1), 4.5);
+        // Extruders without an entry keep the general limit.
+        settings.max_volumetric_speed = 7.0;
+        assert_eq!(settings.max_volumetric_speed_of(2), 7.0);
+        settings.filament_max_volumetric_speed = "5, fast".into();
+        assert!(settings.validate().is_err());
+        settings.filament_max_volumetric_speed = "5, 2000".into();
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
     fn profiles_are_translated_and_the_rest_reported() {
         let mut settings = Settings::default();
         let machine = r#"{
@@ -689,6 +735,7 @@ mod tests {
         assert_eq!(settings.bed_temp_first_layer, 60.0);
         assert_eq!(settings.flow_ratio, 0.95);
         assert_eq!(settings.max_volumetric_speed, 15.0);
+        assert_eq!(settings.filament_max_volumetric_speed, "");
         assert_eq!(settings.layer_height, 0.16);
         assert_eq!(settings.wall_loops, 3);
         assert_eq!(settings.infill_density, 10.0);
