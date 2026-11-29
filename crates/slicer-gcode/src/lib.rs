@@ -13,7 +13,7 @@ use std::fmt::{self, Write};
 
 use serde::Serialize;
 use slicer_core::Point;
-use slicer_core::polygon::{convex_hull, distance, signed_area};
+use slicer_core::polygon::{convex_hull, distance, signed_area, sin_cos_degrees};
 use slicer_fdm::{Layer, NO_OBJECT, Path, PathKind, Progress, Step, Toolpaths};
 use slicer_profiles::{ExtrusionMode, Flavor, SeamSlopeType, Settings};
 
@@ -1350,13 +1350,18 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// The angle in degrees at the sharpest corner of the closed line through
-/// `points`, between the side coming in and the one going out: 180 where
-/// it runs straight on, 90 at the corner of a square. Sides shorter than
-/// 1e-6 mm are left out.
-// ponytail: corner by corner, so a rounded corner of many short sides
-// counts as smooth; measuring the turn over a stretch would catch it.
-fn sharpest_corner(points: &[Point]) -> f64 {
+/// Whether the closed line through `points` has a corner sharper than
+/// `threshold` degrees (180 runs straight on, 90 is the corner of a
+/// square). The angle at each corner is taken between the points `reach`
+/// mm before and after it along the line, not between its own two sides:
+/// a corner between sides longer than `reach` keeps its own angle, while
+/// a corner rounded or cut into sides shorter than that counts with the
+/// turn it makes within the stretch. A circle of radius r gets
+/// 180° - reach / r (in radians) at each corner. The reach is at most a
+/// quarter of the loop; sides shorter than 1e-6 mm are left out. The
+/// cosine of each angle is compared with that of the threshold, from
+/// `sin_cos_degrees`, so no inverse trigonometry decides the G-code.
+fn has_sharp_corner(points: &[Point], threshold: f64, reach: f64) -> bool {
     let mut corners: Vec<Point> = Vec::with_capacity(points.len());
     for &p in points {
         if corners.last().is_none_or(|&q| distance(p, q) >= 1e-6) {
@@ -1368,16 +1373,35 @@ fn sharpest_corner(points: &[Point]) -> f64 {
     }
     let n = corners.len();
     if n < 3 {
-        return 180.0;
+        return false;
     }
-    (0..n)
-        .map(|i| {
-            let (a, b, c) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
-            let (u, v) = ([a[0] - b[0], a[1] - b[1]], [c[0] - b[0], c[1] - b[1]]);
-            let cos = (u[0] * v[0] + u[1] * v[1]) / (distance(a, b) * distance(b, c));
-            cos.clamp(-1.0, 1.0).acos().to_degrees()
-        })
-        .fold(180.0, f64::min)
+    let sides: Vec<f64> = (0..n)
+        .map(|i| distance(corners[i], corners[(i + 1) % n]))
+        .collect();
+    // Not `clamp`, which keeps NaN; the walk below needs a finite reach.
+    let reach = reach.max(0.0).min(sides.iter().sum::<f64>() / 4.0);
+    // The point `reach` mm along the line from corner `i`, forward with
+    // `step` 1 and backward with `step` n - 1.
+    let along = |i: usize, step: usize| -> Point {
+        let (mut at, mut left) = (i, reach);
+        loop {
+            let next = (at + step) % n;
+            let side = sides[if step == 1 { at } else { next }];
+            if side >= left {
+                let (p, q, t) = (corners[at], corners[next], left / side);
+                return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+            }
+            left -= side;
+            at = next;
+        }
+    };
+    let cos_threshold = sin_cos_degrees(threshold.clamp(0.0, 180.0)).1;
+    (0..n).any(|i| {
+        let (a, b, c) = (along(i, n - 1), corners[i], along(i, 1));
+        let (u, v) = ([a[0] - b[0], a[1] - b[1]], [c[0] - b[0], c[1] - b[1]]);
+        // The angle is below the threshold where its cosine is above.
+        u[0] * v[0] + u[1] * v[1] > cos_threshold * distance(a, b) * distance(b, c)
+    })
 }
 
 /// The scarf joint a closed wall loop starts and ends in (see
@@ -1420,7 +1444,12 @@ impl Scarf {
             || path.points.len() < 3
             || drop <= 0.0
             || own.seam_slope_conditional
-                && (path.hanging || sharpest_corner(&path.points) < own.scarf_angle_threshold)
+                && (path.hanging
+                    || has_sharp_corner(
+                        &path.points,
+                        own.scarf_angle_threshold,
+                        path.width.unwrap_or(own.line_width),
+                    ))
         {
             return None;
         }
@@ -2611,12 +2640,36 @@ mod tests {
             ..settings.clone()
         };
         assert!(rising(&square, &blunt) > 0);
-        assert_eq!(
-            sharpest_corner(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]),
-            90.0
-        );
+        let sharp = |points: &[Point], threshold: f64| has_sharp_corner(points, threshold, 0.45);
+        // Long sides keep the angles of their own corners.
+        let corners = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        assert!(sharp(&corners, 90.1) && !sharp(&corners, 89.9));
         let hexagon = slicer_core::primitives::regular_polygon(5.0, 6);
-        assert!((sharpest_corner(&hexagon) - 120.0).abs() < 1e-9);
+        assert!(sharp(&hexagon, 120.1) && !sharp(&hexagon, 119.9));
+        // A square of 10 mm whose corners are cut into three sides of
+        // 0.05 mm, turning by 22.5° at a time, is still sharp; corner by
+        // corner (a reach shorter than the sides) it would be 157.5°.
+        let mut cut = vec![[0.0, 0.0]];
+        for k in 0..16 {
+            let (sin, cos) = sin_cos_degrees(22.5 * f64::from(k));
+            let length = if k % 4 == 0 { 10.0 } else { 0.05 };
+            let [x, y] = cut[cut.len() - 1];
+            cut.push([x + length * cos, y + length * sin]);
+        }
+        assert!(sharp(&cut, 155.0));
+        assert!(!sharp(&cut, 89.0));
+        assert!(!has_sharp_corner(&cut, 155.0, 1e-3));
+        assert!(has_sharp_corner(&cut, 157.6, 1e-3));
+        // Round loops stay smooth: a cylinder of radius 10 with 64 facets
+        // and one of radius 50 with 1000, whose sides are shorter than the
+        // reach.
+        let round = slicer_core::primitives::regular_polygon(10.0, 64);
+        assert!(!sharp(&round, 155.0));
+        let large = slicer_core::primitives::regular_polygon(50.0, 1000);
+        assert!(!sharp(&large, 179.0) && sharp(&large, 179.9));
+        // A tiny loop turns sharply within the quarter of its length.
+        let tiny = slicer_core::primitives::regular_polygon(0.2, 64);
+        assert!(sharp(&tiny, 91.0));
     }
 
     #[test]
