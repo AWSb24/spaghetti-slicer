@@ -57,6 +57,12 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `wall_loops` | 2 |  | 1 to 50 | Number of wall loops. |
 | `wall_order` | inner_outer |  | `inner_outer`, `outer_inner` | Order in which the walls of a layer are printed. |
 | `seam_position` | rear |  | `rear`, `corner`, `nearest`, `random` | Where the walls of a layer start and end. |
+| `seam_slope_type` | none |  | `none`, `external`, `all` | Scarf joint seam: which closed wall loops start low and rise to the height of their layer over `seam_slope_min_length` with the flow growing in proportion to the height above the layer below, and at their end go over that ramp again with the flow shrinking, so that the two ends overlap like a scarf joint and no seam shows. Never on the first layer or in vase mode. |
+| `seam_slope_start_height` | 0 | mm | 0 to 10 | Height in millimetres above the layer below where the ramp of a scarf joint starts; 0 starts on the layer below, the layer height or more turns the ramp off. |
+| `seam_slope_min_length` | 20 | mm | 0 to 1000 | Length in millimetres of the ramp of a scarf joint along the loop, at most the whole loop; 0 turns the scarf joint off. |
+| `seam_slope_steps` | 10 |  | 1 to 1000 | Number of equal steps the ramp of a scarf joint is divided into; the flow follows the height from step to step. |
+| `seam_slope_inner_walls` | false |  | `true`, `false` | Whether closed inner walls also get a scarf joint, as `seam_slope_type` says for the outer walls. |
+| `scarf_joint_speed` | 0 | mm/s | 0 to 1000 | Highest speed in mm/s on the ramp of a scarf joint and where the end of the loop goes over it again; 0 keeps the speed of the wall. |
 | `only_one_wall_top` | false |  | `true`, `false` | Whether top surfaces get only the outer wall: where nothing of the model lies on the layer above, the inner walls give way to the top surface, which reaches out to the outer wall. Strips narrower than three line widths keep their walls. |
 | `min_width_top_surface` | 0 | mm | 0 to 100 | Narrowest top surface in mm that gets only the outer wall with `only_one_wall_top`; narrower strips keep their walls. 0 takes three line widths. |
 | `avoid_crossing_walls` | false |  | `true`, `false` | Whether travel moves go round holes and notches inside the part instead of crossing them over open air, which also spares their retraction. |

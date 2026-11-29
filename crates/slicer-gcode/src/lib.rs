@@ -13,9 +13,9 @@ use std::fmt::{self, Write};
 
 use serde::Serialize;
 use slicer_core::Point;
-use slicer_core::polygon::{convex_hull, distance};
+use slicer_core::polygon::{convex_hull, distance, signed_area};
 use slicer_fdm::{Layer, NO_OBJECT, Path, PathKind, Progress, Step, Toolpaths};
-use slicer_profiles::{ExtrusionMode, Flavor, Settings};
+use slicer_profiles::{ExtrusionMode, Flavor, SeamSlopeType, Settings};
 
 /// Summary of a generated print.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -755,7 +755,7 @@ struct Writer<'a> {
     /// Height of the nozzle; unknown before the first Z move.
     nozzle_z: Option<f64>,
     /// Where a lifted travel comes down instead of `z`: the start of the
-    /// next rising loop in vase mode.
+    /// next rising loop in vase mode or of the next scarf joint.
     land: Option<f64>,
     /// The points of the line printed last, up to the nozzle, for wiping.
     trail: Vec<Point>,
@@ -1233,6 +1233,49 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Prints the closed loop through `points`, which starts at the first
+    /// one, in the scarf joint `scarf` on a layer at height `z`: down to
+    /// where the ramp starts, up along the ramp with the flow in proportion
+    /// to the height above the layer below, round the rest of the loop at
+    /// `z`, then over the ramp again at `z` with the flow that is missing
+    /// there, so the loop gets the material of a plain one. The loop
+    /// prints at `speed`, both passes over the ramp at `ramp_speed` and
+    /// without arcs.
+    fn scarf_loop(
+        &mut self,
+        points: &[Point],
+        scarf: Scarf,
+        z: f64,
+        filament_per_mm: f64,
+        [speed, ramp_speed]: [f64; 2],
+        kind: PathKind,
+    ) {
+        let mut corners = points.to_vec();
+        corners.extend(points.first());
+        let (ramp, rest) = scarf.split(&corners);
+        let start = z - scarf.drop;
+        if self.nozzle_z != Some(start) {
+            self.move_z(start);
+        }
+        // How far below the layer the ramp is at distance `d` along it, and
+        // the share of the full flow between distances `a` and `b`.
+        let below = |d: f64| scarf.drop * (scarf.length - d) / scarf.length;
+        let share = |a: f64, b: f64| 1.0 - (below(a) + below(b)) / (2.0 * scarf.height);
+        let mut from = 0.0;
+        for &(point, d) in &ramp {
+            let flow = filament_per_mm * share(from, d);
+            self.extrude_rising(point, z - below(d), flow, ramp_speed, kind);
+            from = d;
+        }
+        self.extrude_all(&rest, filament_per_mm, speed, kind);
+        let mut from = 0.0;
+        for &(point, d) in &ramp {
+            let flow = filament_per_mm * (1.0 - share(from, d));
+            self.extrude(point, flow, ramp_speed, kind);
+            from = d;
+        }
+    }
+
     /// Adds the move from `from` to `to` to the line printed last.
     // ponytail: only the last 64 points are kept; a wipe never needs more
     // than a few millimetres of the line.
@@ -1303,6 +1346,109 @@ impl<'a> Writer<'a> {
         self.filament[self.tool] -= length;
         self.position = Some(from);
         self.trail.clear();
+    }
+}
+
+/// The scarf joint a closed wall loop starts and ends in (see
+/// `Settings::seam_slope_type`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Scarf {
+    /// Length of the ramp along the loop, in mm.
+    length: f64,
+    /// Number of equal steps of the ramp.
+    steps: u32,
+    /// How far below the layer the ramp starts, in mm.
+    drop: f64,
+    /// Height of the layer in mm, which the full flow fills.
+    height: f64,
+}
+
+impl Scarf {
+    /// The scarf joint of `path` on `layer` (counted from 0 as `index`)
+    /// with the settings `own`, if it gets one: closed outer walls as
+    /// `seam_slope_type` says (those around the outside run
+    /// counter-clockwise, those of holes clockwise), closed inner walls
+    /// also with `seam_slope_inner_walls`; never on the first layer or in
+    /// vase mode.
+    fn of(own: &Settings, path: &Path, layer: &Layer, index: usize) -> Option<Self> {
+        let wall = match path.kind {
+            PathKind::OuterWall => true,
+            PathKind::InnerWall => own.seam_slope_inner_walls,
+            _ => false,
+        };
+        let drop = layer.height - own.seam_slope_start_height;
+        if own.seam_slope_type == SeamSlopeType::None
+            || !wall
+            || !path.closed
+            || index == 0
+            || layer.spiral
+            || own.spiral_vase
+            || path.points.len() < 3
+            || drop <= 0.0
+        {
+            return None;
+        }
+        let wanted = own.seam_slope_type == SeamSlopeType::All || signed_area(&path.points) > 0.0;
+        let length = own.seam_slope_min_length.min(path.length());
+        (wanted && length >= 0.01).then_some(Self {
+            length,
+            steps: own.seam_slope_steps.max(1),
+            drop,
+            height: layer.height,
+        })
+    }
+
+    /// Splits the loop through `corners` (the first one again at the end)
+    /// into the ramp, the points up to its length with their distances
+    /// along the loop (at the corners and at the ends of the steps, the
+    /// last at the full length), and the corners of the rest of the loop.
+    /// A point of the ramp closer than 1e-4 mm to the one before, which the
+    /// writer would skip, gives way to the later one.
+    fn split(&self, corners: &[Point]) -> (Vec<(Point, f64)>, Vec<Point>) {
+        let mut ramp: Vec<(Point, f64)> = Vec::new();
+        let mut rest = Vec::new();
+        let Some(&start) = corners.first() else {
+            return (ramp, rest);
+        };
+        let mark = |k: u32| {
+            if k == self.steps {
+                self.length
+            } else {
+                self.length * f64::from(k) / f64::from(self.steps)
+            }
+        };
+        let mut add = |point: Point, d: f64| {
+            let near = |p: Point| distance(p, point) < 1e-4;
+            match ramp.last_mut() {
+                Some(last) if near(last.0) => *last = (point, d),
+                None if near(start) => {}
+                _ => ramp.push((point, d)),
+            }
+        };
+        let (mut k, mut at) = (1, 0.0);
+        for pair in corners.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let l = distance(a, b);
+            while k <= self.steps && mark(k) <= at + l {
+                let t = if l > 0.0 { (mark(k) - at) / l } else { 1.0 };
+                add(
+                    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t],
+                    mark(k),
+                );
+                k += 1;
+            }
+            at += l;
+            if k <= self.steps {
+                add(b, at);
+            } else if at > self.length {
+                rest.push(b);
+            }
+        }
+        // Rounding may leave the full length just beyond the last corner.
+        if k <= self.steps {
+            add(start, self.length);
+        }
+        (ramp, rest)
     }
 }
 
@@ -1473,9 +1619,16 @@ fn write_layer(
             }
             open = object;
         }
+        // Paths of an object print with the fan, flow, speeds and
+        // retraction of the object and the height range of the layer, all
+        // others with the plate's; the travel after a path retracts as its
+        // object says.
+        let own = context.toolpaths.settings_on(path, layer, settings);
+        let scarf = Scarf::of(own, path, layer, index);
         // The loops of further islands start down where the first one
-        // started; a lifted travel comes down there.
-        w.land = rise_from;
+        // started, a scarf joint below the layer; a lifted travel comes down
+        // there.
+        w.land = rise_from.or(scarf.map(|s| layer.z - s.drop));
         w.travel(&path.travel, first, path.travel_inside);
         w.land = None;
         if carry.restore_z {
@@ -1489,11 +1642,6 @@ fn write_layer(
         {
             w.move_z(from);
         }
-        // Paths of an object print with the fan, flow, speeds and
-        // retraction of the object and the height range of the layer, all
-        // others with the plate's; the travel after a path retracts as its
-        // object says.
-        let own = context.toolpaths.settings_on(path, layer, settings);
         w.retraction = Retraction::of(own);
         let wanted = match path.kind {
             PathKind::Bridge => own.bridge_fan_speed,
@@ -1534,6 +1682,23 @@ fn write_layer(
                 w.extrude_rising(pair[1], z, filament_per_mm, speed, path.kind);
             }
             w.z = layer.z;
+            continue;
+        }
+        if let Some(scarf) = scarf {
+            let ramp = match own.scarf_joint_speed {
+                limit if limit > 0.0 => {
+                    slowed(speed_of(own, path, index).min(limit), slow, settings)
+                }
+                _ => speed,
+            };
+            w.scarf_loop(
+                &path.points,
+                scarf,
+                layer.z,
+                filament_per_mm,
+                [speed, ramp],
+                path.kind,
+            );
             continue;
         }
         let mut points = path.points[1..].to_vec();
@@ -2220,6 +2385,108 @@ mod tests {
         }
         let more = b.stats.filament_length_mm - a.stats.filament_length_mm;
         assert!((more - 0.2 * restarts.len() as f64).abs() < 1e-3, "{more}");
+    }
+
+    #[test]
+    fn scarf_joints_rise_into_the_loop_and_cover_the_ramp_again() {
+        let mesh = Mesh::cuboid(20.0, 20.0, 2.0);
+        let plain = Settings::default();
+        let scarf = Settings {
+            seam_slope_type: SeamSlopeType::External,
+            seam_slope_start_height: 0.05,
+            seam_slope_min_length: 20.0,
+            seam_slope_steps: 10,
+            ..Settings::default()
+        };
+        let (a, b) = (slice(&mesh, &plain), slice(&mesh, &scarf));
+        // The moves of the first outer wall of every layer: length, the Z
+        // they rise to if they do, the filament; and the nozzle's height
+        // before the first of them.
+        let walls = |gcode: &str| {
+            // Height of the layer and of the nozzle before its first outer
+            // wall, the moves, and whether that loop is over.
+            type Moves = Vec<(f64, Option<f64>, f64)>;
+            let mut layers: Vec<(f64, f64, Moves, bool)> = Vec::new();
+            let (mut at, mut z, mut kind) = ([0.0, 0.0], 0.0, "");
+            for line in gcode.lines() {
+                if let Some(rest) = line.strip_prefix(";Z:") {
+                    layers.push((rest.parse().unwrap(), 0.0, Vec::new(), false));
+                }
+                if let Some(rest) = line.strip_prefix(";TYPE:") {
+                    kind = rest;
+                    if let Some(layer) = layers.last_mut() {
+                        layer.3 = !layer.2.is_empty();
+                    }
+                }
+                let (x, y) = (word(line, 'X'), word(line, 'Y'));
+                let next = [x.unwrap_or(at[0]), y.unwrap_or(at[1])];
+                let e = word(line, 'E').unwrap_or(0.0);
+                if let Some(layer) = layers.last_mut()
+                    && !layer.3
+                    && kind == "Outer wall"
+                    && line.starts_with("G1")
+                    && x.is_some()
+                    && e > 0.0
+                {
+                    if layer.2.is_empty() {
+                        layer.1 = z;
+                    }
+                    layer.2.push((distance(at, next), word(line, 'Z'), e));
+                }
+                at = next;
+                z = word(line, 'Z').unwrap_or(z);
+            }
+            layers
+        };
+        let (flat, scarfed) = (walls(&a.gcode), walls(&b.gcode));
+        // Off by default; on the first layer never.
+        assert!(flat.iter().all(|l| l.2.iter().all(|m| m.1.is_none())));
+        assert!(scarfed[0].2.iter().all(|m| m.1.is_none()));
+        let height = scarf.layer_height;
+        for (layer_z, start_z, moves, _) in &scarfed[1..] {
+            // Down to 0.05 mm above the layer below, then rising in steps
+            // to the layer over 20 mm.
+            let below = layer_z - height;
+            assert!(
+                (start_z - (below + 0.05)).abs() < 1e-3,
+                "{start_z} {layer_z}"
+            );
+            let ramp: Vec<_> = moves.iter().take_while(|m| m.1.is_some()).collect();
+            let up: f64 = ramp.iter().map(|m| m.0).sum();
+            assert!((up - 20.0).abs() < 1e-2, "{up}");
+            assert!(ramp.len() >= 10, "{}", ramp.len());
+            let heights: Vec<f64> = ramp.iter().map(|m| m.1.unwrap()).collect();
+            assert!(heights.windows(2).all(|h| h[1] > h[0]), "{heights:?}");
+            assert!((heights[heights.len() - 1] - layer_z).abs() < 1e-9);
+            // Full flow round the rest of the loop.
+            let rest = &moves[ramp.len()..];
+            let full = rest[0].2 / rest[0].0;
+            // The flow follows the height above the layer below.
+            let mut low = *start_z;
+            for m in &ramp {
+                let high = m.1.unwrap();
+                let share = ((low + high) / 2.0 - below) / height;
+                assert!((m.2 / m.0 - full * share).abs() < 5e-3 * full, "{share}");
+                low = high;
+            }
+            // The end goes over the ramp again with what is missing there:
+            // each step of the ramp and its cover add up to a full line.
+            let cover = &rest[rest.len() - ramp.len()..];
+            for (up, over) in ramp.iter().zip(cover) {
+                assert!((up.0 - over.0).abs() < 2e-3);
+                assert!(over.1.is_none());
+                assert!(
+                    (up.2 + over.2 - full * up.0).abs() < 1e-4,
+                    "{up:?} {over:?}"
+                );
+            }
+            let flows: Vec<f64> = cover.iter().map(|m| m.2 / m.0).collect();
+            assert!(flows.windows(2).all(|f| f[1] < f[0]), "{flows:?}");
+        }
+        // The same filament; the ramp and its cover take longer.
+        let (fa, fb) = (a.stats.filament_length_mm, b.stats.filament_length_mm);
+        assert!((fa - fb).abs() < 1e-6 * fa, "{fa} {fb}");
+        assert!(b.stats.print_time_s > a.stats.print_time_s);
     }
 
     #[test]
