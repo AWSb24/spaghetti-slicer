@@ -894,9 +894,6 @@ pub fn generate_plate_with_own_settings(
         settings.support_interface_extruder,
         support_tool,
     );
-    // Where another material touches the model, the loops around the
-    // supports there are interface too.
-    let interface_loops = settings.support_soluble || interface_tool != support_tool;
     let (min, max) = mesh.bounds().ok_or(FdmError::EmptyModel)?;
     let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
     let volume = [
@@ -1044,17 +1041,19 @@ pub fn generate_plate_with_own_settings(
     } else {
         (settings.line_width, MIN_OVERHANG_AREA)
     };
+    // The same angle reaches less far between slices closer together.
+    let reach_at = |index: usize| {
+        if settings.adaptive_layers || ranged {
+            reach * (cut_heights[index] - cut_heights[index - 1]) / settings.layer_height
+        } else {
+            reach
+        }
+    };
     let hanging: Vec<Shapes> = parallel_map(slices.len(), |index| {
         if index == 0 {
             return Vec::new();
         }
-        // The same angle reaches less far between slices closer together.
-        let reach = if settings.adaptive_layers || ranged {
-            reach * (cut_heights[index] - cut_heights[index - 1]) / settings.layer_height
-        } else {
-            reach
-        };
-        let below = polygon::offset(&slices[index - 1], reach);
+        let below = polygon::offset(&slices[index - 1], reach_at(index));
         polygon::clean(polygon::difference(&slices[index], &below), least, 0.0)
     });
     let supports = if any_supports || enforcing {
@@ -1073,14 +1072,18 @@ pub fn generate_plate_with_own_settings(
                 carried = polygon::intersection(&carried, &supported[index]);
             }
             // Enforcers take bridges too; blockers win over them.
-            if let Some(masks) = &masks {
-                if let Some(enforced) = masks.enforced(index) {
-                    let inside = polygon::intersection(&hanging[index], enforced);
-                    carried = polygon::union(&carried, &inside);
-                }
-                if let Some(blocked) = masks.blocked(index) {
-                    carried = polygon::difference(&carried, blocked);
-                }
+            if let Some(enforced) = masks.as_ref().and_then(|masks| masks.enforced(index)) {
+                let inside = polygon::intersection(&hanging[index], enforced);
+                carried = polygon::union(&carried, &inside);
+            }
+            // A support that may come closer to the sides of the model
+            // than the strip along a wall that counts as carried by it
+            // (soluble supports) carries that strip too.
+            if index > 1 && !carried.is_empty() && support_xy_distance(settings) < reach_at(index) {
+                carried = up_to_walls(&carried, &slices[index - 2..=index], reach_at(index));
+            }
+            if let Some(blocked) = masks.as_ref().and_then(|masks| masks.blocked(index)) {
+                carried = polygon::difference(&carried, blocked);
             }
             carried
         });
@@ -1156,14 +1159,7 @@ pub fn generate_plate_with_own_settings(
         }
         progress.advance();
         let layer_plate = widened(settings, index, first_width);
-        let shared = shared_work(
-            &slices,
-            &supports,
-            index,
-            &layer_plate,
-            interface_loops,
-            &skirt,
-        );
+        let shared = shared_work(&slices, &supports, index, &layer_plate, &skirt);
         // Skirt and brim lead the work of `extruder`, to be laid around the
         // prime tower or the raft once those are known.
         let adhesion = shared.adhesion.len();
@@ -2495,13 +2491,12 @@ fn travels_inside(layer: &Layer, slice: &Shapes, support: Option<&Shapes>) -> Ve
 /// [`support_xy_distance`]). The dense part (the interface) is what lies
 /// right under a carried surface, `support_interface_layers` deep, and with
 /// `support_bottom_interface_layers` what lies that many layers above the
-/// model a support stands on. Tree supports (`support_style = tree`)
-/// replace the columns below the dense part by branches, which keep out of
-/// `blockers` (the support blockers on every layer, see
-/// [`support_volumes::SupportMasks::blockers`]) except straight below the
-/// overhangs they carry.
-// ponytail: straight columns do not avoid blockers; those under the
-// overhangs of other objects pass through them.
+/// model a support stands on. No support passes through `blockers` (the
+/// support blockers of all objects on every layer, see
+/// [`support_volumes::SupportMasks::blockers`]): overhangs whose column
+/// would reach one get none (see [`blocked_columns`]). Tree supports
+/// (`support_style = tree`) replace the columns below the dense part by
+/// branches, which keep out of the blockers as they keep out of the model.
 fn support_areas(
     slices: &[Shapes],
     hanging: &[Shapes],
@@ -2537,7 +2532,7 @@ fn support_areas(
     // What hangs free that far above every layer: where the supports
     // start. Model in the gap below an overhang (other than in the empty
     // layer right under it) leaves no room for a support.
-    let starts = parallel_map(slices.len(), |index| {
+    let mut starts = parallel_map(slices.len(), |index| {
         let mut start: Shapes = Vec::new();
         for &j in &ending[index] {
             let mut part = hanging[j].clone();
@@ -2555,12 +2550,20 @@ fn support_areas(
         }
         start
     });
+    // No support passes through a blocker, whatever object it carries.
+    if let Some(blockers) = blockers {
+        let shadow = blocked_columns(blockers, &keep_out);
+        starts = parallel_map(starts.len(), |index| {
+            if starts[index].is_empty() || shadow[index].is_empty() {
+                starts[index].clone()
+            } else {
+                polygon::difference(&starts[index], &shadow[index])
+            }
+        });
+    }
     let areas = match settings.support_style {
         SupportStyle::Normal => column_areas(&starts, &keep_out),
-        SupportStyle::Tree => {
-            let clear = blockers.map(|blockers| clear_of_blockers(blockers, &starts));
-            tree::areas(&starts, &keep_out, clear.as_deref(), cut_heights, settings)
-        }
+        SupportStyle::Tree => tree::areas(&starts, &keep_out, blockers, cut_heights, settings),
     };
     let dense_layers = settings.support_interface_layers as usize;
     let bottom_layers = settings.support_bottom_interface_layers as usize;
@@ -2584,32 +2587,27 @@ fn support_areas(
     })
 }
 
-/// The support blockers `blockers` on every layer without what lies
-/// straight below the supported overhangs above it (`starts`, see
-/// [`support_areas`]): there the overhangs of other objects carry their
-/// supports through a blocker (only the overhangs of its own object are
-/// blocked), and everywhere else branches keep out of it.
-fn clear_of_blockers(blockers: &[Shapes], starts: &[Shapes]) -> Vec<Shapes> {
-    let footprint = blockers
-        .iter()
-        .filter(|area| !area.is_empty())
-        .fold(Vec::new(), |all, area| polygon::union(&all, area));
+/// Where a straight column starting on a layer would reach one of the
+/// support `blockers` (on every layer) on its way down, unless `keep_out`
+/// (the model and the space kept free around it) ends it before: the
+/// blockers and everything above them up to the model.
+// ponytail: tree branches could go round a blocker, but an overhang whose
+// column would reach one gets no support even with tree supports, as the
+// overhangs of the blocker's own object above it get none; a branch that
+// could not get round would end on the blocker in the air.
+fn blocked_columns(blockers: &[Shapes], keep_out: &[Shapes]) -> Vec<Shapes> {
     let mut shadow: Shapes = Vec::new();
-    let mut clear = vec![Vec::new(); blockers.len()];
-    for index in (0..blockers.len()).rev() {
-        if let Some(start) = starts.get(index).filter(|start| !start.is_empty()) {
-            let inside = polygon::intersection(start, &footprint);
-            if !inside.is_empty() {
-                shadow = polygon::union(&shadow, &inside);
-            }
+    let mut blocked = vec![Vec::new(); blockers.len()];
+    for index in 0..blockers.len() {
+        if !shadow.is_empty() && !keep_out[index].is_empty() {
+            shadow = polygon::difference(&shadow, &keep_out[index]);
         }
-        clear[index] = if shadow.is_empty() || blockers[index].is_empty() {
-            blockers[index].clone()
-        } else {
-            polygon::difference(&blockers[index], &shadow)
-        };
+        if !blockers[index].is_empty() {
+            shadow = polygon::union(&shadow, &blockers[index]);
+        }
+        blocked[index].clone_from(&shadow);
     }
-    clear
+    blocked
 }
 
 /// For every layer, how many empty layers right below it a gap of
@@ -2650,16 +2648,37 @@ fn gap_layers(distance: f64, heights: &[f64], settings: &Settings) -> Vec<usize>
 
 /// Distance between supports and the sides of the model:
 /// `support_xy_distance`, or for 0 one line width (none with
-/// `support_soluble`).
-// ponytail: even without a gap a support stays half a line width away
-// from a wall right below the surface it carries, since that much of the
-// surface counts as carried by the wall (see `hanging` in `generate`).
+/// `support_soluble`). A side gap smaller than the strip along a wall that
+/// counts as carried by it (see `hanging` in `generate`) lets the supports
+/// carry that strip too (see [`up_to_walls`]).
 fn support_xy_distance(settings: &Settings) -> f64 {
     if settings.support_xy_distance > 0.0 || settings.support_soluble {
         settings.support_xy_distance
     } else {
         settings.line_width
     }
+}
+
+/// The overhangs `carried` of the last of three layers `slices` together
+/// with the strip of `reach` between them and the walls of the layer
+/// below: the part of the surface that counts as carried by those walls,
+/// so that it does not need support of its own, but that a support allowed
+/// to touch the walls carries as well. Only walls that stand upright (the
+/// layer below them reaches as far, within `reach`) get the strip: a ledge
+/// over a wall, not every step of a wall that leans out just beyond what
+/// needs support.
+// ponytail: the steps of such a leaning wall stay `reach` apart from it
+// and, being thinner than a line, mostly get no support, as before;
+// reaching them out to the wall too nearly doubled the support of a
+// 3DBenchy with soluble supports.
+fn up_to_walls(carried: &Shapes, slices: &[Shapes], reach: f64) -> Shapes {
+    let [lower, below, slice] = slices else {
+        return carried.clone();
+    };
+    let near = polygon::intersection(&polygon::offset(carried, reach), slice);
+    let upright = polygon::intersection(&near, &polygon::offset(lower, reach));
+    let strip = polygon::difference(&upright, below);
+    polygon::union(carried, &strip)
 }
 
 /// Straight columns under everything that hangs free, starting on the
@@ -2830,15 +2849,14 @@ struct SharedWork {
 type Island = (Option<usize>, Vec<Contour>, Vec<[Point; 2]>);
 
 /// Generates what a layer prints for the whole model, whatever extruder its
-/// parts take: skirt and brim on the first layer, and supports. With
-/// `interface_loops` the loop around a support piece that lies (nearly)
-/// all in the dense interface belongs to the interface too.
+/// parts take: skirt and brim on the first layer, and supports. The loop
+/// around a support piece that lies (nearly) all in the dense interface
+/// belongs to the interface too, so that only interface touches the model.
 fn shared_work(
     slices: &[Shapes],
     supports: &[(Shapes, Shapes)],
     index: usize,
     settings: &Settings,
-    interface_loops: bool,
     skirt: &Skirt,
 ) -> SharedWork {
     let width = width_of(settings, PathKind::Support);
@@ -2871,7 +2889,7 @@ fn shared_work(
                 .map(|contour| polygon::simplify(contour, PATH_RESOLUTION))
                 .collect()
         };
-        let loops = if interface_loops && !dense.is_empty() {
+        let loops = if !dense.is_empty() {
             let (under, rest): (Shapes, Shapes) = inner
                 .iter()
                 .cloned()
@@ -2929,8 +2947,10 @@ fn shared_work(
         shared
             .support
             .push(Work::Islands(islands, PathKind::Support, width, retraction));
+        let crossing = crossing_interface(supports, index);
         interface_work(
             &polygon::intersection(&inner, dense),
+            &crossing,
             index,
             settings,
             &mut shared.interface,
@@ -2980,21 +3000,55 @@ fn lies_in(shape: &polygon::Shape, area: &Shapes) -> bool {
     outside <= 0.1 * polygon::area(&shape)
 }
 
+/// The part of the dense interface of layer `index` of `supports` that
+/// lies on an odd number of interface layers: there the interface lines
+/// run along the support lines (see [`interface_work`]). The lowest
+/// interface layer of every stack thus crosses the support lines below it,
+/// and every interface layer the one below it.
+fn crossing_interface(supports: &[(Shapes, Shapes)], index: usize) -> Shapes {
+    let dense = |i: usize| supports.get(i).map(|(_, dense)| dense);
+    let mut odd: Shapes = Vec::new();
+    let Some(mut deeper) = dense(index).filter(|d| !d.is_empty()).cloned() else {
+        return odd;
+    };
+    // `deeper` is where the interface is at least `depth` layers deep.
+    for depth in 1..=index {
+        let Some(below) = dense(index - depth).filter(|d| !d.is_empty()) else {
+            break;
+        };
+        let next = polygon::intersection(&deeper, below);
+        // At least an odd number of layers deep, but not one more.
+        if depth % 2 == 1 {
+            odd = polygon::union(&odd, &next);
+        } else {
+            odd = polygon::difference(&odd, &next);
+        }
+        if next.is_empty() {
+            break;
+        }
+        deeper = next;
+    }
+    odd
+}
+
 /// The dense interface of a support in `area` (where the middles of its
 /// lines may go), in `support_interface_pattern`: close lines across the
 /// walls below carry the surface, concentric loops follow its outline, a
-/// grid crosses lines in both directions. Lines turn by 90 degrees from
-/// layer `index` to the next, so that every interface layer crosses the
-/// one below it.
+/// grid crosses lines in both directions. Lines cross the support lines
+/// on the lowest interface layer and turn by 90 degrees from one interface
+/// layer to the next: they run along the support lines in `odd` (see
+/// [`crossing_interface`]), across them elsewhere.
 // ponytail: concentric loops leave out narrow tails of wider parts of the
-// interface (parts too narrow for any loop get lines instead), and the
-// loop around the whole support stays support unless the supports are
-// soluble or the interface has an extruder of its own (then the loops of
-// support pieces that lie nearly all in the interface are interface). The
-// direction goes by the
-// number of the layer, so on every other layer the lowest interface layer
-// runs along the lines of the support below it instead of across them.
-fn interface_work(area: &Shapes, index: usize, settings: &Settings, work: &mut Vec<Work>) {
+// interface (parts too narrow for any loop get lines instead); the loop
+// around the whole support stays support where the piece it goes round
+// is not nearly all interface.
+fn interface_work(
+    area: &Shapes,
+    odd: &Shapes,
+    index: usize,
+    settings: &Settings,
+    work: &mut Vec<Work>,
+) {
     let width = width_of(settings, PathKind::Support);
     let spacing = if settings.support_interface_spacing > 0.0 {
         settings.support_interface_spacing.max(width)
@@ -3015,17 +3069,32 @@ fn interface_work(area: &Shapes, index: usize, settings: &Settings, work: &mut V
         narrow = rest;
         lined = &narrow;
     }
-    let (direction, across) = if index.is_multiple_of(2) {
-        (HatchDirection::Diagonal135, HatchDirection::Diagonal45)
-    } else {
-        (HatchDirection::Diagonal45, HatchDirection::Diagonal135)
-    };
-    let lines = polygon::hatch(lined, spacing, direction, 0.5 * width);
-    work.push(Work::Lines(lines, kind, 0.0));
+    // Across the support lines (which run at 45 degrees) and, where the
+    // interface lies on an odd number of interface layers, along them.
+    let (across, along) = (HatchDirection::Diagonal135, HatchDirection::Diagonal45);
     if pattern == SupportInterfacePattern::Grid {
-        let lines = polygon::hatch(area, spacing, across, 0.5 * width);
-        work.push(Work::Lines(lines, kind, 0.0));
+        // Both directions everywhere; which comes first still alternates.
+        let (first, second) = if index.is_multiple_of(2) {
+            (across, along)
+        } else {
+            (along, across)
+        };
+        for direction in [first, second] {
+            let lines = polygon::hatch(area, spacing, direction, 0.5 * width);
+            work.push(Work::Lines(lines, kind, 0.0));
+        }
+        return;
     }
+    let mut lines = Vec::new();
+    if odd.is_empty() {
+        lines = polygon::hatch(lined, spacing, across, 0.5 * width);
+    } else {
+        let even = polygon::difference(lined, odd);
+        lines.extend(polygon::hatch(&even, spacing, across, 0.5 * width));
+        let odd = polygon::intersection(lined, odd);
+        lines.extend(polygon::hatch(&odd, spacing, along, 0.5 * width));
+    }
+    work.push(Work::Lines(lines, kind, 0.0));
 }
 
 /// Generates the walls and infill of one layer of a region, in the order
@@ -6320,7 +6389,7 @@ mod tests {
                     toolpaths.layers[i]
                         .paths
                         .iter()
-                        .any(|p| p.kind == PathKind::Support)
+                        .any(|p| SUPPORT_KINDS.contains(&p.kind))
                 })
                 .collect();
             (layers, warnings, toolpaths)
@@ -6339,7 +6408,11 @@ mod tests {
         // They stand left and right of the column (which is centred on the
         // bed at x 105 to 115), a line width away from it, under the plate.
         for layer in &toolpaths.layers[..49] {
-            for path in layer.paths.iter().filter(|p| p.kind == PathKind::Support) {
+            for path in layer
+                .paths
+                .iter()
+                .filter(|p| SUPPORT_KINDS.contains(&p.kind))
+            {
                 for p in &path.points {
                     assert!((94.99..=125.01).contains(&p[0]), "{p:?}");
                     assert!(p[0] <= 105.0 - 0.4 || p[0] >= 115.0 + 0.4, "{p:?}");
@@ -6351,7 +6424,7 @@ mod tests {
             let xs: Vec<f64> = layer
                 .paths
                 .iter()
-                .filter(|p| p.kind == PathKind::Support)
+                .filter(|p| SUPPORT_KINDS.contains(&p.kind))
                 .flat_map(|p| p.points.iter().map(|q| q[0]))
                 .collect();
             xs.iter().any(|&x| x < 105.0) && xs.iter().any(|&x| x > 115.0)
@@ -6397,7 +6470,7 @@ mod tests {
                 toolpaths.layers[i]
                     .paths
                     .iter()
-                    .any(|p| p.kind == PathKind::Support)
+                    .any(|p| SUPPORT_KINDS.contains(&p.kind))
             })
             .collect();
         assert_eq!(layers, (11..59).collect::<Vec<usize>>());
@@ -6752,9 +6825,12 @@ mod tests {
             let toolpaths = generate(&t, &settings).unwrap();
             let interface = layers_with(&toolpaths, PathKind::SupportInterface);
             assert_eq!(interface, [47, 48], "{style:?}");
+            // The loops around the supports there are interface too, so
+            // only interface touches the plate.
             assert_eq!(
                 layers_with(&toolpaths, PathKind::Support),
-                (0..49).collect::<Vec<usize>>()
+                (0..47).collect::<Vec<usize>>(),
+                "{style:?}"
             );
             // Its lines run across the whole overhang, left and right of
             // the column (x 105 to 115), and nowhere else.
@@ -6809,7 +6885,8 @@ mod tests {
             );
             assert_eq!(
                 layers_with(&toolpaths, PathKind::Support),
-                (11..59).collect::<Vec<usize>>()
+                (13..57).collect::<Vec<usize>>(),
+                "{style:?}"
             );
         }
     }
@@ -6821,7 +6898,7 @@ mod tests {
             generate(&t, settings).unwrap().layers[48]
                 .paths
                 .iter()
-                .filter(|p| p.kind == PathKind::SupportInterface)
+                .filter(|p| p.kind == PathKind::SupportInterface && !p.closed)
                 .map(Path::length)
                 .sum()
         };
@@ -6860,23 +6937,30 @@ mod tests {
             .iter()
             .filter(|p| p.kind == PathKind::SupportInterface)
             .collect();
-        assert!(loops.len() >= 4, "{}", loops.len());
+        assert!(loops.len() >= 6, "{}", loops.len());
         // The support (a width away from the column) has its own loop half
-        // a width inside its outline, the first interface loop lies half a
+        // a width inside its outline, interface too since it lies under
+        // the plate; the first interface loop of the pattern lies half a
         // spacing (one width) further in.
-        let inset = 0.5 * 0.45 + 0.45 - 0.06;
         let gap = 0.45;
-        for path in &loops {
-            assert!(path.closed);
-            for p in &path.points {
+        let within = |path: &Path, inset: f64| {
+            path.points.iter().all(|p| {
                 let left = (95.0 + inset..=105.0 - gap - inset).contains(&p[0]);
                 let right = (115.0 + gap + inset..=125.0 - inset).contains(&p[0]);
-                assert!(left || right, "{p:?}");
-                assert!((105.0 + inset..=115.0 - inset).contains(&p[1]), "{p:?}");
-            }
+                (left || right) && (105.0 + inset..=115.0 - inset).contains(&p[1])
+            })
+        };
+        let deep: Vec<&&Path> = loops
+            .iter()
+            .filter(|path| within(path, 0.5 * 0.45 + 0.45 - 0.06))
+            .collect();
+        for path in &loops {
+            assert!(path.closed);
+            assert!(within(path, 0.5 * 0.45 - 0.06));
         }
-        assert!(loops.iter().any(|p| p.points[0][0] < 105.0));
-        assert!(loops.iter().any(|p| p.points[0][0] > 115.0));
+        assert_eq!(loops.len() - deep.len(), 2);
+        assert!(deep.iter().any(|p| p.points[0][0] < 105.0));
+        assert!(deep.iter().any(|p| p.points[0][0] > 115.0));
     }
 
     /// The points of the paths of `kinds` on `layer`.
@@ -6997,31 +7081,38 @@ mod tests {
     #[test]
     fn interface_lines_cross_from_layer_to_layer() {
         let (t, _) = tee_models();
-        let settings = Settings {
-            supports: true,
-            support_interface_layers: 3,
-            ..Settings::default()
-        };
-        let toolpaths = generate(&t, &settings).unwrap();
-        // Whether the long segments of the interface lines rise to the
-        // right.
-        let rising = |index: usize| -> Vec<bool> {
-            toolpaths.layers[index]
-                .paths
-                .iter()
-                .filter(|p| p.kind == PathKind::SupportInterface && !p.closed)
-                .flat_map(|p| p.points.windows(2))
-                .filter(|w| distance(w[0], w[1]) > 1.0)
-                .map(|w| (w[1][0] - w[0][0]) * (w[1][1] - w[0][1]) > 0.0)
-                .collect()
-        };
-        let [a, b, c] = [46, 47, 48].map(rising);
-        assert!(!a.is_empty() && !b.is_empty() && !c.is_empty());
-        // Layer 48 (even) runs at 135 degrees as before, the layer below
-        // it at 45 degrees, the one below that at 135 again.
-        assert!(c.iter().all(|&up| !up));
-        assert!(b.iter().all(|&up| up));
-        assert!(a.iter().all(|&up| !up));
+        for layers in 2..=4 {
+            let settings = Settings {
+                supports: true,
+                support_interface_layers: layers,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&t, &settings).unwrap();
+            // Whether the long segments of the lines of `kind` rise to the
+            // right.
+            let rising = |index: usize, kind: PathKind| -> Vec<bool> {
+                toolpaths.layers[index]
+                    .paths
+                    .iter()
+                    .filter(|p| p.kind == kind && !p.closed)
+                    .flat_map(|p| p.points.windows(2))
+                    .filter(|w| distance(w[0], w[1]) > 1.0)
+                    .map(|w| (w[1][0] - w[0][0]) * (w[1][1] - w[0][1]) > 0.0)
+                    .collect()
+            };
+            // The support lines rise at 45 degrees.
+            let lowest = 49 - layers as usize;
+            let support = rising(lowest - 1, PathKind::Support);
+            assert!(!support.is_empty() && support.iter().all(|&up| up));
+            // The lowest interface layer crosses them at 135 degrees, and
+            // every layer above it crosses the one below.
+            for (depth, index) in (lowest..49).enumerate() {
+                let lines = rising(index, PathKind::SupportInterface);
+                assert!(!lines.is_empty(), "{layers} {index}");
+                let up = depth % 2 == 1;
+                assert!(lines.iter().all(|&u| u == up), "{layers} {index}");
+            }
+        }
     }
 
     /// The T of `supports_stand_under_overhangs` with `volumes` (in the
@@ -7195,34 +7286,37 @@ mod tests {
                     .all(|p| p.kind != PathKind::Support),
                 "{style:?}"
             );
-            // Nor any gap to the sides beyond what the column carries
-            // itself (half a line width): the outermost lines run a line
-            // width from the column (x and y 105 to 115). Branches may lean
-            // out of the plate's footprint, so the distance is measured
-            // to the column all round; they may also touch the column
-            // below the interface, so the loop half a line width inside
-            // them comes closer.
-            let nearest = toolpaths.layers[..49]
-                .iter()
-                .flat_map(|layer| points_of(layer, &SUPPORT_KINDS))
-                .map(|p| {
-                    let dx = (105.0 - p[0]).max(p[0] - 115.0);
-                    let dy = (105.0 - p[1]).max(p[1] - 115.0);
-                    if dx > 0.0 && dy > 0.0 {
-                        (dx * dx + dy * dy).sqrt()
-                    } else {
-                        dx.max(dy)
-                    }
-                })
-                .fold(f64::MAX, f64::min);
-            let least = match style {
-                SupportStyle::Normal => settings.line_width,
-                SupportStyle::Tree => 0.5 * settings.line_width,
+            // Nor any gap to the sides, not even the half line width that
+            // the column carries of the plate itself: the outermost lines
+            // and loops run half a line width from the column (x and y 105
+            // to 115), on every layer up to the one right under the
+            // plate. Branches may lean out of the plate's footprint, so
+            // the distance is measured to the column all round.
+            let nearest_on = |layers: &[Layer]| {
+                layers
+                    .iter()
+                    .flat_map(|layer| points_of(layer, &SUPPORT_KINDS))
+                    .map(|p| {
+                        let dx = (105.0 - p[0]).max(p[0] - 115.0);
+                        let dy = (105.0 - p[1]).max(p[1] - 115.0);
+                        if dx > 0.0 && dy > 0.0 {
+                            (dx * dx + dy * dy).sqrt()
+                        } else {
+                            dx.max(dy)
+                        }
+                    })
+                    .fold(f64::MAX, f64::min)
             };
-            assert!(
-                nearest > least - 0.02 && nearest < settings.line_width + 0.02,
-                "{style:?} {nearest}"
-            );
+            let half = 0.5 * settings.line_width;
+            for nearest in [
+                nearest_on(&toolpaths.layers[..50]),
+                nearest_on(&toolpaths.layers[49..50]),
+            ] {
+                assert!(
+                    nearest > half - 0.02 && nearest < half + 0.02,
+                    "{style:?} {nearest}"
+                );
+            }
             // Standing on the base (layers 0 to 9) right on top of it.
             let toolpaths = generate(&h, &settings).unwrap();
             assert_eq!(
@@ -7439,16 +7533,52 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(sides(&two_tees_with(Vec::new(), &on)), [true; 4]);
-        // A blocker of the front T over the left overhangs of both only
-        // takes away its own.
-        let left = block([-1.0, -1.0, 9.0], [10.0, 51.0, 13.0]);
+        // A blocker of the front T around the left overhangs of both, from
+        // their bottom (10 mm) up, only takes away its own.
+        let left = block([-1.0, -1.0, 10.0], [10.0, 51.0, 13.0]);
         let blocked = two_tees_with(vec![SupportVolume::blocker(left)], &on);
         assert_eq!(sides(&blocked), [false, true, true, true]);
+        // Reaching 1 mm further down, into the space of the supports, it
+        // takes the other one's away too: no support passes through it.
+        for style in [SupportStyle::Normal, SupportStyle::Tree] {
+            let settings = Settings {
+                support_style: style,
+                ..on.clone()
+            };
+            let lower = block([-1.0, -1.0, 9.0], [10.0, 51.0, 13.0]);
+            let blocked = two_tees_with(vec![SupportVolume::blocker(lower)], &settings);
+            assert_eq!(sides(&blocked), [false, true, false, true], "{style:?}");
+        }
         // An enforcer of the front T over the right overhangs of both,
         // without supports, only supports its own.
         let right = block([20.0, -1.0, 9.0], [31.0, 51.0, 13.0]);
         let enforced = two_tees_with(vec![SupportVolume::enforcer(right)], &Settings::default());
         assert_eq!(sides(&enforced), [false, true, false, false]);
+    }
+
+    #[test]
+    fn no_column_passes_through_a_blocker_of_another_object() {
+        // A blocker of the front T on the bed under the outer half of the
+        // back T's left overhang (x 94 to 100, y 124 to 136 on the bed),
+        // up to 4 mm (layer 19): the outer half gets no column through it,
+        // the inner half still has its columns.
+        let on = Settings {
+            supports: true,
+            ..Settings::default()
+        };
+        let low = block([-1.0, 39.0, 0.0], [5.0, 51.0, 4.0]);
+        let toolpaths = two_tees_with(vec![SupportVolume::blocker(low)], &on);
+        let inside = |p: &Point| p[0] < 99.8 && (124.2..135.8).contains(&p[1]);
+        for (index, layer) in toolpaths.layers.iter().enumerate() {
+            let points = points_of(layer, &SUPPORT_KINDS);
+            assert!(!points.iter().any(inside), "layer {index}");
+        }
+        let back_left = |index: usize| {
+            points_of(&toolpaths.layers[index], &SUPPORT_KINDS)
+                .iter()
+                .any(|p| p[0] < 105.0 && p[1] > 120.0)
+        };
+        assert!(back_left(0) && back_left(30) && back_left(48));
     }
 
     #[test]
