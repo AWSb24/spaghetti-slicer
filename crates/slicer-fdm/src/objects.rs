@@ -39,6 +39,7 @@ pub const OBJECT_SETTINGS: &[&str] = &[
     "sparse_infill_line_width",
     "solid_infill_line_width",
     "top_surface_line_width",
+    "thick_bridges",
     "supports",
     "outer_wall_speed",
     "inner_wall_speed",
@@ -106,6 +107,7 @@ pub const RANGE_SETTINGS: &[&str] = &[
     "sparse_infill_line_width",
     "solid_infill_line_width",
     "top_surface_line_width",
+    "thick_bridges",
     "supports",
     "outer_wall_speed",
     "inner_wall_speed",
@@ -531,6 +533,7 @@ pub fn object_settings(plate: &Settings, own: &Settings) -> Settings {
         sparse_infill_line_width: own.sparse_infill_line_width,
         solid_infill_line_width: own.solid_infill_line_width,
         top_surface_line_width: own.top_surface_line_width,
+        thick_bridges: own.thick_bridges,
         supports: own.supports,
         ..plate.clone()
     };
@@ -1348,6 +1351,7 @@ mod tests {
             sparse_infill_line_width: 0.6,
             solid_infill_line_width: 0.55,
             top_surface_line_width: 0.4,
+            thick_bridges: true,
             supports: true,
             outer_wall_speed: 21.0,
             inner_wall_speed: 22.0,

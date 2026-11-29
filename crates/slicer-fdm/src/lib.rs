@@ -2466,8 +2466,8 @@ enum Work {
     /// their kind and the shortest loop worth printing. The nearest island
     /// comes next, its loops first and then its lines.
     Islands(Vec<(Vec<Contour>, Vec<[Point; 2]>)>, PathKind, f64),
-    /// Work whose lines are as thick as several layers: the height of all
-    /// of them in mm.
+    /// Work whose lines are thicker than the layer: sparse infill combined
+    /// over several layers, thick bridges. The height of all of them in mm.
     Combined(Vec<Work>, f64),
     /// The work of a region, whose line types may have widths of their own.
     Widths(Vec<Work>, LineWidths),
@@ -2475,10 +2475,10 @@ enum Work {
 
 /// The widths of their own that the settings of a region give its line
 /// types (`outer_wall_line_width` and the like), kept with its work: outer
-/// wall, inner wall, sparse infill, solid infill, top surface, supports;
-/// 0 for none.
+/// wall, inner wall, sparse infill, solid infill, top surface, supports,
+/// bridges (the nozzle diameter for `thick_bridges`); 0 for none.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct LineWidths([f64; 6]);
+struct LineWidths([f64; 7]);
 
 impl LineWidths {
     /// The widths `settings` give.
@@ -2490,6 +2490,10 @@ impl LineWidths {
             settings.solid_infill_line_width,
             settings.top_surface_line_width,
             settings.support_line_width,
+            match settings.thick_bridges {
+                true => settings.nozzle_diameter,
+                false => 0.0,
+            },
         ])
     }
 
@@ -2502,6 +2506,7 @@ impl LineWidths {
             PathKind::SolidInfill | PathKind::BottomSurface => self.0[3],
             PathKind::TopSurface => self.0[4],
             PathKind::Support | PathKind::SupportInterface => self.0[5],
+            PathKind::Bridge => self.0[6],
             _ => 0.0,
         };
         (width > 0.0).then_some(width)
@@ -2992,9 +2997,22 @@ fn region_work(
     let (solid, sparse) = if index > 0 {
         let (bridges, solid, sparse) =
             split_bridges(&model[index - 1], &fill_area, solid, sparse, width);
+        // Thick bridges are round strands as wide as the nozzle and that far
+        // apart; their height gives them the cross section of a circle.
+        let (spacing, round) = match settings.thick_bridges {
+            true => {
+                let d = settings.nozzle_diameter;
+                (d, Some(std::f64::consts::FRAC_PI_4 * d))
+            }
+            false => (width, None),
+        };
         for (bridge, across) in bridges {
-            let lines = polygon::hatch(&bridge, width, across, min_length);
-            work.push(Work::Lines(lines, PathKind::Bridge, 2.0 * width));
+            let lines = polygon::hatch(&bridge, spacing, across, min_length);
+            let lines = Work::Lines(lines, PathKind::Bridge, 2.0 * spacing);
+            work.push(match round {
+                Some(height) => Work::Combined(vec![lines], height),
+                None => lines,
+            });
         }
         (solid, sparse)
     } else {
@@ -7479,6 +7497,39 @@ mod tests {
         let slab = layers.iter().position(|l| l.z > 4.0 + 1e-6).unwrap();
         assert_eq!(bottom(slab), 0.0);
         assert!(extruded_length(&layers[slab], PathKind::Bridge) > 50.0);
+    }
+
+    #[test]
+    fn thick_bridges_are_round_strands_as_wide_as_the_nozzle() {
+        let bridges = |thick: bool| -> Vec<Path> {
+            let settings = Settings {
+                nozzle_diameter: 0.6,
+                thick_bridges: thick,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&mushroom(), &settings).unwrap();
+            let slab = toolpaths.layers.iter().position(|l| l.z > 4.0 + 1e-6);
+            toolpaths.layers[slab.unwrap()]
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::Bridge)
+                .cloned()
+                .collect()
+        };
+        let (flat, thick) = (bridges(false), bridges(true));
+        assert!(flat.iter().all(|p| p.width.is_none() && p.height.is_none()));
+        let round = std::f64::consts::FRAC_PI_4 * 0.6;
+        assert!(!thick.is_empty());
+        assert!(
+            thick
+                .iter()
+                .all(|p| p.width == Some(0.6) && p.height == Some(round))
+        );
+        // Lines 0.6 instead of 0.45 mm apart cover about the same area; the
+        // ends of the few lines over the gap keep it from 0.75 exactly.
+        let length = |paths: &[Path]| paths.iter().map(Path::length).sum::<f64>();
+        let ratio = length(&thick) / length(&flat);
+        assert!(ratio > 0.7 && ratio < 0.9, "{ratio}");
     }
 
     #[test]

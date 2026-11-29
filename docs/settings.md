@@ -145,6 +145,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `support_speed` | 0 | mm/s | 0 to 1000 | Speed of supports; 0 prints them at `infill_speed`. |
 | `support_interface_speed` | 0 | mm/s | 0 to 1000 | Speed of the dense support interface layers; 0 prints them at `support_speed`. |
 | `bridge_flow` | 1 |  | 0.5 to 2 | Multiplier on the extruded amount of bridges, on top of `flow_ratio`. |
+| `thick_bridges` | false |  | `true`, `false` | Whether bridges are round strands as thick as the nozzle: `nozzle_diameter` wide and that far apart, with the material of a round strand. They hang more reliably over long gaps than flat lines of the layer height, but look rougher from below. |
 | `first_layer_speed` | 25 | mm/s | 1 to 1000 | Speed of all extrusion on the first layer. |
 | `travel_speed` | 150 | mm/s | 1 to 2000 | Speed of moves without extrusion. |
 | `acceleration` | 1000 | mm/s² | 10 to 100000 | Acceleration of the printer in mm/s². Only used to estimate the print time; it is not written to the G-code, unless an acceleration of a line type below is set and this one stands in for the others. |

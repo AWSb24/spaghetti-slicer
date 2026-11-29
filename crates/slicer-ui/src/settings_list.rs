@@ -66,6 +66,7 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                 ],
             ),
             ("Walls", &["wall_order"]),
+            ("Bridging", &["thick_bridges"]),
         ],
     ),
     (

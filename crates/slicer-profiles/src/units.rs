@@ -144,6 +144,7 @@
     ("support_speed", "mm/s"),
     ("support_interface_speed", "mm/s"),
     ("bridge_flow", ""),
+    ("thick_bridges", ""),
     ("first_layer_speed", "mm/s"),
     ("travel_speed", "mm/s"),
     ("acceleration", "mm/s²"),

@@ -89,6 +89,7 @@ fn settings_reference_is_current() {
                 | "avoid_crossing_walls"
                 | "fuzzy_skin"
                 | "only_one_wall_top"
+                | "thick_bridges"
                 | "seam_slope_inner_walls"
                 | "infill_combination"
                 | "arc_fitting"

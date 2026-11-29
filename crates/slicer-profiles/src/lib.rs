@@ -703,6 +703,11 @@ pub struct Settings {
     pub support_interface_speed: f64,
     /// Multiplier on the extruded amount of bridges, on top of `flow_ratio`.
     pub bridge_flow: f64,
+    /// Whether bridges are round strands as thick as the nozzle:
+    /// `nozzle_diameter` wide and that far apart, with the material of a
+    /// round strand. They hang more reliably over long gaps than flat lines
+    /// of the layer height, but look rougher from below.
+    pub thick_bridges: bool,
     /// Speed of all extrusion on the first layer.
     pub first_layer_speed: f64,
     /// Speed of moves without extrusion.
@@ -997,6 +1002,7 @@ impl Default for Settings {
             support_speed: 0.0,
             support_interface_speed: 0.0,
             bridge_flow: 1.0,
+            thick_bridges: false,
             first_layer_speed: 25.0,
             travel_speed: 150.0,
             acceleration: 1000.0,
