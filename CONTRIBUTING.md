@@ -58,6 +58,7 @@ All three must pass. New behaviour needs a test.
 |---|---|
 | Mesh slicing (triangle–plane intersection, chaining by shared edges) | Standard computational geometry, own design |
 | Mesh repair: closing holes (ear clipping after Meisters' two-ears theorem, plane normal by Newell's method), removing triangles without area (edge collapse and edge flip) | Textbook methods (O'Rourke, *Computational Geometry in C*; Botsch et al., *Polygon Mesh Processing*), own design |
+| Mesh repair: checking hole patches against the rest of the mesh (uniform grid broad phase, edge-through-triangle test with orientation signs, pieces by union-find) | Standard computational geometry (uniform grids; segment–triangle intersection as in Möller–Trumbore / Ericson, *Real-Time Collision Detection*), own design |
 | Polygon booleans and offsetting | `i_overlay` crate (MIT OR Apache-2.0); see `docs/decisions/0001-polygon-library.md` |
 | Hatch infill (scanline with even-odd pairing) | Standard scanline fill, own design |
 | Triangle infill (three hatchings 60° apart, the middle one shifted by half a spacing so that all three meet in points) | Own design |
