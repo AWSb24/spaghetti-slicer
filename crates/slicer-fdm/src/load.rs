@@ -1077,7 +1077,7 @@ mod tests {
     /// A project file of Orca Slicer reduced to what is read: two cubes,
     /// the project's settings and settings of object 2 of its own.
     fn project() -> Vec<u8> {
-        let settings = "<config><object id=\"2\"><metadata key=\"name\" value=\"Right\"/><metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"layer_height\" value=\"0.1\"/></object></config>";
+        let settings = "<config><object id=\"2\"><metadata key=\"name\" value=\"Right\"/><metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"brim_width\" value=\"3\"/></object></config>";
         project_with(settings)
     }
 

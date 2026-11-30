@@ -14,11 +14,13 @@ use crate::{DEGENERATE_HEIGHT, ObjectRange};
 /// sparse infill, whether it gets supports, the speeds and accelerations
 /// of its walls, infill, top surfaces and bridges, the speeds of its
 /// overhangs and ironing, its fan, flow ratio, and the retraction, wipe
-/// and Z hop after its lines. Everything else, among it the layer heights,
-/// line width, skirt, brim, the shape and speed of supports, the speed and
-/// acceleration of the first layer and of travel, the shortest travel
-/// that retracts and the minimum layer time, stays the same for the whole
-/// plate.
+/// and Z hop after its lines, its XY compensation, and its layer height
+/// and adaptive layers (see [`crate::generate_plate_with_own_settings`]
+/// for how objects with layers of their own print together). Everything
+/// else, among it the first layer height, line width, skirt, brim, the
+/// shape and speed of supports, the speed and acceleration of the first
+/// layer and of travel, the shortest travel that retracts and the minimum
+/// layer time, stays the same for the whole plate.
 pub const OBJECT_SETTINGS: &[&str] = &[
     "wall_loops",
     "only_one_wall_top",
@@ -86,22 +88,26 @@ pub const OBJECT_SETTINGS: &[&str] = &[
     "retract_restart_extra",
     "z_hop",
     "wipe_distance",
+    "xy_contour_compensation",
+    "xy_hole_compensation",
+    "layer_height",
+    "adaptive_layers",
+    "adaptive_layer_quality",
+    "layer_height_max_change",
 ];
 
 /// Settings that an object may also set for a range of its height (see
-/// [`HeightRange`]): all of [`OBJECT_SETTINGS`] (walls and their seam, top
-/// and bottom shells, sparse infill, whether it gets supports, and the
-/// speeds, accelerations, fan, flow ratio, retraction and scarf joint that the G-code
-/// writer takes for every path by its object and layer, see
-/// [`crate::Toolpaths::settings_on`]) and the layer height.
+/// [`HeightRange`]): those of [`OBJECT_SETTINGS`] but adaptive layers and
+/// their limits (walls and their seam, top and bottom shells, sparse
+/// infill, whether it gets supports, XY compensation, the layer height, and
+/// the speeds, accelerations, fan, flow ratio, retraction and scarf joint
+/// that the G-code writer takes for every path by its object and layer,
+/// see [`crate::Toolpaths::settings_on`]).
 ///
-/// Layers are shared by the whole plate, so the layer height of a range
-/// sets the height of the layers of every object there (see
-/// [`crate::generate_plate_with_own_settings`]); with a single object, or
-/// objects printed one after the other, that is the object's own.
-// ponytail: layers of different heights side by side (a range of one
-// object with thinner layers than its neighbours) are not made; its layer
-// height reaches the whole plate.
+/// The layer height of a range sets the height of the layers of its object
+/// there; objects with different layer heights at a height print with
+/// layers of their own where they can (see
+/// [`crate::generate_plate_with_own_settings`]).
 pub const RANGE_SETTINGS: &[&str] = &[
     "wall_loops",
     "only_one_wall_top",
@@ -169,6 +175,8 @@ pub const RANGE_SETTINGS: &[&str] = &[
     "retract_restart_extra",
     "z_hop",
     "wipe_distance",
+    "xy_contour_compensation",
+    "xy_hole_compensation",
     "layer_height",
 ];
 
@@ -606,6 +614,12 @@ pub fn object_settings(plate: &Settings, own: &Settings) -> Settings {
         top_surface_line_width: own.top_surface_line_width,
         thick_bridges: own.thick_bridges,
         supports: own.supports,
+        xy_contour_compensation: own.xy_contour_compensation,
+        xy_hole_compensation: own.xy_hole_compensation,
+        layer_height: own.layer_height,
+        adaptive_layers: own.adaptive_layers,
+        adaptive_layer_quality: own.adaptive_layer_quality,
+        layer_height_max_change: own.layer_height_max_change,
         ..plate.clone()
     };
     with_writer_values(&merged, own)
@@ -695,6 +709,85 @@ pub(crate) fn layer_height_ranges(
     } else {
         (own.into_iter().next().unwrap_or_default(), false)
     }
+}
+
+/// `settings` with the settings that plan the layers (`layer_height`,
+/// `adaptive_layers`, `adaptive_layer_quality`, `layer_height_max_change`)
+/// taken from `layers`.
+pub(crate) fn with_layers(settings: &Settings, layers: &Settings) -> Settings {
+    Settings {
+        layer_height: layers.layer_height,
+        adaptive_layers: layers.adaptive_layers,
+        adaptive_layer_quality: layers.adaptive_layer_quality,
+        layer_height_max_change: layers.layer_height_max_change,
+        ..settings.clone()
+    }
+}
+
+/// A stack of layers: objects of a plate whose layers are planned alike.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stack {
+    /// The plate's settings with the settings that plan the layers of the
+    /// objects of the stack (see [`with_layers`]).
+    pub(crate) settings: Settings,
+    /// The layer heights of the height ranges of these objects, as from
+    /// [`layer_height_ranges`].
+    pub(crate) ranges: Vec<(f64, f64, f64)>,
+    /// The objects, in their order on the plate.
+    pub(crate) objects: Vec<usize>,
+}
+
+/// The objects of a plate of `count` split into stacks by how their
+/// layers are planned, in the order of their first objects: object `i`
+/// with its settings `own[i]` (the plate's without) and the layer heights
+/// of its height ranges `ranges[i]`. Settings that plan nothing count as
+/// the plate's: the quality of adaptive layers without them, and the limit
+/// on the change without adaptive layers or ranges with layer heights. A
+/// plate without own layer settings or ranges with layer heights is one
+/// stack whose settings are the plate's.
+pub(crate) fn stacks(
+    count: usize,
+    own: &[Option<Settings>],
+    ranges: &[Vec<HeightRange>],
+    plate: &Settings,
+) -> Vec<Stack> {
+    let mut stacks: Vec<Stack> = Vec::new();
+    for index in 0..count {
+        let object = match own.get(index) {
+            Some(Some(own)) => own,
+            _ => plate,
+        };
+        let heights =
+            layer_height_ranges(1, ranges.get(index..=index).unwrap_or_default(), plate).0;
+        let adaptive = object.adaptive_layers;
+        let settings = Settings {
+            layer_height: object.layer_height,
+            adaptive_layers: adaptive,
+            adaptive_layer_quality: if adaptive {
+                object.adaptive_layer_quality
+            } else {
+                plate.adaptive_layer_quality
+            },
+            layer_height_max_change: if adaptive || !heights.is_empty() {
+                object.layer_height_max_change
+            } else {
+                plate.layer_height_max_change
+            },
+            ..plate.clone()
+        };
+        match stacks
+            .iter_mut()
+            .find(|s| s.settings == settings && s.ranges == heights)
+        {
+            Some(stack) => stack.objects.push(index),
+            None => stacks.push(Stack {
+                settings,
+                ranges: heights,
+                objects: vec![index],
+            }),
+        }
+    }
+    stacks
 }
 
 /// Layers a settings file in TOML form over `own`, the settings of one
@@ -1119,8 +1212,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        Layer, OwnSettings, PathKind, Progress, Toolpaths, generate_plate_with_object_settings,
-        generate_plate_with_own_settings,
+        Layer, OwnSettings, Path, PathKind, Progress, Toolpaths,
+        generate_plate_with_object_settings, generate_plate_with_own_settings,
     };
 
     /// Slices `objects` where they are, object `i` with `own[i]`.
@@ -1269,7 +1362,7 @@ mod tests {
         // Own settings that equal the plate's, or differ only in keys an
         // object cannot change, are no settings of its own.
         let same = Settings {
-            layer_height: 0.3,
+            brim_width: 7.0,
             ..settings.clone()
         };
         let (own, own_warnings) = slice(&objects, &[Some(same), Some(settings.clone())], &settings);
@@ -1510,7 +1603,12 @@ mod tests {
             retract_restart_extra: 0.1,
             z_hop: 0.4,
             wipe_distance: 1.5,
+            xy_contour_compensation: -0.1,
+            xy_hole_compensation: 0.15,
             layer_height: 0.1,
+            adaptive_layers: true,
+            adaptive_layer_quality: 50.0,
+            layer_height_max_change: 20.0,
             brim_width: 5.0,
             first_layer_speed: 10.0,
             travel_speed: 100.0,
@@ -1540,6 +1638,7 @@ mod tests {
             ("sparse_infill_density", "35%"),
             ("wall_loops", "5"),
             ("layer_height", "0.1"),
+            ("brim_width", "3"),
             ("support_type", "tree(auto)"),
             ("top_shell_layers", "-3"),
             ("fan_max_speed", "40"),
@@ -1556,14 +1655,16 @@ mod tests {
         assert_eq!(own.fan_speed, 40.0);
         assert_eq!(own.flow_ratio, 0.95);
         assert_eq!(own.retraction_length, 1.5);
-        assert_eq!(own.layer_height, Settings::default().layer_height);
+        // The layer height of an object is taken too, the brim is not.
+        assert_eq!(own.layer_height, 0.1);
+        assert_eq!(own.brim_width, Settings::default().brim_width);
         let mut keys: Vec<&str> = skipped.iter().map(|(key, _)| key.as_str()).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["layer_height", "support_type", "top_shell_layers"]);
+        assert_eq!(keys, ["brim_width", "support_type", "top_shell_layers"]);
         assert!(
             skipped
                 .iter()
-                .any(|(key, reason)| key == "layer_height" && reason.contains("per object"))
+                .any(|(key, reason)| key == "brim_width" && reason.contains("per object"))
         );
     }
 
@@ -1574,10 +1675,10 @@ mod tests {
             infill_density: 100.0,
             ..Settings::default()
         };
-        // Only the keys of an object count: another layer height is the
-        // plate's settings again.
+        // Only the keys of an object count: another brim is the plate's
+        // settings again.
         let thin = Settings {
-            layer_height: 0.1,
+            brim_width: 5.0,
             ..Settings::default()
         };
         let own = [None, Some(dense.clone()), Some(thin), Some(dense)];
@@ -1880,16 +1981,46 @@ mod tests {
         assert!(layers[count - 10..].iter().all(solid));
         assert!(kinds(&layers[count - 11], true).contains(&PathKind::SparseInfill));
 
-        // On a plate of two the range of one object reaches the other too,
-        // and says so; the same range on both does not.
+        // On a plate of two the range of one object sets only its own
+        // layers: both print together on the layers of either, every object
+        // only on its own, with lines as thick as its own layers.
         let objects = [cube(20.0), cube(140.0)];
         let (two, warnings) = slice_ranges(&objects, &[vec![], vec![thin.clone()]], &settings);
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
         assert_eq!(two.layers.len(), layers.len());
+        let mut left_layers = 0;
+        for (layer, alone) in two.layers.iter().zip(layers) {
+            assert!((layer.z - alone.z).abs() < 1e-9);
+            assert!((layer.height - alone.height).abs() < 1e-9);
+            let left = layer.paths.iter().filter(|p| p.points[0][0] < 100.0);
+            let right = layer.paths.iter().filter(|p| p.points[0][0] > 100.0);
+            assert!(right.clone().all(|p| p.height.is_none()));
+            assert!(right.count() > 0);
+            let mut left = left.peekable();
+            if left.peek().is_some() {
+                left_layers += 1;
+                // Every 0.2 mm, on the thin layers 0.2 mm thick.
+                assert!((layer.z / 0.2 - (layer.z / 0.2).round()).abs() < 1e-6);
+                for path in left {
+                    let wanted = (layer.height < 0.15).then_some(0.2);
+                    assert_eq!(path.height.map(|h| (h * 1e6).round() / 1e6), wanted);
+                }
+            }
+        }
+        assert_eq!(left_layers, plain.layers.len());
+        // With a raft under both they share the layers, and the range of
+        // one reaches the other, which is reported.
+        let raft = Settings {
+            raft_layers: 2,
+            ..settings.clone()
+        };
+        let (_, warnings) = slice_ranges(&objects, &[vec![], vec![thin.clone()]], &raft);
         assert!(
             warnings
                 .codes()
                 .contains(&"slicing.range_layer_height_plate")
         );
+        // The same range on both is one stack of layers.
         let both = [vec![thin.clone()], vec![thin.clone()]];
         let (_, warnings) = slice_ranges(&objects, &both, &settings);
         assert!(
@@ -1929,6 +2060,148 @@ mod tests {
             }
         }
         assert!(layers.len() < plain.layers.len() + 100);
+    }
+
+    /// The smallest and largest X of the outer walls of `layer` left of
+    /// X = 100 (the first object) or right of it (the second).
+    fn outer_x(layer: &Layer, left: bool) -> (f64, f64) {
+        layer
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::OuterWall && (p.points[0][0] < 100.0) == left)
+            .flat_map(|p| p.points.iter())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p[0]), b.max(p[0]))
+            })
+    }
+
+    #[test]
+    fn objects_and_ranges_take_their_own_xy_compensation() {
+        let settings = Settings {
+            skirt_loops: 0,
+            ..Settings::default()
+        };
+        let objects = [cube(20.0), cube(140.0)];
+        let (plain, _) = slice(&objects, &[], &settings);
+        let shrunk = Settings {
+            xy_contour_compensation: -0.2,
+            ..settings.clone()
+        };
+        let (own, _) = slice(&objects, &[None, Some(shrunk.clone())], &settings);
+        assert_eq!(own.layers.len(), plain.layers.len());
+        for index in [5, 50, 90] {
+            let (before, after) = (&plain.layers[index], &own.layers[index]);
+            assert_eq!(outer_x(before, true), outer_x(after, true));
+            let (a, b) = outer_x(before, false);
+            let (c, d) = outer_x(after, false);
+            assert!(
+                (c - a - 0.2).abs() < 1e-3 && (b - d - 0.2).abs() < 1e-3,
+                "{a} {b} {c} {d}"
+            );
+        }
+        // The same on both is the plate's.
+        let (both, _) = slice(
+            &objects,
+            &[Some(shrunk.clone()), Some(shrunk.clone())],
+            &settings,
+        );
+        let (plate, _) = slice(&objects, &[], &shrunk);
+        assert_eq!(both, plate);
+        // A range grows the layers whose middle lies in it.
+        let grown = range(10.0, 15.0, &settings, "xy_contour_compensation = 0.3");
+        let (ranged, _) = slice_ranges(&objects[..1], &[vec![grown]], &settings);
+        let (alone, _) = slice(&objects[..1], &[], &settings);
+        for (layer, before) in ranged.layers.iter().zip(&alone.layers).skip(1) {
+            let (a, b) = outer_x(before, true);
+            let (c, d) = outer_x(layer, true);
+            let wanted = if (10.0..15.0).contains(&middle(layer)) {
+                0.3
+            } else {
+                0.0
+            };
+            assert!(
+                (a - c - wanted).abs() < 1e-3 && (d - b - wanted).abs() < 1e-3,
+                "{}",
+                layer.z
+            );
+        }
+    }
+
+    #[test]
+    fn objects_with_their_own_layer_height_print_next_to_others() {
+        let settings = Settings {
+            skirt_loops: 1,
+            ..Settings::default()
+        };
+        let objects = [cube(20.0), cube(140.0)];
+        let thin = Settings {
+            layer_height: 0.1,
+            ..settings.clone()
+        };
+        let (plain, _) = slice(&objects[..1], &[], &settings);
+        let (two, warnings) = slice(&objects, &[None, Some(thin.clone())], &settings);
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        // The second sets the printed layers: 0.2 mm, then every 0.1 mm.
+        assert_eq!(two.layers.len(), 1 + 198);
+        let mut left: f64 = 0.0;
+        let mut left_layers = Vec::new();
+        for layer in &two.layers {
+            let paths: Vec<&Path> = layer
+                .paths
+                .iter()
+                .filter(|p| p.kind != PathKind::Skirt && p.points[0][0] < 100.0)
+                .collect();
+            if let Some(first) = paths.first() {
+                // Every object prints on its own layers, with lines as thick
+                // as they are.
+                let thick = first.height.unwrap_or(layer.height);
+                assert!(
+                    paths
+                        .iter()
+                        .all(|p| p.height.unwrap_or(layer.height) == thick)
+                );
+                left += thick;
+                left_layers.push(layer.z);
+            }
+            assert!(layer.paths.iter().any(|p| p.points[0][0] > 100.0));
+        }
+        assert!((left - 20.0).abs() < 1e-6, "{left}");
+        let alone: Vec<f64> = plain.layers.iter().map(|l| l.z).collect();
+        assert_eq!(left_layers.len(), alone.len());
+        for (a, b) in left_layers.iter().zip(&alone) {
+            assert!((a - b).abs() < 1e-6);
+        }
+        // The skirt goes once around both.
+        let skirt: Vec<&Path> = two.layers[0]
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::Skirt)
+            .collect();
+        assert_eq!(skirt.len(), 1);
+        let xs = skirt[0].points.iter().map(|p| p[0]);
+        let (low, high) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+            (a.min(x), b.max(x))
+        });
+        assert!(low < 20.0 && high > 160.0, "{low} {high}");
+        // With several extruders they share the layers of the plate.
+        let several = Settings {
+            extruder_count: 2,
+            ..settings.clone()
+        };
+        let (shared, warnings) = slice(&objects, &[None, Some(thin.clone())], &several);
+        assert!(
+            warnings
+                .codes()
+                .contains(&"slicing.object_layer_height_plate")
+        );
+        assert_eq!(shared.layers.len(), plain.layers.len());
+        // Printed one after the other, the second has its own layers.
+        let sequential = Settings {
+            sequential_print: true,
+            ..settings.clone()
+        };
+        let (apart, _) = slice(&objects, &[None, Some(thin)], &sequential);
+        assert_eq!(apart.layers.len(), plain.layers.len() + 1 + 198);
     }
 
     #[test]
@@ -1975,15 +2248,21 @@ layer_height = 0.1";
             range_settings(&object, &range).travel_speed,
             object.travel_speed
         );
-        // Every key of an object may be set per range, and the layer height.
+        // Every key of an object may be set per range but adaptive layers
+        // and their limits.
+        let adaptive = [
+            "adaptive_layers",
+            "adaptive_layer_quality",
+            "layer_height_max_change",
+        ];
         for key in RANGE_SETTINGS {
-            assert!(
-                OBJECT_SETTINGS.contains(key) || *key == "layer_height",
-                "{key}"
-            );
+            assert!(OBJECT_SETTINGS.contains(key), "{key}");
         }
         for key in OBJECT_SETTINGS {
-            assert!(RANGE_SETTINGS.contains(key), "{key}");
+            assert!(
+                RANGE_SETTINGS.contains(key) != adaptive.contains(key),
+                "{key}"
+            );
         }
         assert!(range.contains(10.0) && range.contains(19.99) && !range.contains(20.0));
     }

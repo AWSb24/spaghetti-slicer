@@ -60,17 +60,18 @@ enum Command {
         set: Vec<String>,
         /// Settings file in TOML format for object N only (1 is the first
         /// model file), layered over the plate's settings; it may only set
-        /// walls, seam, top and bottom layers, infill, supports and the
-        /// speeds of walls, infill, bridges, overhangs and ironing. May be given
-        /// several times, also for the same object
+        /// walls, seam, top and bottom layers, infill, supports, XY
+        /// compensation, the layer height and adaptive layers, and the
+        /// speeds of walls, infill, bridges, overhangs and ironing. May be
+        /// given several times, also for the same object
         #[arg(long = "object", value_name = "N:FILE")]
         object: Vec<String>,
         /// Settings file in TOML format for the layers whose middle lies
         /// from Z1 up to (not including) Z2 millimetres above the bed, of
         /// object N only (1 is the first model file) or, without N, of
         /// every object; layered over the object's settings. It may only
-        /// set walls, seam, top and bottom layers, infill and supports. May
-        /// be given several times
+        /// set walls, seam, top and bottom layers, infill, supports, XY
+        /// compensation and the layer height. May be given several times
         #[arg(long = "range", value_name = "[N:]Z1-Z2:FILE")]
         range: Vec<String>,
         /// Modifier of object N (1 is the first model file): MESH (STL or

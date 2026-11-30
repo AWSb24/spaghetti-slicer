@@ -359,13 +359,13 @@ async fn object_settings_are_checked() {
         &router,
         &[
             ("model", &stl),
-            ("object_settings_1", b"wall_loops = 1\nlayer_height = 0.1"),
+            ("object_settings_1", b"wall_loops = 1\nbrim_width = 3"),
         ],
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "settings.not_per_object");
-    assert_eq!(body["error"]["context"]["key"], "layer_height");
+    assert_eq!(body["error"]["context"]["key"], "brim_width");
     assert_eq!(body["error"]["context"]["field"], "object_settings_1");
     assert!(
         body["error"]["context"]["allowed"]
@@ -605,7 +605,7 @@ fn orca_project(object_settings: bool) -> Vec<u8> {
     "made_up_setting": "7"
 }"#;
     let own = if object_settings {
-        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"layer_height\" value=\"0.1\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"wall_loops\" value=\"6\"/></part>"
+        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"brim_width\" value=\"3\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"wall_loops\" value=\"6\"/></part>"
     } else {
         ""
     };
@@ -672,7 +672,7 @@ async fn settings_stored_in_a_project_file_are_used_on_request() {
         .iter()
         .find(|w| w["code"] == "project.object_settings_skipped")
         .unwrap();
-    assert_eq!(object["context"]["keys"], "layer_height");
+    assert_eq!(object["context"]["keys"], "brim_width");
     assert!(object["message"].as_str().unwrap().contains("'Right'"));
     assert!(codes(&warnings).contains(&"project.modifier_settings_skipped".to_string()));
 
