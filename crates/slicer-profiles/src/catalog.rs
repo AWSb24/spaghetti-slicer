@@ -196,6 +196,7 @@ pub const MATERIAL_KEYS: &[&str] = &[
     "fan_speed",
     "fan_off_layers",
     "bridge_fan_speed",
+    "max_volumetric_speed",
 ];
 
 /// Settings keys a process profile sets.
@@ -344,8 +345,13 @@ pub struct Material {
     pub fan: f64,
     /// Layers printed without the fan.
     pub fan_off_layers: u32,
+    /// Most filament a standard hot end with a 0.4 mm nozzle melts, in
+    /// mm³/s: a typical value from filament makers' and hot end makers'
+    /// published figures, rounded down.
+    pub volumetric: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn m(
     name: &'static str,
     density: f64,
@@ -353,6 +359,7 @@ const fn m(
     bed: f64,
     fan: f64,
     fan_off_layers: u32,
+    volumetric: f64,
 ) -> Material {
     Material {
         name,
@@ -361,23 +368,24 @@ const fn m(
         bed,
         fan,
         fan_off_layers,
+        volumetric,
     }
 }
 
 /// Every material the assistant offers.
 #[rustfmt::skip]
 pub const MATERIALS: &[Material] = &[
-    m("PLA", 1.24, [210.0, 215.0], 60.0, 100.0, 1),
-    m("PLA-CF", 1.30, [220.0, 225.0], 60.0, 100.0, 1),
-    m("PETG", 1.27, [240.0, 245.0], 80.0, 50.0, 3),
-    m("PETG-CF", 1.30, [245.0, 250.0], 80.0, 40.0, 3),
-    m("ABS", 1.04, [250.0, 255.0], 100.0, 20.0, 3),
-    m("ASA", 1.07, [255.0, 260.0], 100.0, 20.0, 3),
-    m("TPU 95A", 1.21, [225.0, 230.0], 40.0, 60.0, 2),
-    m("PA", 1.14, [265.0, 270.0], 90.0, 0.0, 3),
-    m("PC", 1.20, [270.0, 275.0], 110.0, 0.0, 3),
-    m("HIPS", 1.04, [235.0, 240.0], 100.0, 20.0, 3),
-    m("PVA", 1.23, [200.0, 205.0], 60.0, 100.0, 1),
+    m("PLA", 1.24, [210.0, 215.0], 60.0, 100.0, 1, 15.0),
+    m("PLA-CF", 1.30, [220.0, 225.0], 60.0, 100.0, 1, 12.0),
+    m("PETG", 1.27, [240.0, 245.0], 80.0, 50.0, 3, 10.0),
+    m("PETG-CF", 1.30, [245.0, 250.0], 80.0, 40.0, 3, 8.0),
+    m("ABS", 1.04, [250.0, 255.0], 100.0, 20.0, 3, 12.0),
+    m("ASA", 1.07, [255.0, 260.0], 100.0, 20.0, 3, 12.0),
+    m("TPU 95A", 1.21, [225.0, 230.0], 40.0, 60.0, 2, 3.6),
+    m("PA", 1.14, [265.0, 270.0], 90.0, 0.0, 3, 8.0),
+    m("PC", 1.20, [270.0, 275.0], 110.0, 0.0, 3, 8.0),
+    m("HIPS", 1.04, [235.0, 240.0], 100.0, 20.0, 3, 10.0),
+    m("PVA", 1.23, [200.0, 205.0], 60.0, 100.0, 1, 4.0),
 ];
 
 impl Material {
@@ -403,6 +411,7 @@ impl Material {
             fan_speed: self.fan,
             fan_off_layers: self.fan_off_layers,
             bridge_fan_speed: self.fan.max(50.0),
+            max_volumetric_speed: self.volumetric,
             ..Settings::default()
         }
     }
@@ -552,6 +561,21 @@ mod tests {
             (0.12, 7, 5)
         );
         assert!(vendors().starts_with(&["Bambu Lab", "Prusa", "Creality"]));
+    }
+
+    #[test]
+    fn materials_limit_the_volumetric_speed() {
+        let limit = |id| {
+            let material = material_by_id(id).unwrap();
+            let settings = Settings::from_toml(&material.toml()).unwrap();
+            settings.max_volumetric_speed
+        };
+        assert_eq!(limit("generic-pla"), 15.0);
+        assert_eq!(limit("generic-petg"), 10.0);
+        assert_eq!(limit("generic-tpu-95a"), 3.6);
+        assert!(MATERIALS.iter().all(|m| m.volumetric > 0.0));
+        // Not part of the defaults, which the reference G-code uses.
+        assert_eq!(Settings::default().max_volumetric_speed, 0.0);
     }
 
     #[test]

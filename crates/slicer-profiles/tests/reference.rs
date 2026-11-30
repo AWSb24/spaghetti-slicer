@@ -113,7 +113,7 @@ fn settings_reference_is_current() {
                     "colours like `#FF8000,#202020`, one per extruder, empty for none".to_string()
                 }
                 "filament_type" => "kinds like `PLA,PETG`, one per extruder, empty for none".to_string(),
-                "filament_max_volumetric_speed" => {
+                "filament_max_volumetric_speed" | "filament_max_external_volumetric_speed" => {
                     "numbers from 0 to 1000 like `15,8`, one per extruder, empty for none".to_string()
                 }
                 "flush_volumes" => {
