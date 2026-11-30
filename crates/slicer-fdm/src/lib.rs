@@ -37,6 +37,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use slicer_core::medial;
 use slicer_core::polygon::{self, HatchDirection, distance};
 use slicer_core::slice::{slice_mesh, slice_mesh_reporting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
@@ -96,6 +97,14 @@ const DEGENERATE_HEIGHT: f64 = 1e-6;
 /// Narrowest region that a wall misses and that still gets a line along its
 /// middle, in line widths. Narrower regions stay empty.
 const MIN_THIN_WIDTH: f64 = 0.5;
+
+/// Spacing of the samples of a narrow region's outline for its medial
+/// axis, in line widths.
+const AXIS_SPACING: f64 = 0.25;
+
+/// Largest difference in width within one piece of a line along the middle
+/// of a narrow region, in line widths.
+const WIDTH_STEP: f64 = 0.1;
 
 /// Widest line along the middle of a narrow region, in line widths. Regions
 /// up to twice a line width wide get a single line instead of a wall loop
@@ -4903,118 +4912,94 @@ fn corner_loss(shapes: &Shapes, reach: f64) -> f64 {
     loss
 }
 
-/// Lines along the middle of the regions in `missed` that are at least
-/// [`MIN_THIN_WIDTH`] line widths wide and give a line at least one line
-/// width long, and the regions that got one. A region's lines are as wide
-/// as its area divided by their length (at most [`MAX_CENTRED_WIDTH`] line
-/// widths), so they
-/// deposit its volume.
-// ponytail: an approximate centre line, not a medial axis. A region is
-// shrunk by half the minimum width; one without holes is cut at its two
-// points farthest apart and its two sides are averaged, one with holes gets
-// a loop halfway between its outer contour and its holes. A branching
-// region (T, Y) gets a line along one side of the shrunk region instead,
-// into the branch and back; a grid of thin walls gets only its outer loop;
-// a region wider than a line in places still gets a single line.
+/// Lines along the middle of the regions in `missed` (their medial axis,
+/// see [`slicer_core::medial`]) where they are at least [`MIN_THIN_WIDTH`]
+/// line widths wide, branched where a region branches, and the regions that
+/// got one. Free-ended lines shorter than a line width are dropped. A line
+/// is as wide as the region round it (twice its distance to the outline),
+/// in pieces whose widths differ by up to [`WIDTH_STEP`] line widths; all
+/// widths of a region are scaled so that its lines deposit its area, and
+/// none is wider than [`MAX_CENTRED_WIDTH`] line widths.
 fn centre_lines(missed: Shapes, width: f64) -> (Vec<CentreLine>, Shapes) {
     let least = MIN_THIN_WIDTH * width;
     let mut lines = Vec::new();
     let mut regions = Vec::new();
     for region in polygon::clean(missed, least * width, 0.0) {
-        let region = vec![region];
-        let mut found: Vec<(Vec<Point>, bool)> = Vec::new();
-        for core in polygon::offset(&region, -0.5 * least) {
-            if core.len() > 1 {
-                // In a thin band, area over the length of all contours is
-                // half its width.
-                let contour_length: f64 = core.iter().map(|c| line_length(c, true)).sum();
-                let half = polygon::area(std::slice::from_ref(&core)) / contour_length;
-                let outline = vec![vec![core[0].clone()]];
-                for shape in polygon::offset(&outline, -half) {
-                    found.push((polygon::simplify(&shape[0], PATH_RESOLUTION), true));
-                }
-            } else {
-                let outline = polygon::simplify(&core[0], PATH_RESOLUTION);
-                found.push((midline(&outline, &region), false));
-            }
-        }
-        found.retain(|(points, closed)| line_length(points, *closed) >= width);
-        let length: f64 = found
+        let axis = medial::medial_axis(&region, AXIS_SPACING * width, 0.5 * least, width);
+        let found: Vec<CentreLine> = axis
             .iter()
-            .map(|(p, closed)| line_length(p, *closed))
+            .flat_map(|line| width_pieces(line, WIDTH_STEP * width))
+            .collect();
+        let deposit: f64 = found
+            .iter()
+            .map(|(points, closed, w)| line_length(points, *closed) * w)
             .sum();
-        if length > 0.0 {
-            let line_width = (polygon::area(&region) / length).min(MAX_CENTRED_WIDTH * width);
-            lines.extend(found.into_iter().map(|(p, closed)| (p, closed, line_width)));
-            regions.extend(region);
+        if deposit > 0.0 {
+            let scale = polygon::area(std::slice::from_ref(&region)) / deposit;
+            let widest = MAX_CENTRED_WIDTH * width;
+            lines.extend(
+                found
+                    .into_iter()
+                    .map(|(points, closed, w)| (points, closed, (w * scale).min(widest))),
+            );
+            regions.push(region);
         }
     }
     (lines, regions)
 }
 
-/// Middle line of a strip given by its outline: the outline is cut at its
-/// two points farthest apart (found by two sweeps), and its two sides are
-/// averaged at equal shares of their length. Where the average leaves
-/// `region`, the strip branches, and the longer side is used instead.
-fn midline(outline: &[Point], region: &Shapes) -> Vec<Point> {
-    let n = outline.len();
-    let farthest = |from: Point| {
-        (0..n)
-            .max_by(|&i, &j| distance(from, outline[i]).total_cmp(&distance(from, outline[j])))
-            .unwrap_or(0)
-    };
-    let (Some(&start), true) = (outline.first(), n > 2) else {
-        return outline.to_vec();
-    };
-    let a = farthest(start);
-    let b = farthest(outline[a]);
-    let steps = (b + n - a) % n;
-    let one: Vec<Point> = (0..=steps).map(|i| outline[(a + i) % n]).collect();
-    let other: Vec<Point> = (0..=n - steps).map(|i| outline[(a + n - i) % n]).collect();
-    // Position along a side, from 0 at its start to 1 at its end.
-    let shares = |side: &[Point]| {
-        let mut run = vec![0.0];
-        for pair in side.windows(2) {
-            run.push(run[run.len() - 1] + distance(pair[0], pair[1]));
-        }
-        let total = run[run.len() - 1];
-        if total > 0.0 {
-            run.iter_mut().for_each(|s| *s /= total);
-        }
-        run
-    };
-    let (s1, s2) = (shares(&one), shares(&other));
-    let at = |side: &[Point], s: &[f64], t: f64| {
-        let i = s.partition_point(|&x| x < t).clamp(1, side.len() - 1);
-        let span = s[i] - s[i - 1];
-        let f = if span > 0.0 {
-            ((t - s[i - 1]) / span).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (p, q) = (side[i - 1], side[i]);
-        [p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])]
-    };
-    let mut ts: Vec<f64> = s1.iter().chain(&s2).copied().collect();
-    ts.sort_by(f64::total_cmp);
-    ts.dedup_by(|x, y| *x - *y < 1e-9);
-    let middle: Vec<Point> = ts
-        .iter()
-        .map(|&t| {
-            let (p, q) = (at(&one, &s1, t), at(&other, &s2, t));
-            [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]
-        })
-        .collect();
-    if middle
-        .windows(2)
-        .all(|w| polygon::segment_inside(region, w[0], w[1]))
-    {
-        middle
-    } else if line_length(&one, false) >= line_length(&other, false) {
-        one
-    } else {
-        other
+/// An axis line in pieces of about the same width, each thinned out: a
+/// piece ends where the widths along it (twice the radii) would differ by
+/// more than `step`, and is as wide as their mean along its length.
+fn width_pieces(line: &medial::AxisLine, step: f64) -> Vec<CentreLine> {
+    let mut points = line.points.clone();
+    let mut radii = line.radii.clone();
+    if line.closed {
+        points.push(points[0]);
+        radii.push(radii[0]);
     }
+    let segments = points.len() - 1;
+    let widths: Vec<f64> = (0..segments).map(|i| radii[i] + radii[i + 1]).collect();
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in 0..=segments {
+        let ends = i == segments || (i > start && widths[i].max(high) - widths[i].min(low) > step);
+        if ends {
+            let (mut length, mut sum) = (0.0, 0.0);
+            for k in start..i {
+                let d = distance(points[k], points[k + 1]);
+                length += d;
+                sum += d * widths[k];
+            }
+            let mean = if length > 0.0 {
+                sum / length
+            } else {
+                widths[start]
+            };
+            pieces.push((points[start..=i].to_vec(), mean));
+            start = i;
+            (low, high) = (f64::INFINITY, f64::NEG_INFINITY);
+        }
+        if i < segments {
+            (low, high) = (low.min(widths[i]), high.max(widths[i]));
+        }
+    }
+    if line.closed && pieces.len() == 1 {
+        let (_, mean) = pieces[0];
+        let points = polygon::simplify(&line.points, PATH_RESOLUTION);
+        return vec![(points, true, mean)];
+    }
+    pieces
+        .into_iter()
+        .map(|(points, mean)| {
+            (
+                polygon::simplify_open(&points, PATH_RESOLUTION),
+                false,
+                mean,
+            )
+        })
+        .collect()
 }
 
 /// The rearmost of the points that `allowed` lets through (largest Y, then
@@ -8549,6 +8534,132 @@ mod tests {
         }
     }
 
+    /// A rectangle `width` wide round the segment from `a` to `b`.
+    fn strip(a: Point, b: Point, width: f64) -> Contour {
+        let d = distance(a, b);
+        let (nx, ny) = (
+            -(b[1] - a[1]) / d * width / 2.0,
+            (b[0] - a[0]) / d * width / 2.0,
+        );
+        vec![
+            [a[0] - nx, a[1] - ny],
+            [b[0] - nx, b[1] - ny],
+            [b[0] + nx, b[1] + ny],
+            [a[0] + nx, a[1] + ny],
+        ]
+    }
+
+    /// Y, T and X of strips `width` wide and 8 mm long, meeting at the
+    /// origin, with the number of their arms.
+    fn branching_shapes(width: f64) -> Vec<(Shapes, usize)> {
+        let s = std::f64::consts::FRAC_1_SQRT_2 * 8.0;
+        let join = |strips: &[Contour]| {
+            strips.iter().fold(Vec::new(), |shapes, strip| {
+                polygon::union(&shapes, &polygon::from_loops(std::slice::from_ref(strip)))
+            })
+        };
+        vec![
+            (
+                join(&[
+                    strip([0.0, 0.0], [0.0, -8.0], width),
+                    strip([0.0, 0.0], [s, s], width),
+                    strip([0.0, 0.0], [-s, s], width),
+                ]),
+                3,
+            ),
+            (
+                join(&[
+                    strip([-8.0, 0.0], [8.0, 0.0], width),
+                    strip([0.0, 0.0], [0.0, -8.0], width),
+                ]),
+                3,
+            ),
+            (
+                join(&[
+                    strip([-8.0, 0.0], [8.0, 0.0], width),
+                    strip([0.0, -8.0], [0.0, 8.0], width),
+                ]),
+                4,
+            ),
+        ]
+    }
+
+    /// The points where three or more of `lines` end.
+    fn forks(lines: &[(Vec<Point>, bool)]) -> Vec<Point> {
+        let ends: Vec<Point> = lines
+            .iter()
+            .filter(|(_, closed)| !closed)
+            .flat_map(|(p, _)| [p[0], p[p.len() - 1]])
+            .collect();
+        let mut forks: Vec<Point> = ends
+            .iter()
+            .filter(|p| ends.iter().filter(|q| q == p).count() >= 3)
+            .copied()
+            .collect();
+        forks.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        forks.dedup();
+        forks
+    }
+
+    #[test]
+    fn branching_regions_get_branched_lines() {
+        let width = 0.45;
+        for thickness in [0.4, 0.6, 0.8] {
+            for (shape, arms) in branching_shapes(thickness) {
+                let (lines, regions) = centre_lines(shape.clone(), width);
+                assert_eq!(regions.len(), 1);
+                // Every arm has its line, which may change width on the way;
+                // all of them meet in one point.
+                let ends: Vec<(Vec<Point>, bool)> =
+                    lines.iter().map(|(p, c, _)| (p.clone(), *c)).collect();
+                let forks = forks(&ends);
+                let [fork] = forks.as_slice() else {
+                    panic!("{thickness}: forks {forks:?}");
+                };
+                let at_fork = lines
+                    .iter()
+                    .filter(|(p, _, _)| p[0] == *fork || p[p.len() - 1] == *fork)
+                    .count();
+                assert_eq!(at_fork, arms, "{thickness}");
+                assert!(distance(*fork, [0.0, 0.0]) < 0.2 * thickness, "{fork:?}");
+                let total: f64 = lines.iter().map(|(p, c, _)| line_length(p, *c)).sum();
+                assert!(total > arms as f64 * 7.5, "{thickness}: {total}");
+                // Along the arms, as wide as the region.
+                for (points, _, w) in &lines {
+                    if line_length(points, false) > 4.0 {
+                        assert!((w - thickness).abs() < 0.03, "{thickness}: {w}");
+                    }
+                }
+                let deposit: f64 = lines.iter().map(|(p, c, w)| line_length(p, *c) * w).sum();
+                let ratio = deposit / polygon::area(&shape);
+                assert!((ratio - 1.0).abs() < 0.01, "{thickness}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn branching_thin_wall_prints_branched() {
+        // A Y of 0.6 mm walls, 2 mm high.
+        let (shapes, _) = branching_shapes(0.6).remove(0);
+        let contour = shapes[0][0].clone();
+        let area = polygon::area(&shapes);
+        let mesh = slicer_core::primitives::extrude(&contour, [0.0, 0.0], 2.0, 1, 0.0);
+        let settings = Settings::default();
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        for layer in &toolpaths.layers[1..] {
+            let lines: Vec<(Vec<Point>, bool)> = layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::OuterWall)
+                .map(|p| (p.points.clone(), p.closed))
+                .collect();
+            assert!(lines.len() >= 3 && lines.iter().all(|(_, closed)| !closed));
+            assert_eq!(forks(&lines).len(), 1, "z {}", layer.z);
+            let ratio = deposited_area(layer, &settings) / area;
+            assert!((ratio - 1.0).abs() < 0.02, "z {}: {ratio}", layer.z);
+        }
+    }
+
     #[test]
     fn fuzzy_skin_roughens_the_outer_wall_only() {
         let mesh = Mesh::cuboid(20.0, 20.0, 1.0);
@@ -8640,7 +8751,11 @@ mod tests {
                 let [line] = lines.as_slice() else {
                     panic!("{thickness} z {}: {} lines", layer.z, lines.len());
                 };
-                assert!(!line.closed && line.length() > 19.0, "{}", line.length());
+                // It ends where the region gets narrower than half a line
+                // width, a quarter width before the end of the region.
+                let length = 20.0 - if kind == PathKind::GapFill { 0.9 } else { 0.0 };
+                let short = length - line.length();
+                assert!(!line.closed && (0.2..0.25).contains(&short), "{short}");
                 let width = line.width.unwrap();
                 assert!(width > settings.line_width, "{thickness}: {width}");
                 let ratio = deposited_area(layer, &settings) / (20.0 * thickness);
@@ -8682,7 +8797,14 @@ mod tests {
                 .filter(|p| p.kind == PathKind::OuterWall && p.width.is_some())
                 .collect();
             let [tab] = tab.as_slice() else {
-                panic!("z {}: {} tab lines", layer.z, tab.len());
+                panic!(
+                    "z {}: {} tab lines {:?}",
+                    layer.z,
+                    tab.len(),
+                    tab.iter()
+                        .map(|p| (p.points.clone(), p.width))
+                        .collect::<Vec<_>>()
+                );
             };
             // The tab spans Y 110 to 110.65 on the bed.
             assert!(tab.points.iter().all(|p| p[1] > 109.9 && p[1] < 110.75));
