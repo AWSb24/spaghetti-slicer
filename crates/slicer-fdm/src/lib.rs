@@ -1468,10 +1468,30 @@ pub fn generate_plate_with_own_settings(
             .map(|(area, _)| support_travel_area(area, &slices[index], settings));
         let support = support.as_ref();
         let flags = travels_inside(&layers[index], &slices[index], support);
+        // Where the layer below ended, for the travel to the first path of
+        // this one; not in vase mode, where the outer wall rises from there.
+        let entry = index
+            .checked_sub(1)
+            .filter(|&below| !layers[below].spiral && !layers[index].spiral)
+            .and_then(|below| {
+                layers[below]
+                    .paths
+                    .iter()
+                    .rev()
+                    .find(|p| !p.points.is_empty())
+            })
+            .and_then(|last| Some((*path_end(last)?, last.extruder)));
         // Without `avoid_crossing_walls` only the travels between support
         // pieces go round (over supports and model), to save retractions.
         let routes = if settings.avoid_crossing_walls || support.is_some() {
-            combed(&layers[index], &slices[index], support, &flags, settings)
+            combed(
+                &layers[index],
+                &slices[index],
+                support,
+                &flags,
+                entry,
+                settings,
+            )
         } else {
             Vec::new()
         };
@@ -2072,31 +2092,39 @@ fn purge_fill(
 /// another goes round inside that instead. Without `avoid_crossing_walls`
 /// only travels from one support piece to another are routed, and only
 /// where the way round stays inside and is longer than the straight line
-/// by no more than [`retraction_travel`].
+/// by no more than [`retraction_travel`]. With `avoid_crossing_walls` the
+/// travel to the first path from `entry` (where the layer below ended and
+/// with which extruder) goes round inside this layer's outline the same
+/// way.
 fn combed(
     layer: &Layer,
     slice: &Shapes,
     support: Option<&Shapes>,
     inside: &[bool],
+    entry: Option<(Point, u32)>,
     settings: &Settings,
 ) -> Vec<Option<(Vec<Point>, bool)>> {
     let region = settings
         .avoid_crossing_walls
         .then(|| polygon::offset(slice, -0.25 * settings.line_width));
-    let mut routes = vec![None];
+    let clearance = settings.line_width;
+    // The layer change: up first, then over the new layer.
+    let first = match (&region, entry, layer.paths.first()) {
+        (Some(region), Some((from, extruder)), Some(path)) if path.extruder == extruder => path
+            .points
+            .first()
+            .and_then(|&to| comb::route(region, from, to, clearance)),
+        _ => None,
+    };
+    let mut routes = vec![first];
     for (index, pair) in layer.paths.windows(2).enumerate() {
         let (previous, path) = (&pair[0], &pair[1]);
-        let from = if previous.closed {
-            previous.points.first()
-        } else {
-            previous.points.last()
-        };
+        let from = path_end(previous);
         let route = match (from, path.points.first()) {
             (Some(&from), Some(&to))
                 if !inside[index + 1] && previous.extruder == path.extruder =>
             {
                 let pieces = previous.kind == PathKind::Support && path.kind == PathKind::Support;
-                let clearance = settings.line_width;
                 match support {
                     Some(area) if pieces && settings.avoid_crossing_walls => {
                         comb::route(area, from, to, clearance)
@@ -2122,6 +2150,16 @@ fn combed(
         routes.push(route);
     }
     routes
+}
+
+/// Where the nozzle stands after printing `path`: back at its start if it
+/// is closed.
+fn path_end(path: &Path) -> Option<&Point> {
+    if path.closed {
+        path.points.first()
+    } else {
+        path.points.last()
+    }
 }
 
 /// Indices of the closed walls among `paths` that hang over the edge of
@@ -6111,6 +6149,78 @@ mod tests {
                 .filter(|w| distance(w[0].points[0], w[1].points[0]) > 20.0)
                 .all(|w| !w[1].travel_inside)
         );
+    }
+
+    #[test]
+    fn layer_changes_go_round_the_hole_with_avoid_crossing_walls() {
+        // A 30 mm square tube with a 10 mm hole.
+        let mut tube = Mesh::cuboid(30.0, 30.0, 3.0);
+        let mut hole = Mesh::cuboid(10.0, 10.0, 3.0);
+        hole.translate([10.0, 10.0, 0.0]);
+        hole.flip();
+        tube.merge(&hole);
+        let mut settings = Settings {
+            skirt_loops: 0,
+            ..Settings::default()
+        };
+        let plain = generate(&tube, &settings).unwrap();
+        settings.avoid_crossing_walls = true;
+        let combing = generate(&tube, &settings).unwrap();
+        // The middle of the tube, from its outer walls.
+        let all: Vec<Point> = combing.layers[1]
+            .paths
+            .iter()
+            .flat_map(|p| p.points.iter().copied())
+            .collect();
+        let middle = |axis: usize| {
+            let low = all.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+            let high = all
+                .iter()
+                .map(|p| p[axis])
+                .fold(f64::NEG_INFINITY, f64::max);
+            (low + high) / 2.0
+        };
+        let centre = [middle(0), middle(1)];
+        let over_hole = |a: Point, b: Point| {
+            (0..=50).any(|k| {
+                let t = f64::from(k) / 50.0;
+                let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                (p[0] - centre[0]).abs() < 4.9 && (p[1] - centre[1]).abs() < 4.9
+            })
+        };
+        // The travels from the end of each layer to the start of the next.
+        let changes = |toolpaths: &Toolpaths| -> Vec<(Point, Vec<Point>, Point, bool)> {
+            toolpaths
+                .layers
+                .windows(2)
+                .map(|w| {
+                    let last = w[0].paths.last().unwrap();
+                    let first = &w[1].paths[0];
+                    let from = *path_end(last).unwrap();
+                    (
+                        from,
+                        first.travel.clone(),
+                        first.points[0],
+                        first.travel_inside,
+                    )
+                })
+                .collect()
+        };
+        let crossing = |from: Point, via: &[Point], to: Point| {
+            let mut way = vec![from];
+            way.extend_from_slice(via);
+            way.push(to);
+            way.windows(2).any(|w| over_hole(w[0], w[1]))
+        };
+        let before = changes(&plain)
+            .iter()
+            .filter(|(from, via, to, _)| crossing(*from, via, *to))
+            .count();
+        assert!(before > 0, "the test needs layer changes over the hole");
+        for (from, via, to, inside) in changes(&combing) {
+            assert!(!crossing(from, &via, to), "{from:?} {via:?} {to:?}");
+            assert!(inside);
+        }
     }
 
     #[test]
