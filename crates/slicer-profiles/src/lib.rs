@@ -527,7 +527,8 @@ pub struct Settings {
     /// the model and its supports.
     pub raft_expansion: f64,
     /// Gap between the top of the raft and the first layer of the model,
-    /// so that the raft comes off.
+    /// so that the raft comes off. Ignored with `support_soluble`: the
+    /// model then lies right on the raft's top, which dissolves.
     pub raft_contact_distance: f64,
     /// How far the outline of the first layer is moved inwards, against
     /// the first layer squashing out wider than the model (elephant foot).
@@ -605,14 +606,15 @@ pub struct Settings {
     /// a support that lies under a surface is printed as interface too.
     /// Usually goes with `support_extruder` or `support_interface_extruder`.
     pub support_soluble: bool,
-    /// Extruder that prints the supports (counted from 1, like the
-    /// extruders of objects); 0 keeps the extruder that prints skirt and
-    /// brim, the lowest one the objects use. Only with more than one
-    /// extruder (`extruder_count`); a number above it is reported and
-    /// counts as 0.
+    /// Extruder that prints the supports and the lower layers of a raft
+    /// (counted from 1, like the extruders of objects); 0 keeps the
+    /// extruder that prints skirt and brim, the lowest one the objects
+    /// use. Only with more than one extruder (`extruder_count`); a number
+    /// above it is reported and counts as 0.
     pub support_extruder: u32,
-    /// Extruder that prints the dense support interface (counted from 1);
-    /// 0 takes the one of `support_extruder`. With an interface extruder of
+    /// Extruder that prints the dense support interface and the solid top
+    /// layers of a raft (counted from 1); 0 takes the one of
+    /// `support_extruder`. With an interface extruder of
     /// its own, the loop around a support that lies under a surface is
     /// printed as interface too, so that only the interface material
     /// touches the model there.
