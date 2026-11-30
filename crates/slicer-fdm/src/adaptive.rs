@@ -27,8 +27,17 @@ const EPSILON: f64 = 1e-6;
 /// The thickest layer the surface allows in every band of a model `height`
 /// tall standing on the bed, between `min_layer_height` and
 /// `max_layer_height`, and the heights of all its flat surfaces including
-/// its top, sorted.
-fn surface(mesh: &Mesh, height: f64, settings: &Settings) -> (Vec<f64>, Vec<f64>) {
+/// its top, sorted. With `gap` (the distance between supports and the
+/// surface they carry, see [`support_gap`]) also the heights that far
+/// below every flat surface facing down above the first layer, so that a
+/// layer ends there and the layers between the supports and the surface
+/// are exactly that thick.
+fn surface(
+    mesh: &Mesh,
+    height: f64,
+    settings: &Settings,
+    gap: Option<f64>,
+) -> (Vec<f64>, Vec<f64>) {
     let (thinnest, thickest) = (settings.min_layer_height, settings.max_layer_height);
     // The allowed step height; exactly `thinnest` at quality 100.
     let cusp = thinnest + (1.0 - settings.adaptive_layer_quality / 100.0) * (thickest - thinnest);
@@ -39,11 +48,18 @@ fn surface(mesh: &Mesh, height: f64, settings: &Settings) -> (Vec<f64>, Vec<f64>
         let [a, b, c] = triangle.map(|i| mesh.vertices[i as usize]);
         let low = a[2].min(b[2]).min(c[2]);
         let high = a[2].max(b[2]).max(c[2]);
+        let (u, v) = (sub(b, a), sub(c, a));
         if high - low < EPSILON {
             flats.push(low);
+            // Facing down: clockwise seen from above.
+            if let Some(gap) = gap
+                && u[0] * v[1] - u[1] * v[0] < 0.0
+                && low - gap > settings.first_layer_height + EPSILON
+            {
+                flats.push(low - gap);
+            }
             continue;
         }
-        let (u, v) = (sub(b, a), sub(c, a));
         let normal = [
             u[1] * v[2] - u[2] * v[1],
             u[2] * v[0] - u[0] * v[2],
@@ -69,6 +85,18 @@ fn surface(mesh: &Mesh, height: f64, settings: &Settings) -> (Vec<f64>, Vec<f64>
     (allowed, flats)
 }
 
+/// The distance between supports and the surface they carry that adaptive
+/// layers end below every flat surface facing down (see [`surface`]):
+/// `support_top_z_distance`, where the plate has `supports` and adaptive
+/// layers and the distance is at least `min_layer_height`, so that it can
+/// be a layer of its own. Otherwise the gap is a whole number of whatever
+/// layers lie there (see `gap_layers`).
+pub(crate) fn support_gap(settings: &Settings, supports: bool) -> Option<f64> {
+    let gap = settings.support_top_z_distance;
+    (supports && settings.adaptive_layers && gap > settings.min_layer_height - EPSILON)
+        .then_some(gap)
+}
+
 /// The thickest layer starting at `z` that is no thicker than `start` and
 /// than every band of `field` below `end` it reaches into allows.
 fn grow(field: &[f64], z: f64, start: f64, end: f64) -> f64 {
@@ -89,7 +117,12 @@ fn grow(field: &[f64], z: f64, start: f64, end: f64) -> f64 {
 // ponytail: a flat surface closer than `min_layer_height` above the start of
 // a layer is not hit; that layer straddles it. Thickness may jump from one
 // layer to the next; `smooth` limits that.
-pub(crate) fn plan(mesh: &Mesh, height: f64, settings: &Settings) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn plan(
+    mesh: &Mesh,
+    height: f64,
+    settings: &Settings,
+    gap: Option<f64>,
+) -> (Vec<f64>, Vec<f64>) {
     let (thinnest, thickest) = (settings.min_layer_height, settings.max_layer_height);
     let first = settings.first_layer_height;
     if first > height + EPSILON {
@@ -97,7 +130,7 @@ pub(crate) fn plan(mesh: &Mesh, height: f64, settings: &Settings) -> (Vec<f64>, 
     }
     // The thickest layer allowed in every band, and the heights of all flat
     // surfaces including the top of the model.
-    let (allowed, flats) = surface(mesh, height, settings);
+    let (allowed, flats) = surface(mesh, height, settings, gap);
 
     let (mut tops, mut heights) = (vec![first], vec![first]);
     let mut z = first;
@@ -215,15 +248,16 @@ pub(crate) fn ranged(
 // is not ended on. A stretch that cannot be filled within the limit (a
 // flat surface just more than `min_layer_height` above another with thin
 // layers around, or a bound just above another) first gets one layer less,
-// up to `max_layer_height` (with adaptive layers outside ranges); a flat
-// surface that still cannot be ended on is crossed. Below a bound or the
-// top come layers thinner than the lower bound, and as a last resort equal
-// layers, which may break the limit.
+// up to `max_layer_height` (with adaptive layers outside ranges); then
+// layers thinner than the lower bound, and as a last resort equal layers,
+// which may break the limit: below a flat surface as below a bound or the
+// top, so that the layers end on every flat surface they can reach.
 pub(crate) fn smooth(
     mesh: &Mesh,
     height: f64,
     settings: &Settings,
     ranges: &[(f64, f64, f64)],
+    gap: Option<f64>,
 ) -> (Vec<f64>, Vec<f64>) {
     let first = settings.first_layer_height;
     if first > height + EPSILON {
@@ -231,7 +265,7 @@ pub(crate) fn smooth(
     }
     let adaptive = settings.adaptive_layers;
     let (mut field, flats, mut thinnest) = if adaptive {
-        let (allowed, flats) = surface(mesh, height, settings);
+        let (allowed, flats) = surface(mesh, height, settings, gap);
         (allowed, flats, settings.min_layer_height)
     } else {
         let bands = (height / BAND) as usize + 1;
@@ -330,12 +364,7 @@ pub(crate) fn smooth(
         }
         let in_range = range_at(ranges, (start + end) / 2.0).is_some();
         let relaxed = (adaptive && !in_range).then_some(settings.max_layer_height);
-        // A flat surface the layers cannot end on within the limits is
-        // left out, and the layers go on to the next place they must end.
-        let flat = !must.contains(&end);
-        let Some(layers) = place(&upper, length, below, ratio, thinnest, relaxed, !flat) else {
-            continue;
-        };
+        let layers = place(&upper, length, below, ratio, thinnest, relaxed);
         let mut bottom = start;
         for (k, h) in layers.iter().enumerate() {
             let top = if k + 1 == layers.len() {
@@ -359,9 +388,8 @@ pub(crate) fn smooth(
 /// layer and the next and `floor` the thinnest layer wanted (only where
 /// `relaxed` is given; otherwise down to equal layers filling the stretch).
 /// Tries as many layers as `upper` and up to two more; then, where
-/// `relaxed` is given, one layer less, each up to `relaxed` thick. Where
-/// the layers `must` end on top of the stretch, then layers thinner than
-/// `floor`, and finally equal layers; otherwise `None`.
+/// `relaxed` is given, one layer less, each up to `relaxed` thick; then
+/// layers thinner than `floor`, and finally equal layers.
 fn place(
     upper: &[f64],
     length: f64,
@@ -369,10 +397,9 @@ fn place(
     ratio: Option<f64>,
     floor: f64,
     relaxed: Option<f64>,
-    must: bool,
-) -> Option<Vec<f64>> {
+) -> Vec<f64> {
     let Some(&last) = upper.last() else {
-        return Some(vec![length]);
+        return vec![length];
     };
     // Inside a range, or without adaptive layers, equal layers may be
     // thinner than `floor`, as without a limit.
@@ -387,7 +414,7 @@ fn place(
         let mut more = upper.to_vec();
         more.extend(std::iter::repeat_n(last, extra));
         if let Some(layers) = fit(&more, length, below, ratio, floor_of(more.len())) {
-            return Some(layers);
+            return layers;
         }
     }
     if let (Some(thickest), true) = (relaxed, upper.len() > 1) {
@@ -398,15 +425,12 @@ fn place(
             ratio,
             floor,
         );
-        if fewer.is_some() {
-            return fewer;
+        if let Some(layers) = fewer {
+            return layers;
         }
     }
-    if !must {
-        return None;
-    }
     if let Some(layers) = fit(upper, length, below, ratio, 0.0) {
-        return Some(layers);
+        return layers;
     }
     // Equal layers, one more or less than allowed where that keeps them
     // between the thinnest and the thickest, changing least from the layer
@@ -426,7 +450,7 @@ fn place(
             best = other;
         }
     }
-    Some(vec![length / best as f64; best])
+    vec![length / best as f64; best]
 }
 
 /// One layer for every entry of `upper`, no thicker than it and filling
@@ -518,6 +542,8 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]
@@ -592,7 +618,7 @@ mod tests {
         assert!(heights.windows(2).any(|p| p[0] / p[1] > 2.9));
         settings.layer_height_max_change = 20.0;
         let mesh = Mesh::cuboid(10.0, 10.0, 10.0);
-        let (tops, heights) = smooth(&mesh, 10.0, &settings, &ranges);
+        let (tops, heights) = smooth(&mesh, 10.0, &settings, &ranges, None);
         let most = check(&tops, &heights, 10.0, &[5.0, 5.25], 1.2);
         assert!(most > 1.15, "{most}");
         let mut bottom = 0.0;
@@ -621,7 +647,7 @@ mod tests {
             layer_height_max_change: 25.0,
             ..settings
         };
-        let (tops, heights) = smooth(&mesh, 10.0, &settings, &ranges);
+        let (tops, heights) = smooth(&mesh, 10.0, &settings, &ranges, None);
         check(&tops, &heights, 10.0, &[3.0, 3.05], 1.25);
         assert!(heights.iter().all(|&h| h > 0.04));
     }
@@ -634,7 +660,7 @@ mod tests {
             layer_height_max_change: 10.0,
             ..Settings::default()
         };
-        let (tops, heights) = smooth(&mesh, 30.0, &settings, &[]);
+        let (tops, heights) = smooth(&mesh, 30.0, &settings, &[], None);
         check(&tops, &heights, 30.0, &[], 1.1);
         for &h in &heights[1..] {
             assert!(h > 0.1 - 1e-9 && h < 0.3 + 1e-9, "{h}");
@@ -647,6 +673,7 @@ mod tests {
                 layer_height_max_change: 0.0,
                 ..settings.clone()
             },
+            None,
         );
         let jump = abrupt[1..]
             .windows(2)
@@ -658,7 +685,7 @@ mod tests {
             adaptive_layer_quality: 50.0,
             ..settings.clone()
         };
-        let (fewer, _) = smooth(&mesh, 30.0, &coarse, &[]);
+        let (fewer, _) = smooth(&mesh, 30.0, &coarse, &[], None);
         assert!(fewer.len() < tops.len(), "{} {}", fewer.len(), tops.len());
     }
 
@@ -673,7 +700,7 @@ mod tests {
         let ranges = [(4.0, 6.05, 0.1)];
         for change in [0.0, 20.0] {
             settings.layer_height_max_change = change;
-            let (tops, heights) = smooth(&mesh, 10.0, &settings, &ranges);
+            let (tops, heights) = smooth(&mesh, 10.0, &settings, &ranges, None);
             let ratio = if change > 0.0 { 1.2 } else { 3.0 + 1e-6 };
             check(&tops, &heights, 10.0, &[4.0, 6.05], ratio);
             let mut bottom = 0.0;
@@ -700,15 +727,100 @@ mod tests {
             adaptive_layers: true,
             ..Settings::default()
         };
-        let before = plan(&mesh, 30.0, &settings);
+        let before = plan(&mesh, 30.0, &settings, None);
         let coarse = Settings {
             adaptive_layer_quality: 0.0,
             ..settings
         };
-        let after = plan(&mesh, 30.0, &coarse);
+        let after = plan(&mesh, 30.0, &coarse, None);
         assert!(after.0.len() < before.0.len());
         // At quality 0 only the top makes thin layers.
         let count = after.1.len();
         assert!(after.1[1..count - 2].iter().all(|&h| h > 0.29));
+    }
+
+    /// Cuboids `[x, y, z0, z1]` stacked into one mesh, centred on X/Y 50.
+    fn stacked(parts: &[[f64; 4]]) -> Mesh {
+        let mut mesh = Mesh::default();
+        for &[x, y, low, high] in parts {
+            let mut part = Mesh::cuboid(x, y, high - low);
+            part.translate([50.0 - x / 2.0, 50.0 - y / 2.0, low]);
+            mesh.merge(&part);
+        }
+        mesh
+    }
+
+    #[test]
+    fn adaptive_layers_end_the_support_distance_below_surfaces_facing_down() {
+        // A column carrying a plate that reaches out: its underside faces
+        // down at 10 mm.
+        let mesh = stacked(&[[10.0, 10.0, 0.0, 12.0], [30.0, 10.0, 10.0, 12.0]]);
+        let settings = Settings {
+            adaptive_layers: true,
+            supports: true,
+            support_top_z_distance: 0.25,
+            ..Settings::default()
+        };
+        let gap = support_gap(&settings, true);
+        assert_eq!(gap, Some(0.25));
+        let ends = |tops: &[f64], z: f64| tops.iter().any(|&t| (t - z).abs() < 1e-9);
+        let (tops, heights) = plan(&mesh, 12.0, &settings, gap);
+        let (plain, _) = plan(&mesh, 12.0, &settings, None);
+        assert!(ends(&tops, 9.75) && ends(&tops, 10.0) && !ends(&plain, 9.75));
+        let at = tops.iter().position(|&t| (t - 10.0).abs() < 1e-9).unwrap();
+        assert!((heights[at] - 0.25).abs() < 1e-9);
+        let smooth_settings = Settings {
+            layer_height_max_change: 20.0,
+            ..settings.clone()
+        };
+        let (tops, heights) = smooth(&mesh, 12.0, &smooth_settings, &[], gap);
+        assert!(ends(&tops, 9.75) && ends(&tops, 10.0));
+        let at = tops.iter().position(|&t| (t - 10.0).abs() < 1e-9).unwrap();
+        assert!((heights[at] - 0.25).abs() < 1e-9);
+        // Without supports, or with a gap thinner than the thinnest layer,
+        // the layers are as before.
+        assert_eq!(support_gap(&settings, false), None);
+        let close = Settings {
+            support_top_z_distance: 0.05,
+            ..settings.clone()
+        };
+        assert_eq!(support_gap(&close, true), None);
+        let fixed = Settings {
+            adaptive_layers: false,
+            ..settings
+        };
+        assert_eq!(support_gap(&fixed, true), None);
+    }
+
+    #[test]
+    fn flat_surfaces_the_limit_cannot_reach_are_ended_on() {
+        // Steps 0.15 and 0.2 mm high: the layers below 5.35 mm cannot
+        // reach it within 20 % (it used to be crossed).
+        let mesh = stacked(&[
+            [30.0, 30.0, 0.0, 5.0],
+            [20.0, 20.0, 5.0, 5.15],
+            [10.0, 10.0, 5.15, 5.35],
+            [5.0, 5.0, 5.35, 8.0],
+        ]);
+        let settings = Settings {
+            adaptive_layers: true,
+            layer_height_max_change: 20.0,
+            ..Settings::default()
+        };
+        let (tops, heights) = smooth(&mesh, 8.0, &settings, &[], None);
+        for flat in [5.0, 5.15, 5.35, 8.0] {
+            assert!(tops.iter().any(|&t| (t - flat).abs() < 1e-9), "{flat}");
+        }
+        assert!((heights.iter().sum::<f64>() - 8.0).abs() < 1e-9);
+        assert!(
+            heights[1..]
+                .iter()
+                .all(|&h| h > 0.07 - 1e-9 && h < 0.3 + 1e-9)
+        );
+        // Up to there within the limit: 0.15 mm layers up to the steps.
+        let at = tops.iter().position(|&t| (t - 5.0).abs() < 1e-9).unwrap();
+        for pair in heights[1..=at].windows(2) {
+            assert!((pair[1] / pair[0]).max(pair[0] / pair[1]) < 1.2 + 1e-9);
+        }
     }
 }

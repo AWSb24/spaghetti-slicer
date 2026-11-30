@@ -13,6 +13,7 @@ pub mod preview;
 pub mod project;
 mod raft;
 mod sequential;
+mod stacks;
 mod support_volumes;
 mod tree;
 mod vase;
@@ -216,7 +217,9 @@ pub struct Path {
     pub width: Option<f64>,
     /// Height of the extruded line in millimetres where it differs from
     /// that of its layer: sparse infill combined over several layers (see
-    /// `Settings::infill_combination`), which gets their material.
+    /// `Settings::infill_combination`), which gets their material, and the
+    /// lines of objects with layers of their own printed next to others
+    /// (see [`generate_plate_with_own_settings`]).
     pub height: Option<f64>,
     /// Corners the travel to this path goes round, between the end of the
     /// previous path and the start of this one; empty for a straight move
@@ -583,10 +586,7 @@ pub fn generate_with_progress(
 /// objects go; [`arrange`] finds positions for [`Placement::AsGiven`].
 /// Objects whose outlines overlap seen from above are reported and printed
 /// as one.
-// ponytail: printed together, the objects share the layer heights of the
-// whole plate (`sequential_print` prints one after the other). Cutting the
-// mesh counts as one
-// part of the progress; reporting from inside `slice_mesh_reporting` is
+// ponytail: cutting the mesh counts as one part of the progress; reporting from inside `slice_mesh_reporting` is
 // the upgrade there.
 pub fn generate_plate(
     objects: &[Mesh],
@@ -624,8 +624,12 @@ pub fn generate_plate_with_progress(
 /// own settings `own[i]` where given: its walls, top and bottom shells,
 /// infill and whether it gets supports follow the keys in
 /// [`OBJECT_SETTINGS`] (see [`object_settings`]). All other settings of
-/// `own[i]` are ignored; layer heights, skirt, brim, the shape of supports,
-/// speeds and travel are those of `settings` for the whole plate. Objects
+/// `own[i]` are ignored; the first layer, skirt, brim, the shape of
+/// supports, speeds and travel are those of `settings` for the whole
+/// plate. Objects with layer settings of their own (`layer_height`,
+/// `adaptive_layers`, `adaptive_layer_quality`, `layer_height_max_change`)
+/// print with layers of their own (see
+/// [`generate_plate_with_own_settings`]). Objects
 /// without own settings, or with values equal to the plate's, print
 /// exactly as with [`generate_plate_with_progress`].
 ///
@@ -697,16 +701,30 @@ pub struct OwnSettings<'a> {
 /// out like the settings of objects.
 ///
 /// The layer height of a range (`layer_height`) sets the height of the
-/// layers of the whole plate between its bounds, since all objects share
-/// the layers: every stretch between the bounds of such ranges gets as few
-/// layers as are needed for none to be thicker than its layer height, all
-/// equally thick, so a layer never crosses a bound; above the last bound
-/// the layers are as without ranges. Where the objects of a plate do not
-/// share the same ranges with layer heights, `slicing.range_layer_height_plate`
-/// says that they reach the other objects too. With adaptive layers the
-/// ranges keep their layer height and the layers outside them are
-/// adaptive; `layer_height_max_change` spreads changes of the layer height
-/// over several layers.
+/// layers of its object between its bounds: every stretch between the
+/// bounds of such ranges gets as few layers as are needed for none to be
+/// thicker than its layer height, all equally thick, so a layer never
+/// crosses a bound; above the last bound the layers are as without
+/// ranges. With adaptive layers the ranges keep their layer height and the
+/// layers outside them are adaptive; `layer_height_max_change` spreads
+/// changes of the layer height over several layers.
+///
+/// Objects whose layers are planned differently (by their own layer
+/// settings, see [`generate_plate_with_object_settings`], or the layer
+/// heights of their ranges) print together with layers of their own: the
+/// objects of every such stack are generated as if they stood alone on the
+/// plate, and the layers of all stacks are merged by height. Every printed
+/// layer lies where some stack has a layer, and every object prints only
+/// on the layers of its own stack, with lines as thick as its own layers
+/// ([`Path::height`]); the first layer is the plate's for all. The skirt
+/// goes once around all objects; brim and supports are those of every
+/// stack. Where that cannot be done (a raft, several extruders, a draft
+/// shield, or objects of different stacks overlapping seen from above),
+/// all objects share the layers of the plate: the layer heights of ranges
+/// reach the other objects too (`slicing.range_layer_height_plate`) and
+/// the layer settings of objects are left out
+/// (`slicing.object_layer_height_plate`). XY compensation follows the
+/// objects and their ranges on every layer.
 ///
 /// Inside the modifiers `own.modifiers[i]` of object `i`, which are not
 /// printed, its layers print with the modifier's settings over those of
@@ -749,6 +767,99 @@ pub fn generate_plate_with_own_settings(
             progress,
         );
     }
+    if settings.spiral_vase {
+        // Vase mode leaves the settings of objects out.
+        return generate_together(
+            objects,
+            own,
+            placement,
+            settings,
+            diagnostics,
+            stop,
+            progress,
+            &[],
+        );
+    }
+    let stacks = objects::stacks(objects.len(), own.objects, own.ranges, settings);
+    let obstacle = match stacks.as_slice() {
+        [] | [_] => None,
+        _ => match stacks::obstacle(objects, &stacks, settings) {
+            None => {
+                return stacks::generate(
+                    objects,
+                    own,
+                    placement,
+                    settings,
+                    &stacks,
+                    diagnostics,
+                    stop,
+                    progress,
+                );
+            }
+            obstacle => obstacle,
+        },
+    };
+    // A single stack takes the layers of its objects; where several cannot
+    // be printed, all objects take the plate's (and its ranges with layer
+    // heights reach the whole plate).
+    let layers = match (stacks.as_slice(), obstacle) {
+        ([only], _) => &only.settings,
+        (_, Some(reason)) => {
+            if stacks
+                .iter()
+                .any(|stack| objects::with_layers(settings, &stack.settings) != *settings)
+            {
+                diagnostics.push(
+                    Diagnostic::warning(
+                        "slicing.object_layer_height_plate",
+                        format!(
+                            "objects with layer heights of their own cannot print with layers of their own on this plate ({reason}); all objects print with the layer heights of the plate"
+                        ),
+                    )
+                    .with("reason", reason),
+                );
+            }
+            settings
+        }
+        _ => settings,
+    };
+    let plate = objects::with_layers(settings, layers);
+    let own_objects: Vec<Option<Settings>> = own
+        .objects
+        .iter()
+        .map(|o| o.as_ref().map(|o| objects::with_layers(o, layers)))
+        .collect();
+    let own = OwnSettings {
+        objects: &own_objects,
+        ..own
+    };
+    generate_together(
+        objects,
+        own,
+        placement,
+        &plate,
+        diagnostics,
+        stop,
+        progress,
+        &[],
+    )
+}
+
+/// [`generate_plate_with_own_settings`] for objects that print together
+/// layer by layer, all with the layers of `settings`; with a skirt around
+/// the points `around` too (the first layers of objects printed with layers
+/// of their own, see [`stacks`]).
+#[allow(clippy::too_many_arguments)]
+fn generate_together(
+    objects: &[Mesh],
+    own: OwnSettings,
+    placement: Placement,
+    settings: &Settings,
+    diagnostics: &mut Diagnostics,
+    stop: &AtomicBool,
+    progress: &Progress,
+    around: &[Point],
+) -> Result<Toolpaths, FdmError> {
     let stopped = || stop.load(Ordering::Relaxed);
     let negative_list = own.negatives;
     // A raft takes the skirt and replaces brim and elephant foot
@@ -935,10 +1046,12 @@ pub fn generate_plate_with_own_settings(
     let ranged = !layer_ranges.is_empty();
     let smooth = settings.adaptive_layers && ranged
         || (settings.adaptive_layers || ranged) && settings.layer_height_max_change > 0.0;
+    // Adaptive layers end the support distance below surfaces facing down.
+    let gap = adaptive::support_gap(settings, any_supports || enforcing);
     let (tops, heights) = if smooth {
-        adaptive::smooth(&mesh, size[2], settings, &layer_ranges)
+        adaptive::smooth(&mesh, size[2], settings, &layer_ranges, gap)
     } else if settings.adaptive_layers {
-        adaptive::plan(&mesh, size[2], settings)
+        adaptive::plan(&mesh, size[2], settings, gap)
     } else if ranged {
         adaptive::ranged(size[2], settings, &layer_ranges)
     } else {
@@ -972,17 +1085,24 @@ pub fn generate_plate_with_own_settings(
     // objects with their holes.
     let cuts = negatives::cuts(objects, negative_list, placement, shift, &cut_heights);
     let slices = negatives::apply(slices, &cuts);
-    let slices = compensated(slices, settings);
-    progress.advance();
-    if stopped() {
-        return Err(FdmError::Cancelled);
-    }
-    if slices.iter().all(Vec::is_empty) {
-        return Err(FdmError::NothingToPrint);
-    }
+    // XY compensation of every group of objects on every layer, by the
+    // height of its middle; the plate's (or the single group's) unless
+    // some group or height range has its own.
+    let plate_compensation = compensation(settings);
+    let compensation_of =
+        |group: &objects::Group, index: usize| compensation(group.at(cut_heights[index]));
+    let own_compensation = groups
+        .iter()
+        .any(|g| g.any(|s| compensation(s) != plate_compensation));
+    let slices = match (own_compensation, groups.as_slice()) {
+        (false, _) => compensated(slices, |_| plate_compensation),
+        (true, [only]) => compensated(slices, |index| compensation_of(only, index)),
+        // The union of the regions of the groups, below.
+        (true, _) => slices,
+    };
     // With several groups of objects every group gets its own region of
     // every layer, which it prints with its settings.
-    let object_regions = if groups.len() > 1 {
+    let object_regions: Vec<Vec<Shapes>> = if groups.len() > 1 {
         objects::regions(
             objects,
             placement,
@@ -992,11 +1112,36 @@ pub fn generate_plate_with_own_settings(
             &cut_heights,
         )
         .into_iter()
-        .map(|region| compensated(negatives::apply(region, &cuts), settings))
+        .zip(&groups)
+        .map(|(region, group)| {
+            let region = negatives::apply(region, &cuts);
+            if own_compensation {
+                compensated(region, |index| compensation_of(group, index))
+            } else {
+                compensated(region, |_| plate_compensation)
+            }
+        })
         .collect()
     } else {
         Vec::new()
     };
+    // Grown or shrunk on their own, the groups make up the layers.
+    let slices = if own_compensation && groups.len() > 1 {
+        parallel_map(slices.len(), |index| {
+            object_regions.iter().fold(Shapes::new(), |all, region| {
+                polygon::union(&all, &region[index])
+            })
+        })
+    } else {
+        slices
+    };
+    progress.advance();
+    if stopped() {
+        return Err(FdmError::Cancelled);
+    }
+    if slices.iter().all(Vec::is_empty) {
+        return Err(FdmError::NothingToPrint);
+    }
     if !modifiers.is_empty() {
         objects::modifier_areas(
             &mut modifiers,
@@ -1105,11 +1250,25 @@ pub fn generate_plate_with_own_settings(
     // extruders overlap, the higher extruder takes the overlap, so that a
     // part placed into another one (an inlay, a label) keeps its colour.
     let extruder_regions: Vec<(u32, Vec<Shapes>)> = if count > 1 && used.len() > 1 {
+        // With compensation of their own several groups cut the regions of
+        // the extruders to size (see `objects::split`), so these take the
+        // most any group grows by and the least any grows its holes by.
+        let widest = groups.iter().fold(plate_compensation, |most, group| {
+            let mut each = vec![compensation(&group.settings)];
+            each.extend(group.ranges.iter().map(|(_, _, s)| compensation(s)));
+            each.into_iter()
+                .fold(most, |(o, h), (a, b)| (o.max(a), h.min(b)))
+        });
+        let extruder_compensation = |index: usize| match (own_compensation, groups.as_slice()) {
+            (false, _) => plate_compensation,
+            (true, [only]) => compensation_of(only, index),
+            (true, _) => widest,
+        };
         let own: Vec<Vec<Shapes>> = used
             .iter()
             .map(|&e| {
                 let own = slice_mesh(&with_extruder(&mesh, e), &cut_heights);
-                compensated(negatives::apply(own, &cuts), settings)
+                compensated(negatives::apply(own, &cuts), extruder_compensation)
             })
             .collect();
         (0..own.len())
@@ -1153,7 +1312,8 @@ pub fn generate_plate_with_own_settings(
     // a raft the raft's lowest layer does instead.
     let first_width = (settings.first_layer_line_width > 0.0 && settings.raft_layers == 0)
         .then_some(settings.first_layer_line_width);
-    let skirt = Skirt::plan(&slices, &supports, settings);
+    let mut skirt = Skirt::plan(&slices, &supports, settings);
+    skirt.around.extend_from_slice(around);
     let mut geometry = parallel_map(slices.len(), |index| {
         if stopped() {
             return (Vec::new(), false, 0);
@@ -3750,19 +3910,28 @@ fn widened_modifiers(
     }
 }
 
-/// `slices` with their outer outlines moved by `xy_contour_compensation`
-/// and their holes grown by `xy_hole_compensation`, every layer on its own
-/// core.
-// ponytail: the plate's values for every object; per object is the upgrade.
-fn compensated(slices: Vec<Shapes>, settings: &Settings) -> Vec<Shapes> {
-    let (outline, hole) = (
+/// The XY compensation of `settings`: by how much outer outlines move
+/// outwards (`xy_contour_compensation`) and holes grow
+/// (`xy_hole_compensation`).
+fn compensation(settings: &Settings) -> (f64, f64) {
+    (
         settings.xy_contour_compensation,
         settings.xy_hole_compensation,
-    );
-    if outline == 0.0 && hole == 0.0 {
+    )
+}
+
+/// `slices` with the outer outlines of every layer moved and its holes
+/// grown by the [`compensation`] that `values` gives for it, every layer on
+/// its own core.
+fn compensated(slices: Vec<Shapes>, values: impl Fn(usize) -> (f64, f64) + Sync) -> Vec<Shapes> {
+    if (0..slices.len()).all(|index| values(index) == (0.0, 0.0)) {
         return slices;
     }
     parallel_map(slices.len(), |index| {
+        let (outline, hole) = values(index);
+        if outline == 0.0 && hole == 0.0 {
+            return slices[index].clone();
+        }
         let pieces: Shapes = slices[index]
             .iter()
             .flat_map(|shape| {

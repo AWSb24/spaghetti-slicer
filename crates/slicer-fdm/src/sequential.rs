@@ -7,7 +7,7 @@ use slicer_core::{Diagnostics, Mesh, polygon};
 use slicer_profiles::Settings;
 
 use crate::plate::{self, Placement};
-use crate::{FdmError, NO_OBJECT, OwnSettings, Progress, Toolpaths};
+use crate::{FdmError, Modifier, NO_OBJECT, OwnSettings, Progress, SupportVolume, Toolpaths};
 
 /// Area in mm² by which the outlines of two objects, grown by half the
 /// clearance each, must overlap for the objects to count as too close.
@@ -30,47 +30,12 @@ pub(crate) fn generate(
     progress: &Progress,
 ) -> Result<Toolpaths, FdmError> {
     plate::check(objects, placement, settings, diagnostics)?;
-    let mut placed = objects.to_vec();
-    // The modifiers, negative volumes, support blockers and enforcers go
-    // along with their objects.
-    let mut modifiers = own.modifiers.to_vec();
-    let mut negatives = own.negatives.to_vec();
-    let mut support_volumes = own.support_volumes.to_vec();
-    if placement == Placement::Centre {
-        // The objects keep their places relative to each other, centred on
-        // the bed as a group.
-        let merged = plate::merge(objects, placement);
-        let (min, max) = merged.bounds().ok_or(FdmError::EmptyModel)?;
-        let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
-        let volume = [
-            settings.bed_size_x,
-            settings.bed_size_y,
-            settings.max_print_height,
-        ];
-        if (0..3).any(|a| size[a] > volume[a] + 1e-6) {
-            return Err(FdmError::TooLarge {
-                model: size,
-                volume,
-            });
-        }
-        let shift = [
-            volume[0] / 2.0 - (min[0] + max[0]) / 2.0,
-            volume[1] / 2.0 - (min[1] + max[1]) / 2.0,
-            0.0,
-        ];
-        for mesh in &mut placed {
-            mesh.translate(shift);
-        }
-        for modifier in modifiers.iter_mut().flatten() {
-            modifier.mesh.translate(shift);
-        }
-        for volume in negatives.iter_mut().flatten() {
-            volume.translate(shift);
-        }
-        for volume in support_volumes.iter_mut().flatten() {
-            volume.mesh.translate(shift);
-        }
-    }
+    let Placed {
+        objects: placed,
+        modifiers,
+        negatives,
+        support_volumes,
+    } = place(objects, own, placement, settings)?;
     let order = order(&placed, settings)?;
     let mut layers = Vec::new();
     for (place, &index) in order.iter().enumerate() {
@@ -116,6 +81,79 @@ pub(crate) fn generate(
         layers,
         object_settings,
         range_settings,
+    })
+}
+
+/// The objects of a plate with their modifiers, negative volumes and
+/// support volumes where [`place`] puts them.
+pub(crate) struct Placed {
+    /// The objects.
+    pub(crate) objects: Vec<Mesh>,
+    /// The modifiers of every object.
+    pub(crate) modifiers: Vec<Vec<Modifier>>,
+    /// The negative volumes of every object.
+    pub(crate) negatives: Vec<Vec<Mesh>>,
+    /// The support blockers and enforcers of every object.
+    pub(crate) support_volumes: Vec<Vec<SupportVolume>>,
+}
+
+/// The objects of a plate where they print when each is generated on its
+/// own with [`Placement::AsGiven`]: for [`Placement::Centre`] they keep
+/// their places relative to each other, centred on the bed as a group;
+/// the volumes of every object go along with it. Fails if the group does
+/// not fit on the bed.
+pub(crate) fn place(
+    objects: &[Mesh],
+    own: OwnSettings,
+    placement: Placement,
+    settings: &Settings,
+) -> Result<Placed, FdmError> {
+    let mut placed = objects.to_vec();
+    // The modifiers, negative volumes, support blockers and enforcers go
+    // along with their objects.
+    let mut modifiers = own.modifiers.to_vec();
+    let mut negatives = own.negatives.to_vec();
+    let mut support_volumes = own.support_volumes.to_vec();
+    if placement == Placement::Centre {
+        // The objects keep their places relative to each other, centred on
+        // the bed as a group.
+        let merged = plate::merge(objects, placement);
+        let (min, max) = merged.bounds().ok_or(FdmError::EmptyModel)?;
+        let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+        let volume = [
+            settings.bed_size_x,
+            settings.bed_size_y,
+            settings.max_print_height,
+        ];
+        if (0..3).any(|a| size[a] > volume[a] + 1e-6) {
+            return Err(FdmError::TooLarge {
+                model: size,
+                volume,
+            });
+        }
+        let shift = [
+            volume[0] / 2.0 - (min[0] + max[0]) / 2.0,
+            volume[1] / 2.0 - (min[1] + max[1]) / 2.0,
+            0.0,
+        ];
+        for mesh in &mut placed {
+            mesh.translate(shift);
+        }
+        for modifier in modifiers.iter_mut().flatten() {
+            modifier.mesh.translate(shift);
+        }
+        for volume in negatives.iter_mut().flatten() {
+            volume.translate(shift);
+        }
+        for volume in support_volumes.iter_mut().flatten() {
+            volume.mesh.translate(shift);
+        }
+    }
+    Ok(Placed {
+        objects: placed,
+        modifiers,
+        negatives,
+        support_volumes,
     })
 }
 

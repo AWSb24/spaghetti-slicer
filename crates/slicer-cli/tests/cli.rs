@@ -903,14 +903,13 @@ fn object_settings_are_checked() {
     )
     .unwrap();
     let layers = dir.join("layers.toml");
-    fs::write(&layers, "wall_loops = 3\nlayer_height = 0.1\n").unwrap();
+    fs::write(&layers, "wall_loops = 3\nbrim_width = 3\n").unwrap();
     let object = format!("1:{}", layers.display());
     let out = run(&["slice", stl.to_str().unwrap(), "--object", &object]);
     assert!(!out.status.success());
     let message = text(&out.stderr);
     assert!(
-        message.contains("'layer_height' cannot be set per object")
-            && message.contains("wall_loops"),
+        message.contains("'brim_width' cannot be set per object") && message.contains("wall_loops"),
         "{message}"
     );
 
@@ -923,7 +922,7 @@ fn object_settings_are_checked() {
     ]);
     let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(error["error"]["code"], "settings.not_per_object");
-    assert_eq!(error["error"]["context"]["key"], "layer_height");
+    assert_eq!(error["error"]["context"]["key"], "brim_width");
 
     // There is no second object.
     let walls = dir.join("walls.toml");
@@ -989,8 +988,8 @@ fn height_ranges_get_settings_of_their_own() {
     assert!(speeds.contains(&format!("M106 S{:.0}\n", 30.0 * 2.55)));
     assert!(speeds.contains(" F900\n"));
     assert!(!plain.contains(&format!("M106 S{:.0}\n", 30.0 * 2.55)));
-    // The layer height of a range sets the layers of the whole plate,
-    // which a range of one object of several reports.
+    // The layer height of a range sets the layers of its object; the
+    // other object keeps its own and both print together.
     let (out, thin) = slice("thin.gcode", &[range("4-8:", &layers)]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(thin.contains(";HEIGHT:0.100") && !plain.contains(";HEIGHT:0.100"));
@@ -999,11 +998,12 @@ fn height_ranges_get_settings_of_their_own() {
     let (out, one_thin) = slice("one_thin.gcode", &[range("2:4-8:", &layers)]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(one_thin.contains(";HEIGHT:0.100"));
+    // The same printed layers, but the first object prints only on its own.
+    let changes = |gcode: &str| gcode.matches(";LAYER_CHANGE").count();
+    assert_eq!(changes(&one_thin), changes(&thin));
+    assert_ne!(one_thin, thin);
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        report["warnings"][0]["code"],
-        "slicing.range_layer_height_plate"
-    );
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 0);
 
     let error = |ranges: &[String]| {
         let (out, _) = slice("error.gcode", ranges);
@@ -1240,7 +1240,7 @@ fn orca_project_on(object_settings: bool, right: u32) -> Vec<u8> {
     "made_up_setting": "7"
 }"#;
     let own = if object_settings {
-        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"layer_height\" value=\"0.1\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"wall_loops\" value=\"6\"/></part>"
+        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"brim_width\" value=\"3\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"wall_loops\" value=\"6\"/></part>"
     } else {
         ""
     };
@@ -1354,7 +1354,7 @@ fn settings_stored_in_a_project_file_are_used_on_request() {
         .iter()
         .find(|w| w["code"] == "project.object_settings_skipped")
         .unwrap();
-    assert_eq!(object["context"]["keys"], "layer_height");
+    assert_eq!(object["context"]["keys"], "brim_width");
     assert!(object["message"].as_str().unwrap().contains("'Right'"));
     assert!(codes(&report).contains(&"project.modifier_settings_skipped".to_string()));
 
