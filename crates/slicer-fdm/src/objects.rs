@@ -2237,4 +2237,147 @@ layer_height = 0.1";
         keys.sort_unstable();
         assert_eq!(keys, ["sparse_infill_pattern", "wall_loops"]);
     }
+
+    /// For every layer with sparse infill combined over several layers,
+    /// its index and the height of the combination.
+    fn combined_heights(toolpaths: &Toolpaths) -> Vec<(usize, f64)> {
+        let mut found = Vec::new();
+        for (index, layer) in toolpaths.layers.iter().enumerate() {
+            let tall = layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::SparseInfill)
+                .find_map(|p| p.height);
+            if let Some(height) = tall {
+                found.push((index, height));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn combined_infill_stops_where_a_range_changes_the_infill() {
+        let settings = Settings {
+            skirt_loops: 0,
+            infill_combination: true,
+            ..Settings::default()
+        };
+        let objects = [cube(20.0)];
+        let (plain, _) = slice(&objects, &[], &settings);
+        let layers = |toolpaths: &Toolpaths, (index, height): (usize, f64)| {
+            let count = (height / settings.layer_height).round() as usize;
+            (index + 1 - count..=index)
+                .map(|i| middle(&toolpaths.layers[i]))
+                .collect::<Vec<f64>>()
+        };
+        // Pairs of layers from the second one up: one pair reaches from
+        // 9.9 to 10.1 mm.
+        let across = |toolpaths: &Toolpaths| {
+            combined_heights(toolpaths)
+                .into_iter()
+                .filter(|&found| {
+                    let middles = layers(toolpaths, found);
+                    middles.iter().any(|&z| z < 10.0) && middles.iter().any(|&z| z > 10.0)
+                })
+                .count()
+        };
+        assert_eq!(across(&plain), 1);
+        // A range with infill of its own: no group reaches over its start,
+        // and the layers on both sides still combine.
+        let dense = range(10.0, 30.0, &settings, "infill_density = 40.0");
+        let (toolpaths, _) = slice_ranges(&objects, &[vec![dense]], &settings);
+        assert_eq!(across(&toolpaths), 0);
+        let combined = combined_heights(&toolpaths);
+        assert!(
+            combined
+                .iter()
+                .any(|&(i, _)| middle(&toolpaths.layers[i]) < 10.0)
+        );
+        assert!(
+            combined
+                .iter()
+                .any(|&(i, _)| middle(&toolpaths.layers[i]) > 10.0)
+        );
+        // Every layer that combines nothing prints sparse infill of its own.
+        let own = |layer: &Layer| {
+            layer
+                .paths
+                .iter()
+                .any(|p| p.kind == PathKind::SparseInfill && p.height.is_none())
+        };
+        let below = (0..toolpaths.layers.len())
+            .rev()
+            .find(|&i| middle(&toolpaths.layers[i]) < 10.0)
+            .unwrap();
+        assert!(own(&toolpaths.layers[below]));
+        // A range that leaves the sparse infill as it is (more walls) does
+        // not stop a group.
+        let walls = range(10.0, 30.0, &settings, "wall_loops = 3");
+        let (toolpaths, _) = slice_ranges(&objects, &[vec![walls]], &settings);
+        assert_eq!(across(&toolpaths), 1);
+        assert_eq!(combined_heights(&toolpaths), combined_heights(&plain));
+    }
+
+    #[test]
+    fn modifiers_combine_infill_with_their_own_settings() {
+        let settings = Settings {
+            skirt_loops: 0,
+            ..Settings::default()
+        };
+        let combining = Settings {
+            infill_combination: true,
+            ..settings.clone()
+        };
+        let objects = [cube(20.0)];
+        // A 10 mm cube in the middle of the 20 mm cube, from 5 to 15 mm.
+        let (lo, hi) = ([25.0, 55.0], [35.0, 65.0]);
+        let width = settings.line_width;
+        let inside = |text: &str, settings: &Settings| {
+            let modifier = modifier([25.0, 55.0, 5.0], 10.0, settings, text);
+            slice_modifiers(&objects, &[vec![modifier]], Placement::AsGiven, settings).0
+        };
+        // Volume of sparse infill inside and outside the modifier's
+        // square, in mmÂ³ over the middle layers, and the layers there
+        // that print sparse infill combined inside and outside it.
+        let measure = |toolpaths: &Toolpaths| {
+            let (mut volume, mut tall) = ([0.0; 2], [0usize; 2]);
+            for layer in &toolpaths.layers {
+                if !(6.0..14.0).contains(&middle(layer)) {
+                    continue;
+                }
+                let mut seen = [false; 2];
+                for p in layer
+                    .paths
+                    .iter()
+                    .filter(|p| p.kind == PathKind::SparseInfill)
+                {
+                    let side = usize::from(!within(p, lo, hi, width));
+                    let height = p.height.unwrap_or(layer.height);
+                    volume[side] += p.length() * height * width;
+                    seen[side] |= p.height.is_some();
+                }
+                for side in 0..2 {
+                    tall[side] += usize::from(seen[side]);
+                }
+            }
+            (volume, tall)
+        };
+        // Before, layers with modifiers combined nothing; now about half
+        // the middle layers print it combined, inside a modifier that
+        // changes the infill with its density, outside with the object's.
+        // A modifier that leaves the infill as it is changes nothing.
+        for (text, sides) in [("infill_density = 40.0", 0..2), ("top_layers = 6", 1..2)] {
+            let (separate, _) = measure(&inside(text, &settings));
+            let (volume, tall) = measure(&inside(text, &combining));
+            for side in sides {
+                assert!(tall[side] >= 15, "{text}: {tall:?}");
+                let ratio = volume[side] / separate[side];
+                assert!((ratio - 1.0).abs() < 0.15, "{text}: {side} {ratio}");
+            }
+        }
+        // Inside the denser modifier, more of it.
+        let (volume, _) = measure(&inside("infill_density = 40.0", &combining));
+        let (plain, _) = measure(&slice(&objects, &[], &combining).0);
+        assert!(volume[0] > 2.0 * plain[0], "{volume:?} {plain:?}");
+    }
 }

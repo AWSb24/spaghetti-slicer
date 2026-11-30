@@ -6,27 +6,93 @@
 //! it are as sparse as the supports and cross each other, and the top ones
 //! (`support_interface_layers`, at least one) are solid, so that the first
 //! layer of the model lies on a closed surface.
+//!
+//! Like Orca Slicer's raft, it prints with the extruders of the supports:
+//! the lower layers with `support_extruder`, the solid top with
+//! `support_interface_extruder`, so that a soluble interface material can
+//! carry the model; with `support_soluble` the model then lies right on the
+//! raft, without `raft_contact_distance`.
 
 use slicer_core::polygon::{self, HatchDirection};
 use slicer_core::{Point, Shapes};
 use slicer_profiles::{SeamPosition, Settings};
 
-use crate::{Layer, Path, PathKind, Work, adhesion_work, outer_contours, push_work};
+use crate::{
+    Layer, Path, PathKind, PrimeTower, Work, add_work, adhesion_work, outer_contours, push_work,
+};
 
 /// How densely the lowest layer of a raft is filled, as a share of solid.
 const BASE_DENSITY: f64 = 0.9;
 
 /// How much higher every layer of the model goes on a raft: the height of
-/// its layers and the gap above them; 0 without a raft.
+/// its layers and the gap above them, none with `support_soluble` (the
+/// solid top then comes off by dissolving); 0 without a raft.
 pub(crate) fn lift(settings: &Settings) -> f64 {
+    let gap = match settings.support_soluble {
+        true => 0.0,
+        false => settings.raft_contact_distance,
+    };
     match settings.raft_layers {
         0 => 0.0,
-        n => {
-            settings.first_layer_height
-                + f64::from(n - 1) * settings.layer_height
-                + settings.raft_contact_distance
-        }
+        n => settings.first_layer_height + f64::from(n - 1) * settings.layer_height + gap,
     }
+}
+
+/// The height of every layer of a raft of `count` layers.
+pub(crate) fn heights(settings: &Settings, count: usize) -> Vec<f64> {
+    (0..count)
+        .map(|index| match index {
+            0 => settings.first_layer_height,
+            _ => settings.layer_height,
+        })
+        .collect()
+}
+
+/// The extruders that print a raft: `skirt` the skirt around it (and a
+/// draft shield), `base` its lower layers (`support_extruder`), `top` its
+/// solid top layers (`support_interface_extruder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tools {
+    /// Prints skirt and draft shield.
+    pub(crate) skirt: u32,
+    /// Prints the layers below the solid top.
+    pub(crate) base: u32,
+    /// Prints the solid top layers.
+    pub(crate) top: u32,
+}
+
+/// Whether layer `index` of a raft of `count` layers is one of its solid
+/// top layers (`support_interface_layers`, at least one).
+fn is_top(settings: &Settings, index: usize, count: usize) -> bool {
+    let solid = (settings.support_interface_layers as usize).clamp(1, count);
+    index + solid >= count
+}
+
+/// Whether layer `index` of a raft has the skirt around it: the lowest
+/// one, with `draft_shield` all of them.
+fn has_skirt(settings: &Settings, index: usize) -> bool {
+    settings.skirt_loops > 0 && (index == 0 || settings.draft_shield)
+}
+
+/// The extruders that print every layer of a raft of `count` layers, in
+/// ascending order, as the layers of the model list theirs before they
+/// are put in printing order.
+pub(crate) fn extruders(settings: &Settings, tools: Tools, count: usize) -> Vec<Vec<u32>> {
+    (0..count)
+        .map(|index| {
+            let raft = match is_top(settings, index, count) {
+                true => tools.top,
+                false => tools.base,
+            };
+            let mut list = vec![raft];
+            if has_skirt(settings, index) {
+                list.push(tools.skirt);
+            }
+            list.sort_unstable();
+            list.dedup();
+            list
+        })
+        .collect()
 }
 
 /// Where the raft lies under `first`, everything printed on the first
@@ -51,25 +117,27 @@ pub(crate) fn footprint(first: &[&Shapes], settings: &Settings) -> Shapes {
 }
 
 /// The layers of the raft on `footprint` ([`footprint`]), printed by
-/// `extruder`, with the skirt of `settings` around the raft and the points
+/// `tools`, with the skirt of `settings` around the raft and the points
 /// `around` on its lowest layer, and with `draft_shield` the same skirt
-/// without the brim on every layer above. `None` if `raft_layers` is 0 or
-/// the footprint is empty. The model goes [`lift`] higher.
-// ponytail: the whole raft prints with one extruder, the one of skirt and
-// brim, even where supports or their interface have extruders of their
-// own; a soluble top for the raft is the upgrade.
+/// without the brim on every layer above. Every layer prints its
+/// extruders in the order `orders` gives (see [`extruders`]), each after
+/// its share of the prime tower on that layer, where `tower` reaches into
+/// the raft; there the tower takes the place of the raft. `None` if
+/// `raft_layers` is 0 or the footprint is empty. The model goes [`lift`]
+/// higher.
 pub(crate) fn build(
     footprint: &Shapes,
     around: &[Point],
     settings: &Settings,
-    extruder: u32,
+    tools: Tools,
+    orders: &[Vec<u32>],
+    tower: Option<&PrimeTower>,
 ) -> Option<Vec<Layer>> {
     let count = settings.raft_layers as usize;
     if count == 0 || footprint.is_empty() {
         return None;
     }
     let normal = settings.line_width;
-    let solid = (settings.support_interface_layers as usize).clamp(1, count);
     let mut layers = Vec::with_capacity(count);
     let mut z = 0.0;
     let mut position: Point = [0.0, 0.0];
@@ -88,18 +156,27 @@ pub(crate) fn build(
         } else {
             normal
         };
-        let inner = polygon::offset(footprint, -0.5 * width);
-        let mut work = Vec::new();
+        // Where the prime tower stands on this layer, it replaces the raft.
+        let inner = match tower.filter(|t| t.prints(index)) {
+            Some(tower) => {
+                let beside = polygon::difference(footprint, &tower.footprint);
+                polygon::offset(&beside, -0.5 * width)
+            }
+            None => polygon::offset(footprint, -0.5 * width),
+        };
+        let mut skirt = Vec::new();
         // A draft shield goes up from the skirt around the raft.
-        if index == 0 || settings.draft_shield {
+        if has_skirt(settings, index) {
             let skirt_only = Settings {
                 brim_width: 0.0,
                 line_width: width,
                 ..settings.clone()
             };
-            adhesion_work(footprint, None, around, true, &skirt_only, &mut work);
+            adhesion_work(footprint, None, around, true, &skirt_only, &mut skirt);
         }
-        let top = index + solid >= count;
+        let mut groups = vec![(tools.skirt, skirt)];
+        let mut work = Vec::new();
+        let top = is_top(settings, index, count);
         let (spacing, kind) = if top {
             (width, PathKind::SupportInterface)
         } else if index == 0 {
@@ -121,16 +198,34 @@ pub(crate) fn build(
         ));
         let lines = polygon::hatch(&inner, spacing, direction, 0.5 * width);
         work.push(Work::Lines(lines, kind, 0.0));
+        add_work(&mut groups, if top { tools.top } else { tools.base }, work);
+        groups.retain(|(_, work)| !work.is_empty());
         let mut paths: Vec<Path> = Vec::new();
-        for piece in work {
-            push_work(piece, &mut position, &mut paths);
+        let order = orders.get(index).map_or(&[][..], Vec::as_slice);
+        // Whatever the order leaves out follows, so that nothing is lost.
+        let rest: Vec<u32> = groups.iter().map(|(e, _)| *e).collect();
+        for e in order.iter().chain(&rest).copied() {
+            let Some(at) = groups.iter().position(|(g, _)| *g == e) else {
+                continue;
+            };
+            let (_, work) = groups.remove(at);
+            let start = paths.len();
+            if let Some(tower) = tower {
+                tower.push(index, e, &mut position, &mut paths);
+            }
+            for piece in work {
+                push_work(piece, &mut position, &mut paths);
+            }
+            for path in &mut paths[start..] {
+                path.extruder = e;
+            }
         }
         // From one line to the next the nozzle stays over the raft; the
         // first path of a layer is reached from the layer below.
         let mut from: Option<Point> = None;
         for path in &mut paths {
-            path.extruder = extruder;
-            if wide {
+            // The prime tower keeps its lines.
+            if wide && path.kind != PathKind::PrimeTower {
                 path.width = Some(width);
             }
             path.travel_inside = match (from, path.points.first()) {
@@ -161,6 +256,13 @@ mod tests {
     use super::*;
     use slicer_core::Mesh;
 
+    /// One extruder for all of a raft.
+    const ONE: Tools = Tools {
+        skirt: 0,
+        base: 0,
+        top: 0,
+    };
+
     fn square(x: f64, y: f64, size: f64) -> Shapes {
         vec![vec![vec![
             [x, y],
@@ -179,12 +281,28 @@ mod tests {
         };
         // 2 mm apart, each grown by 1.5 mm: one raft.
         let (a, b) = (square(0.0, 0.0, 10.0), square(12.0, 0.0, 10.0));
-        let layers = build(&footprint(&[&a, &b], &settings), &[], &settings, 0).unwrap();
+        let layers = build(
+            &footprint(&[&a, &b], &settings),
+            &[],
+            &settings,
+            ONE,
+            &[],
+            None,
+        )
+        .unwrap();
         let loops = layers[1].paths.iter().filter(|p| p.closed).count();
         assert_eq!(loops, 1);
         // 5 mm apart: two.
         let c = square(15.0, 0.0, 10.0);
-        let layers = build(&footprint(&[&a, &c], &settings), &[], &settings, 0).unwrap();
+        let layers = build(
+            &footprint(&[&a, &c], &settings),
+            &[],
+            &settings,
+            ONE,
+            &[],
+            None,
+        )
+        .unwrap();
         let loops = layers[1].paths.iter().filter(|p| p.closed).count();
         assert_eq!(loops, 2);
     }
@@ -251,5 +369,116 @@ mod tests {
             crate::generate(&mesh, &settings),
             Err(crate::FdmError::TooLarge { .. })
         ));
+    }
+
+    /// Whether `point` lies inside the default prime tower, 15 mm wide at
+    /// X and Y 190, by more than `margin`.
+    fn in_tower(point: &Point, margin: f64) -> bool {
+        point.iter().all(|c| (c - 190.0).abs() < 7.5 - margin)
+    }
+
+    /// The points of `paths` and the middles of their segments.
+    fn samples(paths: &[Path]) -> Vec<Point> {
+        let mut found = Vec::new();
+        for path in paths {
+            found.extend(&path.points);
+            let middles = path.points.windows(2).map(|p| {
+                let [a, b] = [p[0], p[1]];
+                [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+            });
+            found.extend(middles);
+        }
+        found
+    }
+
+    #[test]
+    fn a_raft_prints_with_the_extruders_of_the_supports() {
+        let mesh = Mesh::cuboid(10.0, 10.0, 2.0);
+        // Two lower layers and a solid top of two.
+        let settings = Settings {
+            raft_layers: 4,
+            extruder_count: 2,
+            support_interface_extruder: 2,
+            ..Settings::default()
+        };
+        let toolpaths = crate::generate(&mesh, &settings).unwrap();
+        let layers = &toolpaths.layers;
+        let raft = |layer: &Layer| {
+            let paths = layer.paths.iter();
+            paths
+                .filter(|p| matches!(p.kind, PathKind::Support | PathKind::SupportInterface))
+                .cloned()
+                .collect::<Vec<Path>>()
+        };
+        for (index, layer) in layers[..4].iter().enumerate() {
+            let (kind, extruder) = match index {
+                0 | 1 => (PathKind::Support, 0),
+                _ => (PathKind::SupportInterface, 1),
+            };
+            let own = raft(layer);
+            assert!(!own.is_empty());
+            assert!(own.iter().all(|p| p.kind == kind && p.extruder == extruder));
+            // The tool changes on the raft prime into the tower, which goes
+            // down to the bed and takes the place of the raft.
+            assert!(layer.paths.iter().any(|p| p.kind == PathKind::PrimeTower));
+            let points = samples(&own);
+            assert!(points.iter().all(|p| !in_tower(p, 1e-6)), "{index}");
+            assert!(points.iter().any(|p| in_tower(p, -2.0)), "{index}");
+        }
+        // The skirt keeps the first extruder, the model too, after a last
+        // change on its first layer.
+        let skirt = layers[0].paths.iter().filter(|p| p.kind == PathKind::Skirt);
+        assert!(skirt.clone().count() > 0 && skirt.clone().all(|p| p.extruder == 0));
+        assert!(
+            layers[4..]
+                .iter()
+                .flat_map(|l| &l.paths)
+                .all(|p| p.extruder == 0)
+        );
+        assert!(
+            layers[4]
+                .paths
+                .iter()
+                .any(|p| p.kind == PathKind::PrimeTower)
+        );
+        assert!(
+            layers[5..]
+                .iter()
+                .flat_map(|l| &l.paths)
+                .all(|p| p.kind != PathKind::PrimeTower)
+        );
+        // 0.2 + 3 * 0.2 mm of raft and the gap of 0.1 mm; none with a
+        // soluble interface.
+        assert!((layers[4].z - 1.1).abs() < 1e-9, "{}", layers[4].z);
+        let soluble = Settings {
+            support_soluble: true,
+            ..settings.clone()
+        };
+        let toolpaths = crate::generate(&mesh, &soluble).unwrap();
+        assert!((toolpaths.layers[4].z - 1.0).abs() < 1e-9);
+        // With one extruder for the whole raft the tower stands on it, as
+        // before: the raft reaches under it.
+        let plain = Settings {
+            support_interface_extruder: 0,
+            ..settings.clone()
+        };
+        let mut cubes = Mesh::cuboid(10.0, 10.0, 2.0);
+        let mut other = Mesh::cuboid(10.0, 10.0, 2.0);
+        other.translate([20.0, 0.0, 0.0]);
+        other.set_extruder(0, 1);
+        cubes.merge(&other);
+        let toolpaths = crate::generate(&cubes, &plain).unwrap();
+        let layers = &toolpaths.layers;
+        for layer in &layers[..4] {
+            assert!(layer.paths.iter().all(|p| p.kind != PathKind::PrimeTower));
+            assert!(layer.paths.iter().all(|p| p.extruder == 0));
+            assert!(samples(&raft(layer)).iter().any(|p| in_tower(p, 1.0)));
+        }
+        assert!(
+            layers[4]
+                .paths
+                .iter()
+                .any(|p| p.kind == PathKind::PrimeTower)
+        );
     }
 }

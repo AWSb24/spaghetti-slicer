@@ -86,6 +86,8 @@ All three must pass. New behaviour needs a test.
 | XY compensation of outlines and holes | Offsetting outer contours and holes separately after slicing; own design |
 | Skirt and draft shield around the prime tower and on a raft | Orca's user documentation of skirt and prime tower (no option for the tower found, so it is always included); the shield standing on the raft's skirt through raft and model own design |
 | Raft | Adhesion aid as described in slicer user documentation (base, sparse and solid layers under the model, a gap above); layer plan, densities and footprint own design |
+| Raft with the extruders of the supports, soluble top | Orca's user documentation (raft printed with the support/raft filaments, raft contact distance ignored for a soluble interface); the prime tower reaching through a raft that changes tools own design |
+| Infill combination with modifiers and height ranges | Own design: combined areas per sparse-infill setting class, groups split where a range changes the sparse infill |
 | Accelerations per line type, per object and height range | Setting names as in Orca's user documentation; `M204 S` and `SET_VELOCITY_LIMIT ACCEL=` from the Marlin and Klipper command docs; which values follow the object (line types) and which stay the plate's (travel, first layer) own design |
 | Line widths per line type | Setting names as in Orca's user documentation and profiles of the user; wall offsets and spacing own design |
 | Thick bridges | Setting name and purpose (more reliable, rougher bridges) from Orca's user documentation; round strands of the nozzle diameter, their spacing and material own design |

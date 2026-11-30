@@ -867,9 +867,11 @@ pub fn generate_plate_with_own_settings(
             .with("extruder", extruder + 1),
         );
     }
-    // The extruders of supports and of their interface.
+    // The extruders of supports and of their interface, which print the
+    // raft too.
+    let rafted = raft_settings.raft_layers > 0;
     let mut pick = |key: &str, setting: u32, fallback: u32| -> u32 {
-        if setting == 0 || !(any_supports || enforcing) {
+        if setting == 0 || !(any_supports || enforcing || rafted) {
             return fallback;
         }
         if setting > count {
@@ -1193,6 +1195,12 @@ pub fn generate_plate_with_own_settings(
                 lines,
                 layer_settings,
                 &inside,
+                &LayerSettings {
+                    group: single,
+                    number: 0,
+                    modifiers: &modifiers,
+                    cut_heights: &cut_heights,
+                },
             );
             add_work(&mut groups, extruder, with_widths(work, layer_settings));
             if groups.len() > 1 {
@@ -1217,6 +1225,12 @@ pub fn generate_plate_with_own_settings(
                 lines,
                 layer_settings,
                 &inside,
+                &LayerSettings {
+                    group,
+                    number: *number,
+                    modifiers: &modifiers,
+                    cut_heights: &cut_heights,
+                },
             );
             thin |= region_thin;
             add_work(&mut groups, *e, with_widths(work, layer_settings));
@@ -1227,19 +1241,51 @@ pub fn generate_plate_with_own_settings(
     if stopped() {
         return Err(FdmError::Cancelled);
     }
+    // A raft prints first, under everything the first layer prints: its
+    // lower layers with the extruder of the supports, its solid top with
+    // that of their interface, the skirt around it with `extruder`.
+    let raft_tools = raft::Tools {
+        skirt: extruder,
+        base: support_tool,
+        top: interface_tool,
+    };
+    let standing = !slices[0].is_empty() || supports.first().is_some_and(|(a, _)| !a.is_empty());
+    let raft_count = match raft_settings.raft_layers {
+        n if n > 0 && standing => n as usize,
+        _ => 0,
+    };
+    let raft_extruders = raft::extruders(raft_settings, raft_tools, raft_count);
     // The extruder that finished a layer starts the next one; the others
     // follow in ascending order.
     let mut tool = extruder;
     let mut orders: Vec<Vec<u32>> = Vec::new();
-    for (groups, _, _) in &geometry {
-        let mut order: Vec<u32> = groups.iter().map(|(e, _)| *e).collect();
+    let listed = geometry
+        .iter()
+        .map(|(groups, _, _)| groups.iter().map(|(e, _)| *e).collect::<Vec<u32>>());
+    for mut order in raft_extruders.into_iter().chain(listed) {
         if let Some(at) = order.iter().position(|&e| e == tool) {
             order[..=at].rotate_right(1);
         }
         tool = order.last().copied().unwrap_or(tool);
         orders.push(order);
     }
-    let tower = PrimeTower::plan(&orders, &heights, settings, plate_settings.flow_ratio);
+    // The prime tower stands on the raft, or goes down through it to the
+    // bed where the raft changes tools itself.
+    let raft_changes = {
+        let used = orders[..raft_count].iter().flatten();
+        used.clone().zip(used.skip(1)).any(|(a, b)| a != b)
+    };
+    let mut all_heights = raft::heights(raft_settings, raft_count);
+    all_heights.extend(&heights);
+    let tower = PrimeTower::plan(
+        &orders,
+        &all_heights,
+        settings,
+        plate_settings.flow_ratio,
+        if raft_changes { 0 } else { raft_count },
+    );
+    let model_orders = orders.split_off(raft_count);
+    let raft_orders = orders;
     // The raft goes under everything the first layer prints.
     let mut first: Vec<&Shapes> = vec![&slices[0]];
     first.extend(supports.first().map(|(area, _)| area));
@@ -1276,8 +1322,9 @@ pub fn generate_plate_with_own_settings(
         }
     }
     if let Some(tower) = &tower
-        && slices[..tower.layers]
+        && slices
             .iter()
+            .take(tower.layers.saturating_sub(raft_count))
             .any(|slice| !polygon::intersection(slice, &tower.footprint).is_empty())
     {
         diagnostics.push(
@@ -1318,7 +1365,7 @@ pub fn generate_plate_with_own_settings(
     let mut holed = Vec::new();
     let mut layers: Vec<Layer> = geometry
         .into_iter()
-        .zip(orders)
+        .zip(model_orders)
         .enumerate()
         .map(|(index, ((mut groups, mut thin, _), order))| {
             let mut paths = Vec::new();
@@ -1333,7 +1380,7 @@ pub fn generate_plate_with_own_settings(
                 let (_, work) = groups.swap_remove(at);
                 let start = paths.len();
                 if let Some(tower) = &tower {
-                    tower.push(index, e, &mut position, &mut paths);
+                    tower.push(raft_count + index, e, &mut position, &mut paths);
                 }
                 for piece in work {
                     push_work(piece, &mut position, &mut paths);
@@ -1498,7 +1545,15 @@ pub fn generate_plate_with_own_settings(
     }
     // The raft goes under everything the first layer prints; the layers of
     // the model and their supports move up onto it.
-    if let Some(raft) = raft::build(&raft_footprint, &skirt.around, raft_settings, extruder) {
+    let raft = raft::build(
+        &raft_footprint,
+        &skirt.around,
+        raft_settings,
+        raft_tools,
+        &raft_orders,
+        tower.as_ref(),
+    );
+    if let Some(raft) = raft.filter(|_| raft_count > 0) {
         for layer in &mut layers {
             layer.z += lift;
         }
@@ -1794,6 +1849,9 @@ struct PrimeTower {
     short: Option<Shortfall>,
     /// Number of layers the tower reaches up.
     layers: usize,
+    /// The lowest layer of the tower: 0, or the first layer of the model
+    /// where the tower stands on a raft.
+    start: usize,
     /// Line width.
     width: f64,
 }
@@ -1821,12 +1879,14 @@ impl PrimeTower {
     /// The tower for the extruders printing every layer in the given order,
     /// or `None` if there is no tool change or no tower. `heights` are the
     /// layer heights and `flow_ratio` the flow the tower is printed with,
-    /// for the volumes of `flush_volumes`.
+    /// for the volumes of `flush_volumes`. The tower starts on layer
+    /// `start`, below which no tool changes.
     fn plan(
         orders: &[Vec<u32>],
         heights: &[f64],
         settings: &Settings,
         flow_ratio: f64,
+        start: usize,
     ) -> Option<Self> {
         if settings.extruder_count < 2 || settings.prime_tower_width <= 0.0 {
             return None;
@@ -1860,6 +1920,9 @@ impl PrimeTower {
             return None;
         }
         shares.truncate(layers);
+        for below in shares.iter_mut().take(start) {
+            below.clear();
+        }
         let half = settings.prime_tower_width / 2.0;
         let (x, y) = (settings.prime_tower_x, settings.prime_tower_y);
         let square = vec![
@@ -1904,8 +1967,14 @@ impl PrimeTower {
             purges,
             short,
             layers,
+            start,
             width,
         })
+    }
+
+    /// Whether the tower stands on layer `index`.
+    fn prints(&self, index: usize) -> bool {
+        (self.start..self.layers).contains(&index)
     }
 
     /// Appends the share of the tower that `extruder` prints on layer
@@ -3104,8 +3173,10 @@ fn interface_work(
 /// the lines of lightning infill planned for the layer (see
 /// [`lightning_infill`]). `modifiers` are the parts of the region inside
 /// modifiers on this layer, with their settings (see
-/// [`objects::modifiers_at`]). The flag tells whether a noticeable part of
-/// the layer is too narrow to be covered by a wall.
+/// [`objects::modifiers_at`]). `layers` gives the settings of the other
+/// layers of the region. The flag tells whether a noticeable part of the
+/// layer is too narrow to be covered by a wall.
+#[allow(clippy::too_many_arguments)]
 fn region_work(
     slices: &[Shapes],
     model: &[Shapes],
@@ -3114,6 +3185,7 @@ fn region_work(
     lightning: &[[Point; 2]],
     settings: &Settings,
     modifiers: &[(Shapes, Settings)],
+    layers: &LayerSettings,
 ) -> (Vec<Work>, bool) {
     let slice = &*printed_slice(slices, index, settings);
     let width = settings.line_width;
@@ -3364,11 +3436,9 @@ fn region_work(
         (solid, sparse)
     };
     // Sparse infill combined over several layers.
-    let (sparse, combined) = if modifiers.is_empty() {
-        combined_sparse(slices, model, heights, index, sparse, settings)
-    } else {
-        (sparse, None)
-    };
+    let (sparse, combined) = combined_sparse(
+        slices, model, heights, index, sparse, settings, modifiers, layers,
+    );
 
     let turn = if index.is_multiple_of(2) { 0.0 } else { 90.0 };
     let direction = HatchDirection::degrees(settings.infill_angle + turn);
@@ -3438,37 +3508,15 @@ fn region_work(
     work.extend(surface);
 
     // The sparse infill, inside modifiers with their settings.
-    let mut rest = std::borrow::Cow::Borrowed(&sparse);
-    let mut parts = Vec::new();
-    for (area, inside) in modifiers {
-        let same = (
-            inside.infill_density,
-            inside.infill_pattern,
-            inside.infill_angle,
-            inside.infill_connect,
-        ) == (
-            settings.infill_density,
-            settings.infill_pattern,
-            settings.infill_angle,
-            settings.infill_connect,
-        );
-        if same {
-            continue;
-        }
-        let part = polygon::intersection(&rest, area);
-        if !part.is_empty() {
-            rest = std::borrow::Cow::Owned(polygon::difference(&rest, area));
-            parts.push((part, inside));
-        }
+    for (part, own) in sparse_parts(&sparse, settings, modifiers) {
+        sparse_infill(&mut work, &part, &fill_area, index, lightning, own);
     }
-    sparse_infill(&mut work, &rest, &fill_area, index, lightning, settings);
-    for (part, inside) in &parts {
-        sparse_infill(&mut work, part, &fill_area, index, lightning, inside);
-    }
-    if let Some((area, height)) = combined {
-        let mut tall = Vec::new();
-        sparse_infill(&mut tall, &area, &fill_area, index, lightning, settings);
-        work.push(Work::Combined(tall, height));
+    if let Some((parts, height)) = combined {
+        for (area, own) in parts {
+            let mut tall = Vec::new();
+            sparse_infill(&mut tall, &area, &fill_area, index, lightning, own);
+            work.push(Work::Combined(tall, height));
+        }
     }
     if settings.ironing {
         // The part of the fill area that nothing covers: the top surface.
@@ -3870,82 +3918,220 @@ fn lightning_infill(
     lightning::plan(&sparse, heights, width / density, 0.5 * first.line_width)
 }
 
+/// The settings of every layer of a region and the modifiers on it, for
+/// work on one layer that looks at others: the group of objects of the
+/// region (number `number` among the groups), the modifiers of all groups
+/// and the height of every layer's middle.
+pub(crate) struct LayerSettings<'a> {
+    group: &'a objects::Group,
+    number: usize,
+    modifiers: &'a [objects::ModifierArea],
+    cut_heights: &'a [f64],
+}
+
+impl LayerSettings<'_> {
+    /// The settings of layer `index`, those of its height range.
+    fn at(&self, index: usize) -> &Settings {
+        let z = self.cut_heights.get(index).copied().unwrap_or(0.0);
+        self.group.at(z)
+    }
+
+    /// The parts of the region inside modifiers on layer `index`, with
+    /// their settings (see [`objects::modifiers_at`]).
+    fn modifiers(&self, index: usize) -> Vec<(Shapes, Settings)> {
+        let z = self.cut_heights.get(index).copied().unwrap_or(0.0);
+        objects::modifiers_at(self.modifiers, self.number, index, z, self.group.at(z))
+    }
+}
+
+/// Whether sparse infill printed with `a` looks like that printed with
+/// `b`: the same values of the settings a modifier may change for it.
+fn same_sparse(a: &Settings, b: &Settings) -> bool {
+    (
+        a.infill_density,
+        a.infill_pattern,
+        a.infill_angle,
+        a.infill_connect,
+    ) == (
+        b.infill_density,
+        b.infill_pattern,
+        b.infill_angle,
+        b.infill_connect,
+    )
+}
+
+/// Whether `infill_combination` may put a layer printed with `a` and one
+/// printed with `b` into one group: the same sparse infill, combined in
+/// the same way.
+fn combine_alike(a: &Settings, b: &Settings) -> bool {
+    let sparse = |s: &Settings| {
+        (
+            s.infill_combination,
+            s.infill_combination_max_layer_height,
+            s.infill_overlap,
+            s.min_sparse_infill_area,
+            width_of(s, PathKind::SparseInfill),
+            width_of(s, PathKind::SolidInfill),
+        )
+    };
+    same_sparse(a, b) && sparse(a) == sparse(b)
+}
+
+/// `sparse`, a sparse infill area, by the settings its parts are printed
+/// with: first the part with `settings`, then the parts inside those
+/// `modifiers` that change the sparse infill, with theirs. Where modifiers
+/// overlap, the earlier one counts.
+fn sparse_parts<'a>(
+    sparse: &Shapes,
+    settings: &'a Settings,
+    modifiers: &'a [(Shapes, Settings)],
+) -> Vec<(Shapes, &'a Settings)> {
+    let mut rest = Cow::Borrowed(sparse);
+    let mut parts = Vec::new();
+    for (area, inside) in modifiers {
+        if same_sparse(inside, settings) {
+            continue;
+        }
+        let part = polygon::intersection(&rest, area);
+        if !part.is_empty() {
+            rest = Cow::Owned(polygon::difference(&rest, area));
+            parts.push((part, inside));
+        }
+    }
+    parts.insert(0, (rest.into_owned(), settings));
+    parts
+}
+
 /// With `infill_combination`, splits `sparse`, the sparse infill area of
 /// layer `index`, into what the layer prints itself and what it leaves to
 /// the sparse infill combined over its layers (see [`combined_layers`]):
-/// the area sparse on all of them that has the model below the lowest one.
-/// The topmost layer prints that area with the height of all of them, the
-/// second value; it is `None` on the others.
-// ponytail: the other layers' sparse areas without their height range
-// settings; layers with modifiers combine nothing.
-fn combined_sparse(
+/// for each of its parts by settings ([`sparse_parts`], with `modifiers`),
+/// the area that is sparse with the same settings on all of them and has
+/// the model below the lowest one. Inside a modifier that changes the
+/// sparse infill the layers combine with the modifier's settings, where it
+/// covers all of them. The topmost layer prints these areas, each with its
+/// settings, with the height of all of them, the second value; it is
+/// `None` on the others. Lightning infill is never combined: its lines on
+/// a layer stand on those of the layer below, which a combined layer would
+/// leave out.
+#[allow(clippy::too_many_arguments)]
+fn combined_sparse<'a>(
     slices: &[Shapes],
     model: &[Shapes],
     heights: &[f64],
     index: usize,
     sparse: Shapes,
-    settings: &Settings,
-) -> (Shapes, Option<(Shapes, f64)>) {
-    let density = settings.infill_density / 100.0;
-    let combines = settings.infill_combination
-        && settings.infill_pattern != InfillPattern::Lightning
-        && density > 0.0
-        && density < 1.0
-        && !sparse.is_empty();
-    let Some(layers) = combines
-        .then(|| combined_layers(heights, index, settings))
-        .flatten()
-    else {
+    settings: &'a Settings,
+    modifiers: &'a [(Shapes, Settings)],
+    layers: &LayerSettings,
+) -> (Shapes, Option<CombinedParts<'a>>) {
+    let combines = |s: &Settings| {
+        let density = s.infill_density / 100.0;
+        s.infill_pattern != InfillPattern::Lightning && density > 0.0 && density < 1.0
+    };
+    if !settings.infill_combination || sparse.is_empty() {
+        return (sparse, None);
+    }
+    let mine = sparse_parts(&sparse, settings, modifiers);
+    if !mine
+        .iter()
+        .any(|(area, own)| !area.is_empty() && combines(own))
+    {
+        return (sparse, None);
+    }
+    let Some(group) = combined_layers(heights, index, layers) else {
         return (sparse, None);
     };
-    // Every layer of the group works the area out in the same order, so
-    // that they agree on it exactly.
-    let (lowest, topmost) = (*layers.start(), *layers.end());
-    let mut combined = model[lowest - 1].clone();
-    for layer in layers.clone() {
-        let fill = fill_area(&printed_slice(slices, layer, settings), settings);
-        let (_, area) = split_solid_sparse(slices, heights, layer, &fill, settings);
-        let area: Shapes = if settings.min_sparse_infill_area > 0.0 {
+    // Every layer of the group works the areas out in the same order, so
+    // that they agree on them exactly.
+    let (lowest, topmost) = (*group.start(), *group.end());
+    let mut combined: Vec<Shapes> = mine
+        .iter()
+        .map(|(area, own)| match !area.is_empty() && combines(own) {
+            true => model[lowest - 1].clone(),
+            false => Shapes::new(),
+        })
+        .collect();
+    for layer in group.clone() {
+        let own = layers.at(layer);
+        let inside = layers.modifiers(layer);
+        let fill = fill_area(&printed_slice(slices, layer, own), own);
+        let split = split_solid_sparse(slices, heights, layer, &fill, own);
+        let (_, area) = match inside.is_empty() {
+            true => split,
+            false => modifier_shells(slices, heights, layer, &fill, split, own, &inside),
+        };
+        let area: Shapes = if own.min_sparse_infill_area > 0.0 {
             area.into_iter()
                 .filter(|shape| {
-                    polygon::area(std::slice::from_ref(shape)) >= settings.min_sparse_infill_area
+                    polygon::area(std::slice::from_ref(shape)) >= own.min_sparse_infill_area
                 })
                 .collect()
         } else {
             area
         };
-        combined = polygon::intersection(&combined, &area);
-        if combined.is_empty() {
-            return (sparse, None);
+        let theirs = sparse_parts(&area, own, &inside);
+        for (sum, (_, kind)) in combined.iter_mut().zip(&mine) {
+            if sum.is_empty() {
+                continue;
+            }
+            let mut alike = theirs.iter().filter(|(_, s)| same_sparse(s, kind));
+            let same = match (alike.next(), alike.next()) {
+                (None, _) => Shapes::new(),
+                (Some((one, _)), None) => one.clone(),
+                (Some((one, _)), Some((two, _))) => alike
+                    .fold(polygon::union(one, two), |all, (more, _)| {
+                        polygon::union(&all, more)
+                    }),
+            };
+            *sum = polygon::intersection(sum, &same);
         }
     }
     let width = settings.line_width;
-    let combined = polygon::clean(combined, width * width, 0.0);
-    if combined.is_empty() {
-        return (sparse, None);
+    let mut own = sparse;
+    let mut parts = Vec::new();
+    for (sum, (_, kind)) in combined.into_iter().zip(&mine) {
+        let sum = polygon::clean(sum, width * width, 0.0);
+        if sum.is_empty() {
+            continue;
+        }
+        own = polygon::difference(&own, &sum);
+        parts.push((sum, *kind));
     }
-    let own = polygon::difference(&sparse, &combined);
-    let top = (index == topmost).then(|| (combined, layers.map(|l| heights[l]).sum()));
+    if parts.is_empty() {
+        return (own, None);
+    }
+    let top = (index == topmost).then(|| (parts, group.map(|l| heights[l]).sum()));
     (own, top)
 }
+
+/// Sparse infill areas combined over several layers, each with the
+/// settings it is printed with, and the height of all those layers.
+type CombinedParts<'a> = (Vec<(Shapes, &'a Settings)>, f64);
 
 /// The layers whose sparse infill `infill_combination` combines with that
 /// of layer `index`: groups of consecutive layers from the second one up,
 /// together at most `infill_combination_max_layer_height` thick (the
-/// nozzle diameter for 0). `None` for a layer alone in its group.
+/// nozzle diameter for 0), all with alike settings ([`combine_alike`]), so
+/// that a group stops where a height range changes the sparse infill.
+/// `None` for a layer alone in its group.
 fn combined_layers(
     heights: &[f64],
     index: usize,
-    settings: &Settings,
+    layers: &LayerSettings,
 ) -> Option<std::ops::RangeInclusive<usize>> {
-    let most = match settings.infill_combination_max_layer_height {
-        most if most > 0.0 => most,
-        _ => settings.nozzle_diameter,
-    } + 1e-9;
     let mut start = 1;
     while start < heights.len() {
+        let settings = layers.at(start);
+        let most = match settings.infill_combination_max_layer_height {
+            most if most > 0.0 => most,
+            _ => settings.nozzle_diameter,
+        } + 1e-9;
         let (mut end, mut total) = (start, heights[start]);
-        while end + 1 < heights.len() && total + heights[end + 1] <= most {
+        while end + 1 < heights.len()
+            && total + heights[end + 1] <= most
+            && combine_alike(settings, layers.at(end + 1))
+        {
             end += 1;
             total += heights[end];
         }
