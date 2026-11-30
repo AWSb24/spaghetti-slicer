@@ -31,6 +31,38 @@ use crate::{
     apply_object_toml, apply_range_orca, apply_range_toml,
 };
 
+/// The first two of `items` (counted from 1) that overlap: their bounding
+/// boxes meet, and at one of nine heights spread over the height they
+/// share their cross-sections have more than 0.01 mm² in common.
+fn overlapping_items(items: &[Mesh]) -> Option<(usize, usize)> {
+    let bounds: Vec<Option<([f64; 3], [f64; 3])>> = items.iter().map(Mesh::bounds).collect();
+    for (i, a) in items.iter().enumerate() {
+        for (j, b) in items.iter().enumerate().skip(i + 1) {
+            let (Some((alo, ahi)), Some((blo, bhi))) = (bounds[i], bounds[j]) else {
+                continue;
+            };
+            if (0..3).any(|k| ahi[k] <= blo[k] || bhi[k] <= alo[k]) {
+                continue;
+            }
+            let (lo, hi) = (alo[2].max(blo[2]), ahi[2].min(bhi[2]));
+            let heights: Vec<f64> = (0..9)
+                .map(|k| lo + (hi - lo) * (k as f64 + 0.5) / 9.0)
+                .collect();
+            let (sa, sb) = (
+                slicer_core::slice::slice_mesh(a, &heights),
+                slicer_core::slice::slice_mesh(b, &heights),
+            );
+            let common = sa.iter().zip(&sb).any(|(x, y)| {
+                slicer_core::polygon::area(&slicer_core::polygon::intersection(x, y)) > 0.01
+            });
+            if common {
+                return Some((i + 1, j + 1));
+            }
+        }
+    }
+    None
+}
+
 /// Largest number of setting names a warning lists in its message; the
 /// `keys` field of the warning holds them all.
 const LISTED_KEYS: usize = 12;
@@ -583,6 +615,28 @@ pub fn model_objects(
     }
     let mesh = slicer_formats::parse_model_with_filaments(model.bytes, plate, &filaments, warnings)
         .map_err(|e| named(name, e))?;
+    // Read as one, the build items of a 3MF print as one solid; where two
+    // of them overlap that is likely a mistake in the file.
+    if is_3mf {
+        let items =
+            slicer_formats::parse_3mf_plate_objects(model.bytes, plate, &mut Diagnostics::new())
+                .map(|items| items.into_iter().map(|(_, mesh)| mesh).collect::<Vec<_>>())
+                .unwrap_or_default();
+        if let Some((a, b)) = overlapping_items(&items) {
+            warnings.push(
+                named(
+                    name,
+                    Diagnostic::warning(
+                        "model.items_overlap",
+                        format!(
+                            "build items {a} and {b} of the 3MF file overlap; they print as one solid"
+                        ),
+                    ),
+                )
+                .with("items", format!("{a},{b}")),
+            );
+        }
+    }
     Ok(vec![(
         mesh,
         None,
@@ -1108,6 +1162,29 @@ mod tests {
             ("Metadata/model_settings.config", settings),
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn overlapping_build_items_of_a_3mf_are_reported() {
+        let cube = Mesh::cuboid(20.0, 20.0, 6.0);
+        let moved = |dx: f64, dz: f64| {
+            let mut mesh = cube.clone();
+            mesh.translate([dx, 0.0, dz]);
+            mesh
+        };
+        // Side by side, touching, or stacked: nothing in common.
+        assert_eq!(
+            overlapping_items(&[moved(0.0, 0.0), moved(30.0, 0.0)]),
+            None
+        );
+        assert_eq!(
+            overlapping_items(&[moved(0.0, 0.0), moved(20.0, 0.0)]),
+            None
+        );
+        assert_eq!(overlapping_items(&[moved(0.0, 0.0), moved(0.0, 6.0)]), None);
+        // Half inside one another.
+        let items = [moved(0.0, 0.0), moved(50.0, 0.0), moved(10.0, 0.0)];
+        assert_eq!(overlapping_items(&items), Some((1, 3)));
     }
 
     #[test]
