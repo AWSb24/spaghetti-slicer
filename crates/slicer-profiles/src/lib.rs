@@ -845,6 +845,17 @@ pub struct Settings {
     /// Highest acceleration of moves without extrusion, in mm/s² (`M204
     /// T`); 0 for no limit beyond `acceleration`.
     pub max_accel_travel: f64,
+    /// With `flavor = marlin`: acceleration of moves of the filament alone
+    /// (retraction and its undoing) in mm/s² (`M204 R`); 0 for none, when
+    /// they accelerate like travel.
+    pub max_accel_retracting: f64,
+    /// With `flavor = marlin`: the most the velocity along X changes at
+    /// once, in mm/s (`M205 X`); 0 for no limit beyond `jerk`. The time
+    /// estimate takes corners with the smaller of the two.
+    pub max_jerk_x: f64,
+    /// With `flavor = marlin`: the most the velocity along Y changes at
+    /// once, in mm/s (`M205 Y`); 0 for no limit beyond `jerk`.
+    pub max_jerk_y: f64,
     /// With `flavor = klipper`: the speed in mm/s at which the printer
     /// takes a 90° corner at `acceleration` (Klipper's
     /// `square_corner_velocity`); the time estimate takes the corners of
@@ -1078,6 +1089,9 @@ impl Default for Settings {
             max_accel_e: 0.0,
             max_accel_extruding: 0.0,
             max_accel_travel: 0.0,
+            max_accel_retracting: 0.0,
+            max_jerk_x: 0.0,
+            max_jerk_y: 0.0,
             square_corner_velocity: 5.0,
             minimum_cruise_ratio: 0.5,
             junction_deviation: 0.0,
@@ -1962,6 +1976,14 @@ impl Settings {
                 100_000.0,
             ),
             ("max_accel_travel", self.max_accel_travel, 0.0, 100_000.0),
+            (
+                "max_accel_retracting",
+                self.max_accel_retracting,
+                0.0,
+                100_000.0,
+            ),
+            ("max_jerk_x", self.max_jerk_x, 0.0, 1000.0),
+            ("max_jerk_y", self.max_jerk_y, 0.0, 1000.0),
             (
                 "square_corner_velocity",
                 self.square_corner_velocity,
