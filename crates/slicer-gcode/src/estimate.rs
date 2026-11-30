@@ -231,17 +231,27 @@ impl<'a> Estimator<'a> {
     /// The first moves of the writer, from wherever the start G-code left
     /// the nozzle: down or up to `z`, then across to `to` (each if known),
     /// at `travel_speed`; counted in [`Estimator::motion`] with the start
-    /// G-code, as the writer does not know where they start.
-    // ponytail: at the acceleration the start G-code leaves, also where the
-    // writer sets `travel_acceleration` before the first travel.
-    pub(crate) fn lead_in(&mut self, (z, to): (Option<f64>, Option<Point>)) {
+    /// G-code, as the writer does not know where they start. The move of Z
+    /// goes with the acceleration the start G-code leaves, the travel with
+    /// the one the writer set before it (`travel_acceleration`), if it set
+    /// one; where that differs, the printer comes to rest between the two,
+    /// as at every change of the limits here.
+    pub(crate) fn lead_in(&mut self, (z, to): (Option<f64>, Option<(Point, Option<f64>)>)) {
         self.part = Part::StartEnd;
         let feed = self.feed;
         self.feed = self.settings.travel_speed;
         if let Some(z) = z {
             self.push([self.position[0], self.position[1], z], 0.0);
         }
-        if let Some([x, y]) = to {
+        if let Some(([x, y], accel)) = to {
+            if let Some(accel) = accel {
+                let mut next = self.machine;
+                next.writer_accel(accel);
+                if next != self.machine {
+                    self.rest();
+                    self.machine = next;
+                }
+            }
             self.push([x, y, self.position[2]], 0.0);
         }
         self.feed = feed;
@@ -732,7 +742,7 @@ mod tests {
         // Homed at the origin, up to Z 10, across 30, 40 (50 mm) at 100 mm/s.
         let mut estimate = Estimator::new(&settings);
         estimate.run("G28", Part::StartEnd);
-        estimate.lead_in((Some(10.0), Some([30.0, 40.0])));
+        estimate.lead_in((Some(10.0), Some(([30.0, 40.0], None))));
         let lead = estimate.motion - settings.homing_time;
         assert!((lead - 0.6).abs() < 1e-3, "{lead}");
         assert_eq!(estimate.position, [30.0, 40.0, 10.0]);
@@ -740,11 +750,22 @@ mod tests {
         let mut estimate = Estimator::new(&settings);
         estimate.run("G91\nG1 X30 Y40 F3000", Part::StartEnd);
         assert!((estimate.motion - 1.0).abs() < 1e-3);
-        estimate.lead_in((Some(0.0), Some([0.0, 0.0])));
+        estimate.lead_in((Some(0.0), Some(([0.0, 0.0], None))));
         assert!((estimate.motion - 1.5).abs() < 1e-3, "{}", estimate.motion);
         assert!(!estimate.relative);
         // The feed rate of the start G-code stays for what reads on.
         assert!((estimate.feed - 50.0).abs() < 1e-9);
+        // The travel goes with the acceleration the writer set for it: 50 mm
+        // at 100 mm/s² never reach 100 mm/s, 2 * sqrt(25 * 2 / 100) s; the
+        // move of Z before it keeps that of the start G-code.
+        let mut estimate = Estimator::new(&settings);
+        estimate.lead_in((None, Some(([30.0, 40.0], Some(100.0)))));
+        assert!((estimate.motion - 2.0_f64.sqrt()).abs() < 1e-9);
+        let mut estimate = Estimator::new(&settings);
+        estimate.lead_in((Some(10.0), Some(([0.0, 0.0], Some(100.0)))));
+        let mut alone = Estimator::new(&settings);
+        alone.lead_in((Some(10.0), None));
+        assert!((estimate.motion - alone.motion).abs() < 1e-9);
     }
 
     #[test]
@@ -919,6 +940,32 @@ mod tests {
         machine.corners = crate::Corners::Jerk([4.0, 3.0]);
         let square = machine.corner(&a, &b, [100.0; 2]);
         assert!((square - 2.4).abs() < 1e-12, "{square}");
+        // Z and the filament change their velocity by at most their own
+        // jerk: straight on along X from a line taking 0.05 mm of filament
+        // per mm into a travel, the filament stops from 0.05 v, so
+        // v <= 1 / 0.05 with an E jerk of 1; without one nothing slows.
+        let jerky = Machine::of(&Settings {
+            max_jerk_z: 0.5,
+            max_jerk_e: 1.0,
+            ..fast.clone()
+        });
+        let line = crate::Move {
+            axes: [1.0, 0.0, 0.0, 0.05],
+            ..along([1.0, 0.0])
+        };
+        assert!((jerky.corner(&line, &a, [100.0; 2]) - 20.0).abs() < 1e-9);
+        let plain = Machine::of(&fast);
+        assert_eq!(plain.corner(&line, &a, [100.0; 2]), f64::INFINITY);
+        // Up along Z after X: X stops (v <= 8), Z starts (v <= 0.5).
+        let up = crate::Move {
+            axes: [0.0, 0.0, 1.0, 0.0],
+            ..along([0.0, 0.0])
+        };
+        assert!((jerky.corner(&a, &up, [100.0; 2]) - 0.5).abs() < 1e-12);
+        assert!((plain.corner(&a, &up, [100.0; 2]) - 8.0).abs() < 1e-12);
+        // `M205 Z` and `E` set them.
+        let set = machine_after_from(plain, "M205 Z0.3 E2", &fast);
+        assert_eq!(set.jerk_ze, [0.3, 2.0]);
     }
 
     #[test]

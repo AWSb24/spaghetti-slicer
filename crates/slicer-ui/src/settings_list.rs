@@ -138,7 +138,14 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
             ("Travel speed", &["travel_speed"]),
             (
                 "Volumetric speed",
-                &["max_volumetric_speed", "filament_max_volumetric_speed"],
+                &[
+                    "max_volumetric_speed",
+                    "filament_max_volumetric_speed",
+                    "max_external_volumetric_speed",
+                    "filament_max_external_volumetric_speed",
+                    "max_volumetric_extrusion_rate_slope",
+                    "max_volumetric_extrusion_rate_slope_segment_length",
+                ],
             ),
             (
                 "Acceleration",

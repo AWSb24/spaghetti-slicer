@@ -348,6 +348,10 @@ struct Machine {
     /// Klipper's square corner velocity in mm/s.
     square_corner: f64,
     corners: Corners,
+    /// With [`Corners::Jerk`]: the most the velocity of Z and of the
+    /// filament changes at once, in mm/s (`max_jerk_z`, `max_jerk_e`,
+    /// `M205 Z`/`E`); infinite without a limit.
+    jerk_ze: [f64; 2],
     /// The share of the acceleration a move may use to reach its top speed
     /// without cruising: 1 - `minimum_cruise_ratio` for Klipper, else 1.
     reach: f64,
@@ -408,6 +412,7 @@ impl Machine {
                 limit(settings.max_accel_retracting)
             },
             square_corner: settings.square_corner_velocity,
+            jerk_ze: [limit(settings.max_jerk_z), limit(settings.max_jerk_e)],
             max_speed: [
                 settings.max_speed_x,
                 settings.max_speed_y,
@@ -457,13 +462,13 @@ impl Machine {
     /// sets the highest acceleration and `M203` the highest speed of X, Y,
     /// Z and E; `M204` the acceleration of printing (`P`), travel (`T`) or
     /// both (`S`), and of retraction (`R`); `M205` the junction deviation
-    /// (`J`) or the jerk of X and Y (`X`, `Y`). Klipper knows only `M204`:
-    /// `S`, or the smaller of `P` and `T` when both are given. Other codes
-    /// and values of 0 or less change nothing.
-    // ponytail: the jerk of Z and E (`M205 Z`/`E`) and the lowest feed
-    // rates (`M205 S`/`T`) are not modelled; `M205 X` and `Y` set the jerk
-    // of their axis only on a printer whose corners go by jerk
-    // (`junction_deviation` = 0), as on Marlin with classic jerk; `M205 J`
+    /// (`J`) or the jerk of X, Y, Z and E (`X`, `Y`, `Z`, `E`). Klipper
+    /// knows only `M204`: `S`, or the smaller of `P` and `T` when both are
+    /// given. Other codes and values of 0 or less change nothing.
+    // ponytail: the lowest feed rates (`M205 S`/`T`) are not modelled;
+    // `M205 X` and `Y` set the jerk of their axis only on a printer whose
+    // corners go by jerk (`junction_deviation` = 0), as on Marlin with
+    // classic jerk, and the jerk of Z and E counts only there; `M205 J`
     // switches to junction deviation.
     fn limit_command(&mut self, code: u32, value: &dyn Fn(char) -> Option<f64>) {
         let given = |letter: char| value(letter).filter(|&v| v > 0.0);
@@ -512,6 +517,11 @@ impl Machine {
                         }
                     }
                 }
+                for (jerk, axis) in self.jerk_ze.iter_mut().zip(['Z', 'E']) {
+                    if let Some(v) = given(axis) {
+                        *jerk = v;
+                    }
+                }
             }
             _ => {}
         }
@@ -543,8 +553,7 @@ impl Machine {
     /// An axis that moves `share` mm per mm of the move goes `share` times
     /// as fast as the move and accelerates `share` times as hard.
     // ponytail: limits per axis, not per motor (CoreXY and delta printers
-    // limit their motors); jerk counts for X and Y, not for Z and the
-    // filament.
+    // limit their motors).
     fn limits(&self, m: &Move) -> (f64, f64) {
         let alone = m.axes[..3].iter().all(|&a| a == 0.0);
         let mut speed = if alone {
@@ -601,11 +610,15 @@ impl Machine {
     /// acceleration, as Klipper's documentation defines it, and slower only
     /// where a limit per axis lowers a move's acceleration below that.
     /// Marlin's junction deviation is one d in mm for all moves.
+    ///
+    /// With jerk, the velocity of Z and of the filament each also changes
+    /// by at most its own jerk where one is set: v * |a - b| along that
+    /// axis per mm of the moves ([`Move::axes`]).
     fn corner(&self, a: &Move, b: &Move, accel: [f64; 2]) -> f64 {
         match self.corners {
             Corners::Jerk([x, y]) => {
                 let change = distance(a.direction, b.direction);
-                if change <= 1e-9 {
+                let flat = if change <= 1e-9 {
                     f64::INFINITY
                 } else if x == y {
                     x / change
@@ -616,7 +629,15 @@ impl Machine {
                     let dx = (a.direction[0] - b.direction[0]) / x;
                     let dy = (a.direction[1] - b.direction[1]) / y;
                     1.0 / (dx * dx + dy * dy).sqrt()
+                };
+                let mut v = flat;
+                for (axis, jerk) in [2, 3].into_iter().zip(self.jerk_ze) {
+                    let change = (a.axes[axis] - b.axes[axis]).abs();
+                    if jerk.is_finite() && change > 1e-9 {
+                        v = v.min(jerk / change);
+                    }
                 }
+                v
             }
             Corners::Deviation(deviation) => {
                 let (u, w) = (&a.axes, &b.axes);
@@ -651,7 +672,8 @@ impl Machine {
 /// G-code (`emit_machine_limits`). Marlin: `M201` and `M203` with the
 /// limits per axis that are set, `M204` with the accelerations of printing
 /// and travel (and retraction, if `max_accel_retracting` is set) and
-/// `M205` with the jerk of X and Y or `junction_deviation`. Klipper:
+/// `M205` with the jerk of X and Y (and of Z and E where set) or
+/// `junction_deviation`. Klipper:
 /// `SET_VELOCITY_LIMIT` with the speed limit of the nozzle (the smaller of
 /// `max_speed_x` and `max_speed_y`, if set), the acceleration, the
 /// `square_corner_velocity` and the `minimum_cruise_ratio`.
@@ -714,7 +736,15 @@ fn machine_limits(settings: &Settings) -> String {
         Corners::Deviation(deviation) => {
             writeln!(out, "M205 J{deviation} ; junction deviation [mm]")
         }
-        Corners::Jerk([x, y]) => writeln!(out, "M205 X{x} Y{y} ; jerk [mm/s]"),
+        Corners::Jerk([x, y]) => {
+            let mut words = format!("M205 X{x} Y{y}");
+            for (letter, jerk) in ['Z', 'E'].into_iter().zip(machine.jerk_ze) {
+                if jerk.is_finite() {
+                    let _ = write!(words, " {letter}{jerk}");
+                }
+            }
+            writeln!(out, "{words} ; jerk [mm/s]")
+        }
     };
     out
 }
@@ -830,8 +860,9 @@ struct Writer<'a> {
     accelerations: bool,
     /// The first move of Z and the first travel, which go from where the
     /// start G-code left the nozzle and so are not among `moves`; the
-    /// estimate times them with the start G-code.
-    lead_in: (Option<f64>, Option<Point>),
+    /// estimate times them with the start G-code. The travel goes with the
+    /// acceleration the writer set for it, if it set one.
+    lead_in: (Option<f64>, Option<(Point, Option<f64>)>),
     /// The printer as the G-code so far leaves it, for the estimate: the
     /// limits of the start G-code and of the tool change G-code.
     machine: Machine,
@@ -1189,7 +1220,7 @@ impl<'a> Writer<'a> {
             change.back = Some((to, self.z, accel));
         } else if self.position.is_none() && self.lead_in.1.is_none() {
             // From where the start G-code left the nozzle.
-            self.lead_in.1 = Some(to);
+            self.lead_in.1 = Some((to, accel));
         }
         if hop {
             self.move_z(self.land.unwrap_or(self.z));
@@ -1281,12 +1312,70 @@ impl<'a> Writer<'a> {
         self.extend_trail(from, to);
     }
 
+    /// Like [`Writer::extrude_all`] without arcs, for a path that ramps its
+    /// flow (`ramp`): every move is cut into equal pieces no longer than
+    /// [`Ramp::piece`], each at the speed the ramp allows at its middle, so
+    /// that q² of neighbouring pieces differs by at most the slope allows
+    /// over the longer one, and from the line before or after the path by
+    /// at most what it allows over half a piece. Neighbouring pieces at the
+    /// same speed stay one move, so stretches at full speed keep their
+    /// moves.
+    fn extrude_ramped(
+        &mut self,
+        points: &[Point],
+        filament_per_mm: f64,
+        speed: f64,
+        kind: PathKind,
+        ramp: &Ramp,
+    ) {
+        let mut done = 0.0;
+        for &to in points {
+            let Some(from) = self.position else { return };
+            let length = distance(from, to);
+            if length < 1e-4 {
+                continue;
+            }
+            // ponytail: a move longer than the piece length times
+            // u32::MAX would not be cut finer; no bed is that large.
+            let pieces = (length / ramp.piece).ceil().clamp(1.0, f64::from(u32::MAX)) as u32;
+            let along = |k: u32| f64::from(k) / f64::from(pieces);
+            let piece_speed = |k: u32| {
+                let middle = (along(k) + along(k + 1)) / 2.0;
+                ramp.speed_at(done + length * middle, speed)
+            };
+            let mut k = 0;
+            while k < pieces {
+                let v = piece_speed(k);
+                let mut end = k + 1;
+                while end < pieces && piece_speed(end) == v {
+                    end += 1;
+                }
+                let point = if end == pieces {
+                    to
+                } else {
+                    let t = along(end);
+                    [
+                        from[0] + (to[0] - from[0]) * t,
+                        from[1] + (to[1] - from[1]) * t,
+                    ]
+                };
+                self.extrude(point, filament_per_mm, v, kind);
+                k = end;
+            }
+            done += length;
+        }
+    }
+
     /// Extrudes along `points` from where the nozzle is. With
     /// `arc_fitting`, runs of the points that lie on a circle become arcs,
     /// see [`fit_arc`]; the filament, the time estimate and the wipe trail
-    /// stay those of the straight lines.
+    /// stay those of the straight lines. Extrusion rate smoothing
+    /// (`max_volumetric_extrusion_rate_slope`) turns arcs off, as its
+    /// pieces need straight moves.
     fn extrude_all(&mut self, points: &[Point], filament_per_mm: f64, speed: f64, kind: PathKind) {
-        let Some(start) = self.position.filter(|_| self.settings.arc_fitting) else {
+        let arcs =
+            self.settings.arc_fitting && self.settings.max_volumetric_extrusion_rate_slope <= 0.0;
+        let Some(start) = self.position.filter(|_| arcs) else {
             for &point in points {
                 self.extrude(point, filament_per_mm, speed, kind);
             }
@@ -1775,10 +1864,14 @@ fn write_layer(
         }
     }
 
+    let ramps = match rise_from {
+        None => ramps(settings, (layer, index), context, slow),
+        Some(_) => Vec::new(),
+    };
     let mut current_kind = None;
     // The object whose label is open.
     let mut open = None;
-    for path in &layer.paths {
+    for (number, path) in layer.paths.iter().enumerate() {
         let Some(&first) = path.points.first() else {
             continue;
         };
@@ -1847,19 +1940,17 @@ fn write_layer(
             carry.fan = wanted;
             let _ = writeln!(w.out, "M106 S{:.0}", carry.fan * 2.55);
         }
-        let filament_per_mm = filament_per_mm(settings, own, path, layer, context.filament_area);
         if current_kind != Some(path.kind) {
             current_kind = Some(path.kind);
             let _ = writeln!(w.out, ";TYPE:{}", label(path.kind));
         }
-        // `slow` stretches the speeds of all paths alike; it only slows
-        // down, so the volumetric limit holds after it as well.
-        let speed = volume_limited(
-            speed_of(own, path, index),
-            own.max_volumetric_speed_of(path.extruder),
-            filament_per_mm * context.filament_area,
+        let (filament_per_mm, speed) = path_feed(
+            (settings, own),
+            path,
+            (layer, index),
+            context.filament_area,
+            slow,
         );
-        let speed = slowed(speed, slow, settings);
         let accel = path_acceleration(own, path.kind, index);
         w.set_accel(w.accelerations.then_some(accel));
         if let Some(from) = rise_from {
@@ -1893,16 +1984,217 @@ fn write_layer(
             );
             continue;
         }
-        let mut points = path.points[1..].to_vec();
-        if path.closed {
-            points.push(first);
+        let points = path_points(path);
+        match ramps.get(number).copied().flatten() {
+            Some(ramp) => w.extrude_ramped(&points, filament_per_mm, speed, path.kind, &ramp),
+            None => w.extrude_all(&points, filament_per_mm, speed, path.kind),
         }
-        w.extrude_all(&points, filament_per_mm, speed, path.kind);
     }
     if let Some(o) = open {
         end_label(&mut w.out, settings, o);
     }
     Ok(())
+}
+
+/// The points `path` extrudes to from its first one: the rest of them, and
+/// back to the first for a closed path.
+fn path_points(path: &Path) -> Vec<Point> {
+    let mut points = path.points[1..].to_vec();
+    if path.closed {
+        points.extend(path.points.first());
+    }
+    points
+}
+
+/// The filament per mm of `path` on `layer` (number `index`) and the speed
+/// in mm/s it prints at: [`speed_of`] for the settings of its object and
+/// layer (`own`), no faster than its volumetric limit ([`volume_limit`]),
+/// then slowed by `slow` for `min_layer_time` as the plate (`settings`)
+/// says.
+fn path_feed(
+    (settings, own): (&Settings, &Settings),
+    path: &Path,
+    (layer, index): (&Layer, usize),
+    filament_area: f64,
+    slow: f64,
+) -> (f64, f64) {
+    let filament_per_mm = filament_per_mm(settings, own, path, layer, filament_area);
+    // `slow` stretches the speeds of all paths alike; it only slows down,
+    // so the volumetric limit holds after it as well.
+    let speed = volume_limited(
+        speed_of(own, path, index),
+        volume_limit(own, path, layer),
+        filament_per_mm * filament_area,
+    );
+    (filament_per_mm, slowed(speed, slow, settings))
+}
+
+/// How the flow of a path ramps between those of the paths printed
+/// right before and after it, for `max_volumetric_extrusion_rate_slope`
+/// ([`ramps`]). The squared flow q² (mm⁶/s²) may change by at most `rise`
+/// per mm of the path, as dq/dt <= S with dt = ds * A / q gives
+/// d(q²) <= 2 * S * A * ds for a line of A mm³ per mm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ramp {
+    /// q² of the path at its own speed.
+    full: f64,
+    /// The highest q² at the start of the path, coming from the paths
+    /// before it, and at its end, going down to the paths after it.
+    ends: [f64; 2],
+    /// 2 * S * A: how much q² may change per mm.
+    rise: f64,
+    /// Length of the path in mm, as the writer extrudes it.
+    length: f64,
+    /// Filament volume per mm of the path, mm³.
+    area: f64,
+    /// Longest piece in mm the path is cut into where it ramps.
+    piece: f64,
+}
+
+impl Ramp {
+    /// The highest speed in mm/s at `s` mm along the path, which prints
+    /// at `speed` where it does not ramp: the flow coming up from the start
+    /// and going down to the end at the rate the slope allows.
+    fn speed_at(&self, s: f64, speed: f64) -> f64 {
+        let up = self.ends[0] + self.rise * s;
+        let down = self.ends[1] + self.rise * (self.length - s).max(0.0);
+        let q2 = up.min(down);
+        if q2 >= self.full {
+            speed
+        } else {
+            q2.max(0.0).sqrt() / self.area
+        }
+    }
+}
+
+/// The ramps of the paths of `layer` (number `index`) in the order of its
+/// paths, for `max_volumetric_extrusion_rate_slope` (empty when that is
+/// 0): `None` for a path that prints at its own speed all along.
+///
+/// Paths that follow each other without a move in between (the next one
+/// starts where the last one ended, with the same extruder and no travel)
+/// form a chain along which the flow q (mm³/s) changes by at most the
+/// slope S per second. Where it would change faster, the faster path slows
+/// down before the slower one and speeds up again after it, over as many
+/// mm as q² needs to change at 2 * S * A per mm ([`Ramp`]). As in a
+/// motion planner, a pass forwards gives each path the flow it can have at
+/// its start, coming from the paths before, and a pass backwards the flow
+/// at its end, going down to the paths after; in between the flow follows
+/// the lower of the two lines, capped by the path's own. A travel, a tool
+/// change or the end of the layer ends a chain: the printer stops
+/// extruding there, and the next path starts at its own speed.
+// ponytail: scarf joints and the rising loops of vase mode end chains and
+// print without ramps; the preview colours by speed show paths at their
+// own speed.
+fn ramps(
+    settings: &Settings,
+    (layer, index): (&Layer, usize),
+    context: &Context,
+    slow: f64,
+) -> Vec<Option<Ramp>> {
+    let slope = settings.max_volumetric_extrusion_rate_slope;
+    if slope <= 0.0 {
+        return Vec::new();
+    }
+    // What the chains need of each path that can ramp.
+    struct Link {
+        full: f64,
+        rise: f64,
+        length: f64,
+        area: f64,
+        ends: [Point; 2],
+        extruder: u32,
+    }
+    let links: Vec<Option<Link>> = layer
+        .paths
+        .iter()
+        .map(|path| {
+            let &first = path.points.first()?;
+            let own = context.toolpaths.settings_on(path, layer, settings);
+            if Scarf::of(own, path, layer, index).is_some() {
+                return None;
+            }
+            let (filament_per_mm, speed) = path_feed(
+                (settings, own),
+                path,
+                (layer, index),
+                context.filament_area,
+                slow,
+            );
+            let area = filament_per_mm * context.filament_area;
+            // The length the writer extrudes: it skips moves under 1e-4 mm.
+            let (mut at, mut length) = (first, 0.0);
+            for p in path_points(path) {
+                let d = distance(at, p);
+                if d >= 1e-4 {
+                    length += d;
+                    at = p;
+                }
+            }
+            (area > 0.0 && speed > 0.0).then(|| Link {
+                full: (speed * area).powi(2),
+                rise: 2.0 * slope * area,
+                length,
+                area,
+                ends: [first, at],
+                extruder: path.extruder,
+            })
+        })
+        .collect();
+    // Whether path i follows path i - 1 without a move in between: the way
+    // from the end of one over the corners of the travel to the start of
+    // the next is shorter than the shortest move the writer makes.
+    let joined = |i: usize| {
+        if i == 0 || i >= links.len() {
+            return false;
+        }
+        let (Some(a), Some(b)) = (&links[i - 1], &links[i]) else {
+            return false;
+        };
+        let mut way = 0.0;
+        let mut at = a.ends[1];
+        for &p in layer.paths[i].travel.iter().chain([&b.ends[0]]) {
+            way += distance(at, p);
+            at = p;
+        }
+        a.extruder == b.extruder && way < 1e-4
+    };
+    let n = links.len();
+    let mut start = vec![f64::INFINITY; n];
+    let mut end = vec![f64::INFINITY; n];
+    let mut carried = f64::INFINITY;
+    for i in 0..n {
+        let Some(link) = &links[i] else { continue };
+        let from = if joined(i) { carried } else { f64::INFINITY };
+        start[i] = from.min(link.full);
+        carried = (start[i] + link.rise * link.length).min(link.full);
+    }
+    let mut carried = f64::INFINITY;
+    for i in (0..n).rev() {
+        let Some(link) = &links[i] else { continue };
+        let to = if joined(i + 1) {
+            carried
+        } else {
+            f64::INFINITY
+        };
+        end[i] = to.min(link.full);
+        carried = (end[i] + link.rise * link.length).min(link.full);
+    }
+    links
+        .iter()
+        .enumerate()
+        .map(|(i, link)| {
+            let link = link.as_ref()?;
+            (start[i] < link.full || end[i] < link.full).then_some(Ramp {
+                full: link.full,
+                ends: [start[i], end[i]],
+                rise: link.rise,
+                length: link.length,
+                area: link.area,
+                piece: settings.max_volumetric_extrusion_rate_slope_segment_length,
+            })
+        })
+        .collect()
 }
 
 /// The extruders `layer` uses, ascending: those of its paths with more
@@ -2312,9 +2604,43 @@ pub fn print_speed(settings: &Settings, path: &Path, layer: &Layer, index: usize
     let filament_per_mm = filament_per_mm(settings, settings, path, layer, filament_area);
     volume_limited(
         speed_of(settings, path, index),
-        settings.max_volumetric_speed_of(path.extruder),
+        volume_limit(settings, path, layer),
         filament_per_mm * filament_area,
     )
+}
+
+/// The most filament in mm³/s `path` on `layer` may take (0: no limit):
+/// the volumetric limit of its extruder, and on the visible outside
+/// ([`is_external`]) at most the external one.
+fn volume_limit(settings: &Settings, path: &Path, layer: &Layer) -> f64 {
+    let limit = settings.max_volumetric_speed_of(path.extruder);
+    let external = settings.max_external_volumetric_speed_of(path.extruder);
+    if external <= 0.0 || !is_external(path, layer) {
+        limit
+    } else if limit > 0.0 {
+        limit.min(external)
+    } else {
+        external
+    }
+}
+
+/// Whether `path` on `layer` is part of the visible outside, for
+/// `max_external_volumetric_speed`: outer and overhanging walls, bridges
+/// (all bridges here span air) and top surfaces that are not ironed, as
+/// Orca's user documentation lists them. A top surface counts as ironed
+/// where its layer has ironing of the same object.
+fn is_external(path: &Path, layer: &Layer) -> bool {
+    match path.kind {
+        PathKind::OuterWall
+        | PathKind::OverhangWall
+        | PathKind::OverhangWallFull
+        | PathKind::Bridge => true,
+        PathKind::TopSurface => !layer
+            .paths
+            .iter()
+            .any(|p| p.kind == PathKind::Ironing && p.object == path.object),
+        _ => false,
+    }
 }
 
 /// Like [`write_gcode`], and reports how far it has got in `progress`,
@@ -2985,6 +3311,203 @@ mod tests {
             ..combined
         };
         assert_eq!(infill(&unlimited).0, [plain.infill_speed * 60.0]);
+    }
+
+    #[test]
+    fn outside_lines_keep_to_the_external_volumetric_speed() {
+        let mesh = Mesh::cuboid(20.0, 20.0, 6.0);
+        // The feed rates of each line type above the first layer.
+        let feeds = |settings: &Settings| {
+            let output = slice(&mesh, settings);
+            let mut feeds: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            let (mut z, mut feed, mut kind) = (0.0, 0.0, String::new());
+            for line in output.gcode.lines() {
+                if let Some(height) = line.strip_prefix(";Z:") {
+                    z = height.parse().unwrap();
+                }
+                if let Some(name) = line.strip_prefix(";TYPE:") {
+                    kind = name.to_string();
+                }
+                if let Some(f) = word(line, 'F') {
+                    feed = f;
+                }
+                let moving = word(line, 'X').is_some() || word(line, 'Y').is_some();
+                if moving && word(line, 'E').is_some_and(|e| e > 0.0) && z > 0.3 {
+                    let list = feeds.entry(kind.clone()).or_default();
+                    if !list.contains(&feed) {
+                        list.push(feed);
+                    }
+                }
+            }
+            feeds
+        };
+        let plain = Settings {
+            min_layer_time: 0.0,
+            fan_layer_time: 0.0,
+            ..Settings::default()
+        };
+        let free = feeds(&plain);
+        let external = Settings {
+            max_external_volumetric_speed: 1.5,
+            ..plain.clone()
+        };
+        let everywhere = Settings {
+            max_volumetric_speed: 1.5,
+            ..plain.clone()
+        };
+        let (outside, all) = (feeds(&external), feeds(&everywhere));
+        // Outer walls and top surfaces as with the limit for all lines, the
+        // others at their own speed.
+        for kind in ["Outer wall", "Top surface"] {
+            assert_eq!(outside[kind], all[kind], "{kind}");
+            assert!(outside[kind][0] < free[kind][0], "{kind}");
+        }
+        for kind in ["Inner wall", "Sparse infill"] {
+            assert_eq!(outside[kind], free[kind], "{kind}");
+        }
+        // The lower of both limits counts.
+        let lower = Settings {
+            max_volumetric_speed: 1.0,
+            ..plain.clone()
+        };
+        let both = Settings {
+            max_volumetric_speed: 1.0,
+            ..external.clone()
+        };
+        assert_eq!(feeds(&both)["Outer wall"], feeds(&lower)["Outer wall"]);
+        // Ironed top surfaces keep the higher limit.
+        let ironed = Settings {
+            ironing: true,
+            ..external.clone()
+        };
+        assert_eq!(feeds(&ironed)["Top surface"], free["Top surface"]);
+        // The extruder's own limit comes first; 0 lifts it.
+        let own = Settings {
+            filament_max_external_volumetric_speed: "0".into(),
+            ..external.clone()
+        };
+        assert_eq!(feeds(&own)["Outer wall"], free["Outer wall"]);
+    }
+
+    /// For extruding moves that follow each other without anything else
+    /// moving in between: how many change the flow q (mm³/s) by more than
+    /// a slope of `slope` mm³/s² allows over the longer of the two (q²
+    /// changes by at most 2 * slope * A * l for a move of l mm taking A
+    /// mm³ per mm), and how many change it at all.
+    fn flow_changes(gcode: &str, slope: f64, filament_diameter: f64) -> (usize, usize) {
+        let area = PI * (filament_diameter / 2.0).powi(2);
+        let (mut too_fast, mut changes) = (0, 0);
+        let (mut at, mut feed) = ([0.0, 0.0], 0.0);
+        let mut last: Option<(f64, f64)> = None;
+        for line in gcode.lines() {
+            if let Some(f) = word(line, 'F') {
+                feed = f / 60.0;
+            }
+            let (x, y) = (word(line, 'X'), word(line, 'Y'));
+            if x.is_none() && y.is_none() {
+                if line.starts_with('G') {
+                    last = None;
+                }
+                continue;
+            }
+            let to = [x.unwrap_or(at[0]), y.unwrap_or(at[1])];
+            let length = distance(at, to);
+            at = to;
+            let e = word(line, 'E').filter(|&e| e > 0.0 && line.starts_with("G1 "));
+            let Some(e) = e.filter(|_| length > 0.0 && word(line, 'Z').is_none()) else {
+                last = None;
+                continue;
+            };
+            let volume = e * area;
+            let q2 = (feed * volume / length).powi(2);
+            if let Some((before, before_volume)) = last {
+                let allowed = 2.0 * slope * volume.max(before_volume);
+                if (q2 - before).abs() > allowed * 1.05 + 0.005 * q2.max(before) {
+                    too_fast += 1;
+                }
+                if (q2 - before).abs() > 0.01 * q2 {
+                    changes += 1;
+                }
+            }
+            last = Some((q2, volume));
+        }
+        (too_fast, changes)
+    }
+
+    #[test]
+    fn extrusion_rate_smoothing_ramps_the_flow_between_lines() {
+        // A slab over a block: its outer walls turn into overhangs and back
+        // without a travel.
+        let mut mesh = Mesh::cuboid(10.0, 10.0, 4.0);
+        let mut slab = Mesh::cuboid(20.0, 10.0, 2.0);
+        slab.translate([-5.0, 0.0, 4.0]);
+        mesh.merge(&slab);
+        let plain = Settings {
+            overhang_speed: 10.0,
+            outer_wall_speed: 100.0,
+            min_layer_time: 0.0,
+            fan_layer_time: 0.0,
+            arc_fitting: true,
+            ..Settings::default()
+        };
+        let slope = 2.0;
+        let smooth = Settings {
+            max_volumetric_extrusion_rate_slope: slope,
+            max_volumetric_extrusion_rate_slope_segment_length: 1.0,
+            ..plain.clone()
+        };
+        let (before, after) = (slice(&mesh, &plain), slice(&mesh, &smooth));
+        let d = plain.filament_diameter;
+        let (too_fast, _) = flow_changes(&before.gcode, slope, d);
+        assert!(too_fast > 4, "{too_fast}");
+        let (too_fast, changes) = flow_changes(&after.gcode, slope, d);
+        assert_eq!(too_fast, 0);
+        assert!(changes > 20, "{changes}");
+        // It only slows down, with the same filament, and fits no arcs.
+        let (b, a) = (&before.stats, &after.stats);
+        assert!(a.print_time_s > b.print_time_s + 1.0, "{a:?} {b:?}");
+        assert!((a.filament_length_mm - b.filament_length_mm).abs() < 1e-3);
+        assert!(
+            after
+                .gcode
+                .lines()
+                .all(|l| !l.starts_with("G2 ") && !l.starts_with("G3 "))
+        );
+        // The overhangs keep their own speed, the outer walls ramp down to
+        // it before them.
+        let mut kind = "";
+        let mut feeds = Vec::new();
+        for line in after.gcode.lines() {
+            if let Some(name) = line.strip_prefix(";TYPE:") {
+                kind = name;
+            } else if let Some(f) = word(line, 'F')
+                .filter(|_| line.starts_with("G1 X") && word(line, 'E').is_some_and(|e| e > 0.0))
+            {
+                feeds.push((kind, f));
+            }
+        }
+        assert!(
+            feeds
+                .iter()
+                .all(|&(k, f)| k != "Overhang wall" || f == 600.0)
+        );
+        let ramped = feeds
+            .iter()
+            .filter(|&&(k, f)| k == "Outer wall" && f > 600.0 && f < 6000.0)
+            .count();
+        assert!(ramped > 10, "{ramped}");
+        // A steep slope changes nothing but the arcs.
+        let steep = Settings {
+            max_volumetric_extrusion_rate_slope: 100_000.0,
+            arc_fitting: false,
+            ..smooth.clone()
+        };
+        let straight = Settings {
+            arc_fitting: false,
+            ..plain.clone()
+        };
+        let moves = |s: &Settings| moves_only(&slice(&mesh, s).gcode).to_string();
+        assert_eq!(moves(&steep), moves(&straight));
     }
 
     #[test]
@@ -4221,6 +4744,21 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             let at = gcode.find(line).unwrap_or(usize::MAX);
             assert!(at < start, "{line}");
         }
+        // The jerk of Z and E where set; the estimate reads it back alike.
+        let jerky = Settings {
+            max_jerk_z: 0.4,
+            max_jerk_e: 5.0,
+            ..settings.clone()
+        };
+        let written = slice(&mesh, &jerky);
+        assert!(written.gcode.contains("\nM205 X8 Y8 Z0.4 E5 "));
+        let read = Settings {
+            start_gcode: format!("M205 Z0.4 E5\n{}", settings.start_gcode),
+            ..settings.clone()
+        };
+        let (a, b) = (written.stats.print_time_s, slice(&mesh, &read).stats);
+        assert!((a - b.print_time_s).abs() < 1e-6, "{a} {b:?}");
+        assert!(a > slice(&mesh, &settings).stats.print_time_s);
         settings.junction_deviation = 0.02;
         assert!(slice(&mesh, &settings).gcode.contains("\nM205 J0.02 "));
         // Klipper gets what `SET_VELOCITY_LIMIT` can set: one speed limit

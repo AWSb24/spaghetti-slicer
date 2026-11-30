@@ -290,6 +290,31 @@ pub struct Settings {
     /// without an entry keep `max_volumetric_speed`, entries beyond
     /// `extruder_count` are ignored.
     pub filament_max_volumetric_speed: String,
+    /// Most filament in mm³/s for the visible outside of the part, which
+    /// many materials print glossy only below a certain flow: outer walls,
+    /// overhanging walls, bridges and top surfaces that are not ironed
+    /// (on a layer where no ironing of their object follows) are slowed
+    /// down so that they take no more volume per second, on top of
+    /// `max_volumetric_speed`. 0 sets no limit.
+    pub max_external_volumetric_speed: f64,
+    /// `max_external_volumetric_speed` of every extruder in mm³/s,
+    /// separated by commas in the order of the extruders; 0 sets no limit
+    /// for that extruder. Extruders without an entry keep
+    /// `max_external_volumetric_speed`.
+    pub filament_max_external_volumetric_speed: String,
+    /// Fastest change of the volume extruded per second, in mm³/s²
+    /// (extrusion rate smoothing): where a line follows another without a
+    /// travel between them and takes filament at a different rate, the
+    /// faster one is cut into pieces of
+    /// `max_volumetric_extrusion_rate_slope_segment_length` that slow down
+    /// towards the slower one and speed up again after it, so that the
+    /// flow changes by no more than this per second. Only slows down;
+    /// arcs are not fitted while it is on. 0 turns it off.
+    pub max_volumetric_extrusion_rate_slope: f64,
+    /// Length in mm of the pieces of
+    /// `max_volumetric_extrusion_rate_slope`: shorter pieces give smoother
+    /// ramps and more G-code.
+    pub max_volumetric_extrusion_rate_slope_segment_length: f64,
     /// Pressure advance (linear advance) factor written at the start of the
     /// print: `M900 K` for Marlin, `SET_PRESSURE_ADVANCE` for Klipper. 0
     /// leaves the printer's own value.
@@ -856,6 +881,15 @@ pub struct Settings {
     /// With `flavor = marlin`: the most the velocity along Y changes at
     /// once, in mm/s (`M205 Y`); 0 for no limit beyond `jerk`.
     pub max_jerk_y: f64,
+    /// With `flavor = marlin` and corners by jerk (`junction_deviation` =
+    /// 0): the most the velocity along Z changes at once, in mm/s (`M205
+    /// Z`); the time estimate slows the junctions of moves that start or
+    /// stop Z. 0 for no limit.
+    pub max_jerk_z: f64,
+    /// With `flavor = marlin` and corners by jerk: the most the velocity of
+    /// the filament changes at once, in mm/s (`M205 E`), for example where
+    /// a retraction starts or a line begins to extrude. 0 for no limit.
+    pub max_jerk_e: f64,
     /// With `flavor = klipper`: the speed in mm/s at which the printer
     /// takes a 90° corner at `acceleration` (Klipper's
     /// `square_corner_velocity`); the time estimate takes the corners of
@@ -945,6 +979,10 @@ impl Default for Settings {
             min_print_speed: 10.0,
             max_volumetric_speed: 0.0,
             filament_max_volumetric_speed: String::new(),
+            max_external_volumetric_speed: 0.0,
+            filament_max_external_volumetric_speed: String::new(),
+            max_volumetric_extrusion_rate_slope: 0.0,
+            max_volumetric_extrusion_rate_slope_segment_length: 3.0,
             pressure_advance: 0.0,
             filament_colours: String::new(),
             filament_type: String::new(),
@@ -1092,6 +1130,8 @@ impl Default for Settings {
             max_accel_retracting: 0.0,
             max_jerk_x: 0.0,
             max_jerk_y: 0.0,
+            max_jerk_z: 0.0,
+            max_jerk_e: 0.0,
             square_corner_velocity: 5.0,
             minimum_cruise_ratio: 0.5,
             junction_deviation: 0.0,
@@ -1186,6 +1226,24 @@ fn range(key: &'static str, value: f64, min: f64, max: f64) -> Result<(), Settin
             allowed: format!("{min} to {max}"),
         })
     }
+}
+
+/// The numbers of a list of volumetric speeds in mm³/s separated by commas
+/// (setting `key`); empty for an empty text. Each lies between 0 and 1000.
+fn volumetric_list(key: &'static str, text: &str) -> Result<Vec<f64>, SettingsError> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    text.split(',')
+        .map(|entry| {
+            let entry = entry.trim();
+            let value: f64 = entry
+                .parse()
+                .map_err(|_| SettingsError::Parse(format!("{key}: '{entry}' is not a number")))?;
+            range(key, value, 0.0, 1000.0)?;
+            Ok(value)
+        })
+        .collect()
 }
 
 /// Largest width or height of a picture in `thumbnails`, in pixels.
@@ -1360,6 +1418,7 @@ impl Settings {
         self.filament_colours()?;
         self.filament_types()?;
         self.filament_max_volumetric_speeds()?;
+        self.filament_max_external_volumetric_speeds()?;
         self.flush_matrix()?;
         Ok(())
     }
@@ -1398,21 +1457,32 @@ impl Settings {
     /// of the extruders; empty if none are given. Each lies between 0 and
     /// 1000 like `max_volumetric_speed`.
     pub fn filament_max_volumetric_speeds(&self) -> Result<Vec<f64>, SettingsError> {
-        let key = "filament_max_volumetric_speed";
-        let text = &self.filament_max_volumetric_speed;
-        if text.trim().is_empty() {
-            return Ok(Vec::new());
-        }
-        text.split(',')
-            .map(|entry| {
-                let entry = entry.trim();
-                let value: f64 = entry.parse().map_err(|_| {
-                    SettingsError::Parse(format!("{key}: '{entry}' is not a number"))
-                })?;
-                range(key, value, 0.0, 1000.0)?;
-                Ok(value)
-            })
-            .collect()
+        volumetric_list(
+            "filament_max_volumetric_speed",
+            &self.filament_max_volumetric_speed,
+        )
+    }
+
+    /// The limits of `filament_max_external_volumetric_speed` in mm³/s in
+    /// the order of the extruders, like
+    /// [`Settings::filament_max_volumetric_speeds`].
+    pub fn filament_max_external_volumetric_speeds(&self) -> Result<Vec<f64>, SettingsError> {
+        volumetric_list(
+            "filament_max_external_volumetric_speed",
+            &self.filament_max_external_volumetric_speed,
+        )
+    }
+
+    /// Most filament in mm³/s extruder `extruder` (counted from 0) may
+    /// melt for the visible outside: its entry of
+    /// `filament_max_external_volumetric_speed`, else
+    /// `max_external_volumetric_speed`; 0 sets no limit.
+    pub fn max_external_volumetric_speed_of(&self, extruder: u32) -> f64 {
+        let limits = self
+            .filament_max_external_volumetric_speeds()
+            .unwrap_or_default();
+        let own = usize::try_from(extruder).ok().and_then(|e| limits.get(e));
+        own.copied().unwrap_or(self.max_external_volumetric_speed)
     }
 
     /// Most filament in mm³/s extruder `extruder` (counted from 0) may
@@ -1984,6 +2054,8 @@ impl Settings {
             ),
             ("max_jerk_x", self.max_jerk_x, 0.0, 1000.0),
             ("max_jerk_y", self.max_jerk_y, 0.0, 1000.0),
+            ("max_jerk_z", self.max_jerk_z, 0.0, 1000.0),
+            ("max_jerk_e", self.max_jerk_e, 0.0, 1000.0),
             (
                 "square_corner_velocity",
                 self.square_corner_velocity,
@@ -2028,6 +2100,24 @@ impl Settings {
                 self.max_volumetric_speed,
                 0.0,
                 1000.0,
+            ),
+            (
+                "max_external_volumetric_speed",
+                self.max_external_volumetric_speed,
+                0.0,
+                1000.0,
+            ),
+            (
+                "max_volumetric_extrusion_rate_slope",
+                self.max_volumetric_extrusion_rate_slope,
+                0.0,
+                100_000.0,
+            ),
+            (
+                "max_volumetric_extrusion_rate_slope_segment_length",
+                self.max_volumetric_extrusion_rate_slope_segment_length,
+                0.5,
+                100.0,
             ),
             ("pressure_advance", self.pressure_advance, 0.0, 2.0),
             (

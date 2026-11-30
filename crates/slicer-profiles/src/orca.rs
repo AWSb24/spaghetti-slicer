@@ -36,9 +36,9 @@ enum Kind {
     /// One colour per filament (`#RRGGBB`, or `#RRGGBBAA` with opacity),
     /// joined by commas.
     Colours,
-    /// The highest volumetric speed of every filament: the first one as
-    /// `max_volumetric_speed`, all of them as `filament_max_volumetric_speed`
-    /// if there are several.
+    /// The highest volumetric speed of every filament: the first one as our
+    /// setting (`max_volumetric_speed`), all of them as that setting with
+    /// `filament_` before it if there are several.
     Volumetric,
 }
 
@@ -51,6 +51,41 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("retraction_length", "retraction_length", Kind::Number),
     ("retraction_speed", "retraction_speed", Kind::Number),
     ("z_hop", "z_hop", Kind::Number),
+    // Machine limits, by the names in Orca's user documentation (motion
+    // ability) and the user's own project files; of the lists for normal
+    // and silent mode the first, normal one is taken.
+    ("machine_max_speed_x", "max_speed_x", Kind::Number),
+    ("machine_max_speed_y", "max_speed_y", Kind::Number),
+    ("machine_max_speed_z", "max_speed_z", Kind::Number),
+    ("machine_max_speed_e", "max_speed_e", Kind::Number),
+    ("machine_max_acceleration_x", "max_accel_x", Kind::Number),
+    ("machine_max_acceleration_y", "max_accel_y", Kind::Number),
+    ("machine_max_acceleration_z", "max_accel_z", Kind::Number),
+    ("machine_max_acceleration_e", "max_accel_e", Kind::Number),
+    (
+        "machine_max_acceleration_extruding",
+        "max_accel_extruding",
+        Kind::Number,
+    ),
+    (
+        "machine_max_acceleration_travel",
+        "max_accel_travel",
+        Kind::Number,
+    ),
+    (
+        "machine_max_acceleration_retracting",
+        "max_accel_retracting",
+        Kind::Number,
+    ),
+    ("machine_max_jerk_x", "max_jerk_x", Kind::Number),
+    ("machine_max_jerk_y", "max_jerk_y", Kind::Number),
+    ("machine_max_jerk_z", "max_jerk_z", Kind::Number),
+    ("machine_max_jerk_e", "max_jerk_e", Kind::Number),
+    (
+        "machine_max_junction_deviation",
+        "junction_deviation",
+        Kind::Number,
+    ),
     // Material
     ("filament_diameter", "filament_diameter", Kind::Number),
     ("filament_density", "filament_density", Kind::Number),
@@ -58,6 +93,13 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     (
         "filament_max_volumetric_speed",
         "max_volumetric_speed",
+        Kind::Volumetric,
+    ),
+    // From Orca's user documentation (material volumetric speed
+    // limitation).
+    (
+        "filament_max_external_volumetric_speed",
+        "max_external_volumetric_speed",
         Kind::Volumetric,
     ),
     ("nozzle_temperature", "nozzle_temp", Kind::Number),
@@ -552,19 +594,17 @@ fn list(value: &Value, colours: bool) -> Option<String> {
 }
 
 /// The settings for the highest volumetric speeds of the filaments in
-/// `text`, joined by commas: the first as `max_volumetric_speed`, all of
-/// them as `filament_max_volumetric_speed` if there are several.
-fn volumetric(text: &str) -> Result<Vec<(String, String)>, String> {
+/// `text`, joined by commas: the first as `ours` (such as
+/// `max_volumetric_speed`), all of them as `filament_` and `ours` if there
+/// are several.
+fn volumetric(ours: &str, text: &str) -> Result<Vec<(String, String)>, String> {
     let speeds = text
         .split(',')
         .map(|entry| convert(Kind::Number, entry))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut out = vec![("max_volumetric_speed".to_string(), speeds[0].clone())];
+    let mut out = vec![(ours.to_string(), speeds[0].clone())];
     if speeds.len() > 1 {
-        out.push((
-            "filament_max_volumetric_speed".to_string(),
-            speeds.join(","),
-        ));
+        out.push((format!("filament_{ours}"), speeds.join(",")));
     }
     Ok(out)
 }
@@ -637,7 +677,7 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
             }
         } else if let Kind::Volumetric = kind {
             match list(value, false) {
-                Some(text) => volumetric(&text),
+                Some(text) => volumetric(ours, &text),
                 None => Err("not a list of numbers".to_string()),
             }
         } else if let Kind::List | Kind::Colours = kind {
@@ -713,6 +753,66 @@ mod tests {
         assert!(settings.validate().is_err());
         settings.filament_max_volumetric_speed = "5, 2000".into();
         assert!(settings.validate().is_err());
+        // The limit for the outside the same way.
+        let mut settings = Settings::default();
+        let json = r#"{"filament_max_external_volumetric_speed": ["6", "0"]}"#;
+        let import = import_orca(json, &mut settings).unwrap();
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(settings.max_external_volumetric_speed, 6.0);
+        assert_eq!(settings.filament_max_external_volumetric_speed, "6,0");
+        assert_eq!(settings.max_external_volumetric_speed_of(1), 0.0);
+        settings.filament_max_external_volumetric_speed = "6, x".into();
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn machine_limits_take_the_normal_mode() {
+        // As a project file of the user stores them: one value for the
+        // normal and one for the silent mode.
+        let json = r#"{
+            "machine_max_speed_x": ["500", "200"],
+            "machine_max_speed_y": ["500", "200"],
+            "machine_max_speed_z": ["20", "20"],
+            "machine_max_speed_e": ["30", "30"],
+            "machine_max_acceleration_x": ["20000", "20000"],
+            "machine_max_acceleration_y": ["20000", "20000"],
+            "machine_max_acceleration_z": ["500", "200"],
+            "machine_max_acceleration_e": ["5000", "5000"],
+            "machine_max_acceleration_extruding": ["20000", "20000"],
+            "machine_max_acceleration_retracting": ["5000", "5000"],
+            "machine_max_acceleration_travel": ["9000", "9000"],
+            "machine_max_jerk_x": ["9", "9"],
+            "machine_max_jerk_y": ["9", "9"],
+            "machine_max_jerk_z": ["3", "3"],
+            "machine_max_jerk_e": ["2.5", "2.5"],
+            "machine_max_junction_deviation": ["0", "0"]
+        }"#;
+        let mut settings = Settings::default();
+        let import = import_orca(json, &mut settings).unwrap();
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(import.taken.len(), 16);
+        let s = &settings;
+        assert_eq!(
+            [s.max_speed_x, s.max_speed_y, s.max_speed_z, s.max_speed_e],
+            [500.0, 500.0, 20.0, 30.0]
+        );
+        assert_eq!(
+            [s.max_accel_x, s.max_accel_y, s.max_accel_z, s.max_accel_e],
+            [20000.0, 20000.0, 500.0, 5000.0]
+        );
+        assert_eq!(
+            [
+                s.max_accel_extruding,
+                s.max_accel_retracting,
+                s.max_accel_travel
+            ],
+            [20000.0, 5000.0, 9000.0]
+        );
+        assert_eq!(
+            [s.max_jerk_x, s.max_jerk_y, s.max_jerk_z, s.max_jerk_e],
+            [9.0, 9.0, 3.0, 2.5]
+        );
+        assert_eq!(s.junction_deviation, 0.0);
     }
 
     #[test]
