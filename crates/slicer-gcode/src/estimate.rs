@@ -6,17 +6,23 @@
 //! layers ([`move_times`], with the limits of the axes and the corners of
 //! [`Machine`]), with the feed rate their `F` words give (`travel_speed`
 //! before the first one, in tool change G-code the feed rate of the
-//! writer); `G4` waits `P` milliseconds or `S` seconds, `G28` takes
-//! `homing_time`. The printer comes to rest before every `G4`, `G28` and
-//! wait for a heater. Tool change G-code starts where the writer left the
-//! nozzle, and the travel of the writer back to the print counts with it.
+//! writer, in end G-code the feed rate the writer used last); `G4` waits
+//! `P` milliseconds or `S` seconds, `G28` takes `homing_time`. The printer
+//! comes to rest before every `G4`, `G28` and wait for a heater. Tool
+//! change G-code starts where the writer left the nozzle, and the travel
+//! of the writer back to the print counts with it. The first move of Z and
+//! the first travel of the writer start where the start G-code left the
+//! nozzle and count with it ([`Estimator::lead_in`]).
 //!
 //! Machine limits that the G-code sets take effect from there on, for the
-//! moves of the estimate and, read from the start G-code
-//! ([`machine_after`]), for the layers: `M201`, `M203`, `M204` and `M205`
-//! as the Marlin documentation describes them, with Klipper `M204` and
-//! `SET_VELOCITY_LIMIT` as the Klipper documentation does (see
-//! [`Machine::limit_command`] and [`Machine::set_velocity_limit`]).
+//! moves of the estimate and, read from the start and the tool change
+//! G-code ([`machine_after`], [`machine_after_from`]), for the layers after
+//! it: `M201`, `M203`, `M204` (`P`, `T`, `S`, `R`) and `M205` (`J`, or `X`
+//! and `Y` as the jerk of each axis) as the Marlin documentation describes
+//! them, with Klipper `M204` and `SET_VELOCITY_LIMIT` as the Klipper
+//! documentation does (see [`Machine::limit_command`] and
+//! [`Machine::set_velocity_limit`]). Custom G-code starts with the
+//! acceleration the writer set last ([`Estimator::writer_accel`]).
 //!
 //! Heaters follow their targets at `nozzle_heat_rate` and `bed_heat_rate`
 //! (°C per second, the same up and down) from `ambient_temp`, also while
@@ -24,6 +30,10 @@
 //! heater may be warm already when `M109`/`M190`/`M116` wait for it. A
 //! wait with `S` (and `M116`) waits only for heating, one with `R` also
 //! for cooling, as the Marlin documentation describes `M109` and `M190`.
+//! Klipper waits as its documentation describes: `M109` and `M190` with
+//! `S` for heating and cooling (not for 0, which turns the heater off;
+//! no `R`, no `M116`), `SET_HEATER_TEMPERATURE` sets a target and
+//! `TEMPERATURE_WAIT` waits until the temperature lies within its range.
 //! A rate of 0 leaves that heater out: it is at its target at once.
 //!
 //! In the layers only temperature commands the writer itself writes
@@ -31,7 +41,7 @@
 //! G-code); they take effect after the moves before them.
 
 use slicer_core::Point;
-use slicer_profiles::Settings;
+use slicer_profiles::{Flavor, Settings};
 
 use crate::{Machine, Move, move_times};
 
@@ -85,6 +95,27 @@ impl Heater {
             (self.target - self.now).max(0.0)
         };
         gap / rate
+    }
+}
+
+/// One heater of the printer.
+#[derive(Debug, Clone, Copy)]
+enum Which {
+    /// The nozzle of an extruder.
+    Nozzle(usize),
+    Bed,
+}
+
+/// The heater of Klipper's name `name` (`extruder`, `extruder1`, ...,
+/// `heater_bed`; any case).
+fn heater_named(name: Option<&str>) -> Option<Which> {
+    let name = name?.to_ascii_lowercase();
+    if name == "heater_bed" {
+        return Some(Which::Bed);
+    }
+    match name.strip_prefix("extruder")? {
+        "" => Some(Which::Nozzle(0)),
+        number => number.parse().ok().map(Which::Nozzle),
     }
 }
 
@@ -144,6 +175,15 @@ impl<'a> Estimator<'a> {
         self.feed = feed;
     }
 
+    /// The acceleration the writer set last (mm/s², if it set one and no
+    /// custom G-code set one since): it holds for the custom G-code that
+    /// follows until that sets its own ([`Machine::writer_accel`]).
+    pub(crate) fn writer_accel(&mut self, accel: Option<f64>) {
+        if let Some(accel) = accel {
+            self.machine.writer_accel(accel);
+        }
+    }
+
     /// Lets `seconds` of moves, dwells or homing pass, counted for the
     /// part being read.
     fn spend(&mut self, seconds: f64) {
@@ -188,6 +228,27 @@ impl<'a> Estimator<'a> {
         self.rest();
     }
 
+    /// The first moves of the writer, from wherever the start G-code left
+    /// the nozzle: down or up to `z`, then across to `to` (each if known),
+    /// at `travel_speed`; counted in [`Estimator::motion`] with the start
+    /// G-code, as the writer does not know where they start.
+    // ponytail: at the acceleration the start G-code leaves, also where the
+    // writer sets `travel_acceleration` before the first travel.
+    pub(crate) fn lead_in(&mut self, (z, to): (Option<f64>, Option<Point>)) {
+        self.part = Part::StartEnd;
+        let feed = self.feed;
+        self.feed = self.settings.travel_speed;
+        if let Some(z) = z {
+            self.push([self.position[0], self.position[1], z], 0.0);
+        }
+        if let Some([x, y]) = to {
+            self.push([x, y, self.position[2]], 0.0);
+        }
+        self.feed = feed;
+        self.relative = false;
+        self.rest();
+    }
+
     /// Reads G-code `text` of `part`. Its moves, dwells and homing take
     /// time ([`Estimator::motion`], [`Estimator::toolchange`]) unless it is
     /// [`Part::Silent`]; temperature commands, tool selections and machine
@@ -203,6 +264,9 @@ impl<'a> Estimator<'a> {
                 self.rest();
                 self.machine
                     .set_velocity_limit(&|key| parameter(parameters, key));
+                continue;
+            }
+            if self.klipper() && self.klipper_heater(code) {
                 continue;
             }
             let mut words = code.split_whitespace().filter_map(word);
@@ -257,38 +321,35 @@ impl<'a> Estimator<'a> {
                         }
                     }
                 }
-                'M' if is(104.0) || is(109.0) => {
-                    let tool = value('T').map_or(self.tool, |t| t.max(0.0) as usize);
-                    let target = value('S').or(value('R'));
-                    let nozzle = self.nozzle(tool);
+                'M' if is(104.0) || is(109.0) || is(140.0) || is(190.0) => {
+                    let which = if is(140.0) || is(190.0) {
+                        Which::Bed
+                    } else {
+                        Which::Nozzle(value('T').map_or(self.tool, |t| t.max(0.0) as usize))
+                    };
+                    // Klipper knows only `S` and waits either way, as its
+                    // documentation says M109 and M190 always wait for the
+                    // temperature to settle.
+                    // ponytail: a target of 0 (heater off) is assumed not
+                    // to be waited for; the documentation does not say.
+                    let klipper = self.klipper();
+                    let target = if klipper {
+                        value('S')
+                    } else {
+                        value('S').or(value('R'))
+                    };
                     if let Some(target) = target {
-                        nozzle.target = target;
+                        self.heater(which).target = target;
                     }
-                    if is(109.0) {
-                        let cooling = value('R').is_some();
-                        let rate = self.settings.nozzle_heat_rate;
-                        let seconds = self.nozzle(tool).wait(rate, cooling);
-                        self.wait(seconds);
-                        let nozzle = self.nozzle(tool);
-                        if cooling || nozzle.now < nozzle.target {
-                            nozzle.now = nozzle.target;
+                    if is(109.0) || is(190.0) {
+                        if !klipper {
+                            self.wait_for(which, value('R').is_some());
+                        } else if self.heater(which).target > 0.0 {
+                            self.wait_for(which, true);
                         }
                     }
                 }
-                'M' if is(140.0) || is(190.0) => {
-                    if let Some(target) = value('S').or(value('R')) {
-                        self.bed.target = target;
-                    }
-                    if is(190.0) {
-                        let cooling = value('R').is_some();
-                        let seconds = self.bed.wait(self.settings.bed_heat_rate, cooling);
-                        self.wait(seconds);
-                        if cooling || self.bed.now < self.bed.target {
-                            self.bed.now = self.bed.target;
-                        }
-                    }
-                }
-                'M' if is(116.0) => {
+                'M' if is(116.0) && !self.klipper() => {
                     let rate = self.settings.nozzle_heat_rate;
                     let seconds = self
                         .nozzles
@@ -315,6 +376,73 @@ impl<'a> Estimator<'a> {
             });
         }
         &mut self.nozzles[tool]
+    }
+
+    /// The heater `which`.
+    fn heater(&mut self, which: Which) -> &mut Heater {
+        match which {
+            Which::Nozzle(tool) => self.nozzle(tool),
+            Which::Bed => &mut self.bed,
+        }
+    }
+
+    /// The rate at which heater `which` heats and cools, in °C per second.
+    fn rate(&self, which: Which) -> f64 {
+        match which {
+            Which::Nozzle(_) => self.settings.nozzle_heat_rate,
+            Which::Bed => self.settings.bed_heat_rate,
+        }
+    }
+
+    /// Waits until heater `which` reaches its target; cooling down counts
+    /// only with `cooling`.
+    fn wait_for(&mut self, which: Which, cooling: bool) {
+        let rate = self.rate(which);
+        let seconds = self.heater(which).wait(rate, cooling);
+        self.wait(seconds);
+        let heater = self.heater(which);
+        if cooling || heater.now < heater.target {
+            heater.now = heater.target;
+        }
+    }
+
+    /// Whether the printer runs Klipper.
+    fn klipper(&self) -> bool {
+        self.settings.flavor == Flavor::Klipper
+    }
+
+    /// Klipper's `SET_HEATER_TEMPERATURE HEATER=<name> [TARGET=<t>]` (sets
+    /// the target, 0 without one, and does not wait) and `TEMPERATURE_WAIT
+    /// SENSOR=<name> [MINIMUM=<t>] [MAXIMUM=<t>]` (waits until the
+    /// temperature lies within), as the Klipper documentation describes
+    /// them, for the heaters `extruder`, `extruder1`, ... and `heater_bed`.
+    /// Returns whether `code` was one of them.
+    // ponytail: a wait that the heater never ends, as its target lies
+    // outside the range on the near side, takes no time.
+    fn klipper_heater(&mut self, code: &str) -> bool {
+        if let Some(parameters) = extended(code, "SET_HEATER_TEMPERATURE") {
+            if let Some(which) = heater_named(text_parameter(parameters, "HEATER")) {
+                self.heater(which).target = parameter(parameters, "TARGET").unwrap_or(0.0);
+            }
+            return true;
+        }
+        let Some(parameters) = extended(code, "TEMPERATURE_WAIT") else {
+            return false;
+        };
+        let Some(which) = heater_named(text_parameter(parameters, "SENSOR")) else {
+            return true;
+        };
+        let low = parameter(parameters, "MINIMUM").unwrap_or(f64::NEG_INFINITY);
+        let high = parameter(parameters, "MAXIMUM").unwrap_or(f64::INFINITY);
+        let rate = self.rate(which);
+        let heater = *self.heater(which);
+        let goal = heater.now.max(low).min(high);
+        let (gap, way) = (goal - heater.now, heater.target - heater.now);
+        if rate > 0.0 && gap * way > 0.0 && gap.abs() <= way.abs() {
+            self.wait(gap.abs() / rate);
+            self.heater(which).now = goal;
+        }
+        true
     }
 
     /// `T<n>`: selects extruder `n`.
@@ -488,8 +616,14 @@ fn arc_middle(a: Point, b: Point, radius: f64, counter: bool) -> Point {
 /// The printer as `start` (start G-code) leaves it: the machine of the
 /// settings with the limits the G-code sets.
 pub(crate) fn machine_after(start: &str, settings: &Settings) -> Machine {
+    machine_after_from(Machine::of(settings), start, settings)
+}
+
+/// `machine` with the limits that G-code `text` sets.
+pub(crate) fn machine_after_from(machine: Machine, text: &str, settings: &Settings) -> Machine {
     let mut estimate = Estimator::new(settings);
-    estimate.run(start, Part::Silent);
+    estimate.machine = machine;
+    estimate.run(text, Part::Silent);
     estimate.machine
 }
 
@@ -509,6 +643,14 @@ fn parameter(parameters: &str, key: &str) -> Option<f64> {
         } else {
             None
         }
+    })
+}
+
+/// The text of parameter `key` (any case) in `KEY=VALUE` pairs.
+fn text_parameter<'a>(parameters: &'a str, key: &str) -> Option<&'a str> {
+    parameters.split_whitespace().find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        k.eq_ignore_ascii_case(key).then_some(v)
     })
 }
 
@@ -582,6 +724,237 @@ mod tests {
     }
 
     #[test]
+    fn the_first_travel_counts_from_where_the_start_gcode_ends() {
+        let settings = Settings {
+            travel_speed: 100.0,
+            ..settings()
+        };
+        // Homed at the origin, up to Z 10, across 30, 40 (50 mm) at 100 mm/s.
+        let mut estimate = Estimator::new(&settings);
+        estimate.run("G28", Part::StartEnd);
+        estimate.lead_in((Some(10.0), Some([30.0, 40.0])));
+        let lead = estimate.motion - settings.homing_time;
+        assert!((lead - 0.6).abs() < 1e-3, "{lead}");
+        assert_eq!(estimate.position, [30.0, 40.0, 10.0]);
+        // From where the start G-code moved the nozzle, after a `G91`.
+        let mut estimate = Estimator::new(&settings);
+        estimate.run("G91\nG1 X30 Y40 F3000", Part::StartEnd);
+        assert!((estimate.motion - 1.0).abs() < 1e-3);
+        estimate.lead_in((Some(0.0), Some([0.0, 0.0])));
+        assert!((estimate.motion - 1.5).abs() < 1e-3, "{}", estimate.motion);
+        assert!(!estimate.relative);
+        // The feed rate of the start G-code stays for what reads on.
+        assert!((estimate.feed - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn custom_gcode_starts_with_the_acceleration_of_the_writer() {
+        let settings = Settings::default();
+        // 10 mm at 10 mm/s from rest to rest: 1 s plus 0.01 s at 1000 mm/s²,
+        // plus 0.1 s at 100 mm/s².
+        let run = |accel: Option<f64>, text: &str| {
+            let mut estimate = Estimator::new(&settings);
+            estimate.writer_accel(accel);
+            estimate.run(text, Part::ToolChange);
+            estimate.toolchange
+        };
+        assert!((run(None, "G1 X10 F600") - 1.01).abs() < 1e-9);
+        assert!((run(Some(100.0), "G1 X10 F600") - 1.1).abs() < 1e-9);
+        // Until it sets its own.
+        let own = run(Some(100.0), "M204 S1000\nG1 X10 F600");
+        assert!((own - 1.01).abs() < 1e-9, "{own}");
+        // Limits set by custom G-code hold on from there.
+        let machine = machine_after_from(Machine::of(&settings), "M204 T700", &settings);
+        let machine = machine_after_from(machine, "M201 X50", &settings);
+        assert_eq!((machine.extruding, machine.travel), (1000.0, 700.0));
+        assert_eq!(machine.max_accel[0], 50.0);
+    }
+
+    /// Two 10 mm cubes for two extruders, without skirt and prime tower.
+    fn two_cubes(settings: &mut Settings) -> slicer_core::Mesh {
+        settings.extruder_count = 2;
+        settings.skirt_loops = 0;
+        settings.prime_tower_width = 0.0;
+        let mut mesh = slicer_core::Mesh::cuboid(10.0, 10.0, 3.0);
+        let mut other = slicer_core::Mesh::cuboid(10.0, 10.0, 3.0);
+        other.translate([20.0, 0.0, 0.0]);
+        other.set_extruder(0, 1);
+        mesh.merge(&other);
+        mesh
+    }
+
+    fn print_time(mesh: &slicer_core::Mesh, settings: &Settings) -> crate::Stats {
+        let toolpaths = slicer_fdm::generate(mesh, settings).expect("slices");
+        crate::write_gcode(&toolpaths, settings)
+            .expect("writes")
+            .stats
+    }
+
+    #[test]
+    fn limits_of_tool_change_gcode_hold_for_the_layers_after_it() {
+        let mut plain = Settings::default();
+        let mesh = two_cubes(&mut plain);
+        let changed = Settings {
+            toolchange_gcode: "M204 S100".into(),
+            ..plain.clone()
+        };
+        let started = Settings {
+            start_gcode: format!("{}\nM204 S100", plain.start_gcode),
+            ..plain.clone()
+        };
+        let both = Settings {
+            start_gcode: started.start_gcode.clone(),
+            ..changed.clone()
+        };
+        let [plain_s, changed_s, started_s, both_s] =
+            [&plain, &changed, &started, &both].map(|s| print_time(&mesh, s));
+        // The layers after the first change accelerate at 100 mm/s².
+        assert!(plain_s.print_time_s < changed_s.print_time_s);
+        assert!(changed_s.print_time_s < started_s.print_time_s);
+        // A change that sets what holds already changes nothing.
+        assert!((both_s.print_time_s - started_s.print_time_s).abs() < 1e-9);
+        // With accelerations written per line type, the one of tool change
+        // G-code holds until the writer writes another: here never, as all
+        // line types take `acceleration`.
+        let per_type = |s: &Settings| Settings {
+            outer_wall_acceleration: s.acceleration,
+            ..s.clone()
+        };
+        let typed = print_time(&mesh, &per_type(&changed));
+        assert!((typed.print_time_s - changed_s.print_time_s).abs() < 1e-9);
+        let typed_plain = print_time(&mesh, &per_type(&plain));
+        assert!((typed_plain.print_time_s - plain_s.print_time_s).abs() < 1e-9);
+        // The travel after the change goes at the acceleration the writer
+        // sets for it, whatever the tool change G-code set.
+        let slow_paths = |s: &Settings| Settings {
+            outer_wall_acceleration: 300.0,
+            inner_wall_acceleration: 300.0,
+            infill_acceleration: 300.0,
+            top_surface_acceleration: 300.0,
+            first_layer_acceleration: 300.0,
+            ..s.clone()
+        };
+        let back = print_time(&mesh, &slow_paths(&plain)).time_toolchange_s;
+        let after_s100 = print_time(&mesh, &slow_paths(&changed)).time_toolchange_s;
+        assert!((back - plain_s.time_toolchange_s).abs() < 1e-9);
+        assert!((after_s100 - back).abs() < 1e-9);
+        // Tool change G-code that moves does so at the acceleration the
+        // writer set last, that of the paths.
+        let park = |s: &Settings| Settings {
+            toolchange_gcode: "G1 X5 Y5 F6000".into(),
+            ..s.clone()
+        };
+        let fast = print_time(&mesh, &park(&plain)).time_toolchange_s;
+        let slow = print_time(&mesh, &park(&slow_paths(&plain))).time_toolchange_s;
+        assert!(slow > fast + 1.0, "{slow} {fast}");
+    }
+
+    #[test]
+    fn end_gcode_moves_at_the_last_feed_rate_of_the_writer() {
+        let plain = Settings {
+            acceleration: 1.0e9,
+            end_gcode: String::new(),
+            ..Settings::default()
+        };
+        let mesh = slicer_core::Mesh::cuboid(10.0, 10.0, 1.0);
+        let base = print_time(&mesh, &plain).time_start_end_s;
+        // The writer's last move is the final retraction.
+        let lifted = Settings {
+            end_gcode: "G91\nG1 Z7".into(),
+            ..plain.clone()
+        };
+        let end = print_time(&mesh, &lifted).time_start_end_s - base;
+        assert!((end - 7.0 / plain.retraction_speed).abs() < 1e-3, "{end}");
+    }
+
+    #[test]
+    fn jerk_holds_per_axis() {
+        let settings = Settings {
+            max_jerk_x: 4.0,
+            ..Settings::default()
+        };
+        let machine = Machine::of(&settings);
+        assert_eq!(machine.corners, crate::Corners::Jerk([4.0, 8.0]));
+        // `M205 X` and `Y` each set their own axis.
+        let machine = machine_after_from(machine, "M205 Y3", &settings);
+        assert_eq!(machine.corners, crate::Corners::Jerk([4.0, 3.0]));
+        let machine = machine_after_from(machine, "M205 X6 Y7", &settings);
+        assert_eq!(machine.corners, crate::Corners::Jerk([6.0, 7.0]));
+        // Not above `jerk`.
+        let high = Settings {
+            max_jerk_y: 20.0,
+            ..Settings::default()
+        };
+        assert_eq!(Machine::of(&high).corners, crate::Corners::Jerk([8.0; 2]));
+        // There and back along X at 100 mm/s, nearly without acceleration
+        // beyond the corner: the turn goes at half the jerk of X (the
+        // velocity changes by twice the speed), whatever that of Y.
+        let fast = Settings {
+            acceleration: 100.0,
+            ..Settings::default()
+        };
+        let turn = |start: &str| time(&format!("{start}\nG1 X100 F6000\nG1 X0"), &fast).0;
+        // Each 100 mm at 100 mm/s, from rest to `corner` and back: every
+        // ramp from u adds (100 - u)² / (2 * 100 * 100) s to 1 s.
+        let by = |corner: f64| 3.0 + (100.0 - corner).powi(2) / 10_000.0;
+        assert!((turn("M205 X4 Y8") - by(2.0)).abs() < 1e-9);
+        assert!((turn("M205 X4 Y1") - by(2.0)).abs() < 1e-9);
+        assert!((turn("M205 X8 Y1") - by(4.0)).abs() < 1e-9);
+        // A right angle with both: the velocity change (-v, v) stays in the
+        // ellipse, v = 1 / sqrt(1 / 4² + 1 / 3²) = 2.4; with the same jerk
+        // as before the circle, v = 8 / sqrt(2).
+        let mut machine = Machine::of(&fast);
+        let along = |direction: [f64; 2]| crate::Move {
+            direction,
+            axes: [direction[0], direction[1], 0.0, 0.0],
+            length: 10.0,
+            speed: 100.0,
+            tool: 0,
+            kind: None,
+            accel: None,
+        };
+        let (a, b) = (along([1.0, 0.0]), along([0.0, 1.0]));
+        let square = machine.corner(&a, &b, [100.0; 2]);
+        assert!((square - 8.0 / 2.0_f64.sqrt()).abs() < 1e-12, "{square}");
+        machine.corners = crate::Corners::Jerk([4.0, 3.0]);
+        let square = machine.corner(&a, &b, [100.0; 2]);
+        assert!((square - 2.4).abs() < 1e-12, "{square}");
+    }
+
+    #[test]
+    fn retraction_accelerates_as_m204_r_says() {
+        let settings = Settings::default();
+        // 10 mm of filament at 10 mm/s: 1.01 s at 1000 mm/s², 1.1 s at 100.
+        let pull = "G1 E10 F600";
+        assert!((time(pull, &settings).0 - 1.01).abs() < 1e-9);
+        let (slow, _) = time(&format!("M204 R100\n{pull}"), &settings);
+        assert!((slow - 1.1).abs() < 1e-9, "{slow}");
+        // `M204 S` and `T` leave it alone; other moves keep theirs.
+        let (slow, _) = time(&format!("M204 R100\nM204 S1000 T1000\n{pull}"), &settings);
+        assert!((slow - 1.1).abs() < 1e-9, "{slow}");
+        let (travel, _) = time("M204 R100\nG1 X10 F600", &settings);
+        assert!((travel - 1.01).abs() < 1e-9, "{travel}");
+        // From the settings, also written with the machine limits.
+        let retracting = Settings {
+            max_accel_retracting: 100.0,
+            max_jerk_x: 5.0,
+            emit_machine_limits: true,
+            ..Settings::default()
+        };
+        assert!((time(pull, &retracting).0 - 1.1).abs() < 1e-9);
+        let limits = crate::machine_limits(&retracting);
+        assert!(limits.contains("M204 P1000 R100 T1000 ;"), "{limits}");
+        assert!(limits.contains("M205 X5 Y8 ;"), "{limits}");
+        // Klipper has no retraction acceleration.
+        let klipper = Settings {
+            flavor: slicer_profiles::Flavor::Klipper,
+            ..retracting
+        };
+        assert!((time(pull, &klipper).0 - 1.01).abs() < 1e-9);
+        assert!((time(&format!("M204 R100\n{pull}"), &klipper).0 - 1.01).abs() < 1e-9);
+    }
+
+    #[test]
     fn arcs_take_the_length_of_the_arc() {
         let settings = settings();
         let pi = std::f64::consts::PI;
@@ -631,6 +1004,72 @@ mod tests {
         assert!((heating - 50.0).abs() < 1e-9, "{heating}");
         // Without rates heating is left out.
         assert_eq!(time("M190 S60\nM109 S215", &settings()).1, 0.0);
+    }
+
+    #[test]
+    fn klipper_waits_as_klipper_does() {
+        let rates = Settings {
+            nozzle_heat_rate: 2.0,
+            bed_heat_rate: 1.0,
+            flavor: Flavor::Klipper,
+            ..settings()
+        };
+        // `M109` and `M190` with `S` wait for cooling too.
+        let (_, heating) = time("M109 S200\nM109 S180", &rates);
+        assert!((heating - 97.5).abs() < 1e-9, "{heating}");
+        let (_, heating) = time("M190 S60\nM190 S50", &rates);
+        assert!((heating - 45.0).abs() < 1e-9, "{heating}");
+        // 0 turns the heater off without a wait; `R` and `M116` are not
+        // Klipper's.
+        assert_eq!(time("M109 S200\nM109 S0", &rates).1, 87.5);
+        assert_eq!(time("M109 R200", &rates).1, 0.0);
+        assert_eq!(time("M104 S125\nM116", &rates).1, 0.0);
+        // `SET_HEATER_TEMPERATURE` sets a target without waiting, then
+        // `TEMPERATURE_WAIT` waits until the sensor is in its range.
+        let set = "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=225";
+        assert_eq!(time(set, &rates).1, 0.0);
+        let (_, heating) = time(
+            &format!("{set}\nTEMPERATURE_WAIT SENSOR=extruder MINIMUM=215"),
+            &rates,
+        );
+        assert!((heating - 95.0).abs() < 1e-9, "{heating}");
+        // Time passing counts, here homing.
+        let wait = "set_heater_temperature heater=heater_bed target=60\nG28\nTEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=55 MAXIMUM=65";
+        let (motion, heating) = time(wait, &rates);
+        assert_eq!(motion, rates.homing_time);
+        assert!(
+            (heating - 30.0 + rates.homing_time).abs() < 1e-9,
+            "{heating}"
+        );
+        // Cooling down to a maximum; the second extruder by its name.
+        let cool = "M109 T1 S200\nSET_HEATER_TEMPERATURE HEATER=extruder1\nTEMPERATURE_WAIT SENSOR=extruder1 MAXIMUM=100";
+        let (_, heating) = time(cool, &rates);
+        assert!((heating - 87.5 - 50.0).abs() < 1e-9, "{heating}");
+        // A range the heater does not head for, and unknown sensors, take
+        // no time.
+        assert_eq!(
+            time("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=100", &rates).1,
+            0.0
+        );
+        assert_eq!(
+            time("TEMPERATURE_WAIT SENSOR=chamber MINIMUM=40", &rates).1,
+            0.0
+        );
+        // Marlin ignores Klipper's commands and waits as before.
+        let marlin = Settings {
+            flavor: Flavor::Marlin,
+            ..rates.clone()
+        };
+        assert_eq!(
+            time(
+                &format!("{set}\nTEMPERATURE_WAIT SENSOR=extruder MINIMUM=215"),
+                &marlin
+            )
+            .1,
+            0.0
+        );
+        assert_eq!(time("M109 S200\nM109 S180", &marlin).1, 87.5);
+        assert_eq!(time("M104 S125\nM116", &marlin).1, 50.0);
     }
 
     #[test]

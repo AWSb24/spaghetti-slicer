@@ -303,8 +303,9 @@ struct Move {
 /// How the printer takes corners, for the time estimate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Corners {
-    /// The velocity changes at once by at most this much (mm/s): `jerk`.
-    Jerk(f64),
+    /// The velocity along X and along Y changes at once by at most this
+    /// much (mm/s): `jerk`, at most `max_jerk_x` and `max_jerk_y`.
+    Jerk([f64; 2]),
     /// The printer goes round a circle that touches both moves and passes
     /// this far (mm) from the corner, as fast as the acceleration allows:
     /// Marlin's junction deviation and Klipper's square corner velocity.
@@ -340,6 +341,10 @@ struct Machine {
     /// moves of the filament alone (`max_extrude_only_velocity` and
     /// `_accel`).
     klipper: bool,
+    /// Acceleration of moves of the filament alone (retraction) in mm/s²
+    /// on Marlin (`M204 R`, `max_accel_retracting`); infinite without, when
+    /// they take that of travel.
+    retract: f64,
     /// Klipper's square corner velocity in mm/s.
     square_corner: f64,
     corners: Corners,
@@ -388,7 +393,8 @@ impl Machine {
         } else if settings.junction_deviation > 0.0 {
             Corners::Deviation(settings.junction_deviation)
         } else {
-            Corners::Jerk(settings.jerk)
+            let jerk = |max: f64| settings.jerk.min(limit(max));
+            Corners::Jerk([jerk(settings.max_jerk_x), jerk(settings.max_jerk_y)])
         };
         Self {
             extruding,
@@ -396,6 +402,11 @@ impl Machine {
             caps,
             velocity,
             klipper,
+            retract: if klipper {
+                f64::INFINITY
+            } else {
+                limit(settings.max_accel_retracting)
+            },
             square_corner: settings.square_corner_velocity,
             max_speed: [
                 settings.max_speed_x,
@@ -428,19 +439,32 @@ impl Machine {
         self.corners = klipper_corners(self.square_corner, accel);
     }
 
+    /// The acceleration `accel` (mm/s²) as the writer sets it between paths
+    /// ([`Writer::set_accel`]): `M204 S` for all moves on Marlin,
+    /// `SET_VELOCITY_LIMIT ACCEL` on Klipper; at most the caps, as the
+    /// estimate of the layers takes it ([`Machine::asked_accel`]).
+    fn writer_accel(&mut self, accel: f64) {
+        if self.klipper {
+            self.set_klipper_accel(accel.min(self.caps[0]));
+        } else {
+            self.extruding = accel.min(self.caps[0]);
+            self.travel = accel.min(self.caps[1]);
+        }
+    }
+
     /// Applies `M<code>` with the numbers of its words (`value`) as the
     /// firmware would, as the Marlin documentation describes them: `M201`
     /// sets the highest acceleration and `M203` the highest speed of X, Y,
     /// Z and E; `M204` the acceleration of printing (`P`), travel (`T`) or
-    /// both (`S`); `M205` the junction deviation (`J`) or the jerk (`X`,
-    /// `Y`). Klipper knows only `M204`: `S`, or the smaller of `P` and `T`
-    /// when both are given. Other codes and values of 0 or less change
-    /// nothing.
-    // ponytail: `M204 R` (retraction), the jerk of Z and E (`M205 Z`/`E`)
-    // and the lowest feed rates (`M205 S`/`T`) are not modelled; `M205 X`
-    // and `Y` set one jerk, the smaller, and only on a printer whose
-    // corners go by jerk (`junction_deviation` = 0), as on Marlin with
-    // classic jerk; `M205 J` switches to junction deviation.
+    /// both (`S`), and of retraction (`R`); `M205` the junction deviation
+    /// (`J`) or the jerk of X and Y (`X`, `Y`). Klipper knows only `M204`:
+    /// `S`, or the smaller of `P` and `T` when both are given. Other codes
+    /// and values of 0 or less change nothing.
+    // ponytail: the jerk of Z and E (`M205 Z`/`E`) and the lowest feed
+    // rates (`M205 S`/`T`) are not modelled; `M205 X` and `Y` set the jerk
+    // of their axis only on a printer whose corners go by jerk
+    // (`junction_deviation` = 0), as on Marlin with classic jerk; `M205 J`
+    // switches to junction deviation.
     fn limit_command(&mut self, code: u32, value: &dyn Fn(char) -> Option<f64>) {
         let given = |letter: char| value(letter).filter(|&v| v > 0.0);
         let axes = ['X', 'Y', 'Z', 'E'];
@@ -474,15 +498,18 @@ impl Machine {
                 if let Some(t) = given('T') {
                     self.travel = t;
                 }
+                if let Some(r) = given('R') {
+                    self.retract = r;
+                }
             }
             205 if !self.klipper => {
                 if let Some(j) = given('J') {
                     self.corners = Corners::Deviation(j);
-                } else if matches!(self.corners, Corners::Jerk(_)) {
-                    let jerk = [given('X'), given('Y')].into_iter().flatten();
-                    let jerk = jerk.fold(f64::INFINITY, f64::min);
-                    if jerk.is_finite() {
-                        self.corners = Corners::Jerk(jerk);
+                } else if let Corners::Jerk(jerk) = &mut self.corners {
+                    for (jerk, axis) in jerk.iter_mut().zip(['X', 'Y']) {
+                        if let Some(v) = given(axis) {
+                            *jerk = v;
+                        }
                     }
                 }
             }
@@ -516,9 +543,8 @@ impl Machine {
     /// An axis that moves `share` mm per mm of the move goes `share` times
     /// as fast as the move and accelerates `share` times as hard.
     // ponytail: limits per axis, not per motor (CoreXY and delta printers
-    // limit their motors); a retraction accelerates by `max_accel_e` like
-    // the filament of a printing move, without Marlin's own `M204 R`; jerk
-    // is one figure for the whole velocity, not one per axis.
+    // limit their motors); jerk counts for X and Y, not for Z and the
+    // filament.
     fn limits(&self, m: &Move) -> (f64, f64) {
         let alone = m.axes[..3].iter().all(|&a| a == 0.0);
         let mut speed = if alone {
@@ -540,8 +566,13 @@ impl Machine {
 
     /// The acceleration (mm/s²) in effect for move `m` before the limits
     /// per axis: what the G-code set for it, at most the cap of its kind of
-    /// move, or the printer's acceleration for its kind.
+    /// move, or the printer's acceleration for its kind. A move of the
+    /// filament alone takes the retraction acceleration where one is set
+    /// (`M204 R` on Marlin), whatever `M204 S` set.
     fn asked_accel(&self, m: &Move) -> f64 {
+        if self.retract.is_finite() && m.axes[..3].iter().all(|&a| a == 0.0) {
+            return self.retract;
+        }
         let (default, cap) = if m.kind.is_some() {
             (self.extruding, self.caps[0])
         } else {
@@ -572,12 +603,19 @@ impl Machine {
     /// Marlin's junction deviation is one d in mm for all moves.
     fn corner(&self, a: &Move, b: &Move, accel: [f64; 2]) -> f64 {
         match self.corners {
-            Corners::Jerk(jerk) => {
+            Corners::Jerk([x, y]) => {
                 let change = distance(a.direction, b.direction);
-                if change > 1e-9 {
-                    jerk / change
-                } else {
+                if change <= 1e-9 {
                     f64::INFINITY
+                } else if x == y {
+                    x / change
+                } else {
+                    // The velocity change v * (a - b) stays within the
+                    // ellipse with the half axes `x` and `y`; for x = y the
+                    // circle of the line above.
+                    let dx = (a.direction[0] - b.direction[0]) / x;
+                    let dy = (a.direction[1] - b.direction[1]) / y;
+                    1.0 / (dx * dx + dy * dy).sqrt()
                 }
             }
             Corners::Deviation(deviation) => {
@@ -612,7 +650,8 @@ impl Machine {
 /// The machine limits of the settings as commands for the start of the
 /// G-code (`emit_machine_limits`). Marlin: `M201` and `M203` with the
 /// limits per axis that are set, `M204` with the accelerations of printing
-/// and travel and `M205` with `jerk` or `junction_deviation`. Klipper:
+/// and travel (and retraction, if `max_accel_retracting` is set) and
+/// `M205` with the jerk of X and Y or `junction_deviation`. Klipper:
 /// `SET_VELOCITY_LIMIT` with the speed limit of the nozzle (the smaller of
 /// `max_speed_x` and `max_speed_y`, if set), the acceleration, the
 /// `square_corner_velocity` and the `minimum_cruise_ratio`.
@@ -658,16 +697,24 @@ fn machine_limits(settings: &Settings) -> String {
     if !speed.is_empty() {
         let _ = writeln!(out, "M203{speed} ; max feed rate per axis [mm/s]");
     }
-    let _ = writeln!(
-        out,
-        "M204 P{} T{} ; acceleration of printing and travel [mm/s²]",
-        machine.extruding, machine.travel
-    );
+    if machine.retract.is_finite() {
+        let _ = writeln!(
+            out,
+            "M204 P{} R{} T{} ; acceleration of printing, retraction and travel [mm/s²]",
+            machine.extruding, machine.retract, machine.travel
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "M204 P{} T{} ; acceleration of printing and travel [mm/s²]",
+            machine.extruding, machine.travel
+        );
+    }
     let _ = match machine.corners {
         Corners::Deviation(deviation) => {
             writeln!(out, "M205 J{deviation} ; junction deviation [mm]")
         }
-        Corners::Jerk(jerk) => writeln!(out, "M205 X{jerk} Y{jerk} ; jerk [mm/s]"),
+        Corners::Jerk([x, y]) => writeln!(out, "M205 X{x} Y{y} ; jerk [mm/s]"),
     };
     out
 }
@@ -729,6 +776,20 @@ fn move_times(moves: &[Move], machine: &Machine) -> Vec<f64> {
         .collect()
 }
 
+/// Like [`move_times`], where the machine changes along the way: `machine`
+/// at first, then each of `changes` from its move on (tool change G-code
+/// that sets limits). The printer comes to rest at every change.
+fn timed(moves: &[Move], machine: &Machine, changes: &[(usize, Machine)]) -> Vec<f64> {
+    let mut times = Vec::with_capacity(moves.len());
+    let (mut from, mut current) = (0, machine);
+    for (at, next) in changes {
+        times.extend(move_times(&moves[from..*at], current));
+        (from, current) = (*at, next);
+    }
+    times.extend(move_times(&moves[from..], current));
+    times
+}
+
 struct Writer<'a> {
     settings: &'a Settings,
     out: String,
@@ -767,19 +828,36 @@ struct Writer<'a> {
     /// Whether accelerations per line type are written: the plate, an
     /// object or a height range sets one ([`accelerations_set`]).
     accelerations: bool,
+    /// The first move of Z and the first travel, which go from where the
+    /// start G-code left the nozzle and so are not among `moves`; the
+    /// estimate times them with the start G-code.
+    lead_in: (Option<f64>, Option<Point>),
+    /// The printer as the G-code so far leaves it, for the estimate: the
+    /// limits of the start G-code and of the tool change G-code.
+    machine: Machine,
+    /// Where tool change G-code changed the limits: the number of moves
+    /// before it and the machine from there on ([`timed`]).
+    machines: Vec<(usize, Machine)>,
+    /// Tool change G-code set the acceleration after the writer last did:
+    /// the moves take that of `machine` until the writer sets one again.
+    custom_accel: bool,
 }
 
 /// G-code the writer writes between its moves that the estimate reads.
 struct Command {
     /// The number of moves before it.
     at: usize,
+    /// The acceleration the writer set last in mm/s², unless custom G-code
+    /// set one since ([`Writer::custom_accel`]).
+    accel: Option<f64>,
     text: String,
     /// For tool change G-code, whose moves and dwells take time: where the
     /// nozzle is (XY if known, and Z) and the feed rate in mm/s.
     toolchange: Option<(Option<Point>, f64, f64)>,
     /// For tool change G-code: where the writer travels after it, from
-    /// wherever it left the nozzle, and the height it comes back to.
-    back: Option<(Point, f64)>,
+    /// wherever it left the nozzle, the height it comes back to and the
+    /// acceleration the writer set for that travel, if it set one.
+    back: Option<(Point, f64, Option<f64>)>,
 }
 
 /// How the filament is pulled back before a travel: the retraction, wipe
@@ -875,7 +953,17 @@ impl<'a> Writer<'a> {
             commands: Vec::new(),
             accel: self.accel,
             accelerations: self.accelerations,
+            lead_in: self.lead_in,
+            machine: self.machine,
+            machines: Vec::new(),
+            custom_accel: self.custom_accel,
         }
+    }
+
+    /// The acceleration in force for the moves as far as the writer knows
+    /// it: the one it set last, unless custom G-code set one since.
+    fn writer_accel(&self) -> Option<f64> {
+        self.accel.filter(|_| !self.custom_accel)
     }
 
     /// Sets the acceleration to `accel` (mm/s²) where it changes; nothing
@@ -889,6 +977,7 @@ impl<'a> Writer<'a> {
                 Flavor::Klipper => writeln!(self.out, "SET_VELOCITY_LIMIT ACCEL={a:.0}"),
             };
             self.accel = accel;
+            self.custom_accel = false;
         }
     }
 
@@ -899,6 +988,7 @@ impl<'a> Writer<'a> {
             self.out.push_str(&text);
             self.commands.push(Command {
                 at: self.moves.len(),
+                accel: None,
                 text,
                 toolchange: None,
                 back: None,
@@ -909,7 +999,7 @@ impl<'a> Writer<'a> {
     /// Writes `text`, the tool change G-code, and keeps it for the
     /// estimate, which also times its moves and dwells and the travel back
     /// to the print. Where it leaves the nozzle and at what feed rate is
-    /// unknown afterwards.
+    /// unknown afterwards. Limits it sets hold for the moves after it.
     fn toolchange(&mut self, text: String) {
         let feed = if self.feed > 0.0 {
             self.feed / 60.0
@@ -917,9 +1007,23 @@ impl<'a> Writer<'a> {
             self.settings.travel_speed
         };
         let z = self.nozzle_z.unwrap_or(self.z);
+        let accel = self.writer_accel();
+        let mut before = self.machine;
+        if let Some(a) = accel {
+            before.writer_accel(a);
+        }
+        let after = estimate::machine_after_from(before, &text, self.settings);
+        if after != before {
+            if (after.extruding, after.travel) != (before.extruding, before.travel) {
+                self.custom_accel = true;
+            }
+            self.machine = after;
+            self.machines.push((self.moves.len(), after));
+        }
         self.out.push_str(&text);
         self.commands.push(Command {
             at: self.moves.len(),
+            accel,
             text,
             toolchange: Some((self.position, z, feed)),
             back: None,
@@ -999,7 +1103,7 @@ impl<'a> Writer<'a> {
                 speed,
                 tool: self.tool,
                 kind,
-                accel: self.accel,
+                accel: self.writer_accel(),
             });
         }
     }
@@ -1015,6 +1119,8 @@ impl<'a> Writer<'a> {
                 self.settings.travel_speed,
                 None,
             );
+        } else {
+            self.lead_in.0 = Some(z);
         }
     }
 
@@ -1073,14 +1179,17 @@ impl<'a> Writer<'a> {
         }
         // Back from wherever tool change G-code just before left the nozzle;
         // the estimate times it.
-        let moves = self.moves.len();
+        let (moves, accel) = (self.moves.len(), self.writer_accel());
         if self.position.is_none()
             && let Some(change) = self.commands.last_mut()
             && change.toolchange.is_some()
             && change.back.is_none()
             && change.at == moves
         {
-            change.back = Some((to, self.z));
+            change.back = Some((to, self.z, accel));
+        } else if self.position.is_none() && self.lead_in.1.is_none() {
+            // From where the start G-code left the nozzle.
+            self.lead_in.1 = Some(to);
         }
         if hop {
             self.move_z(self.land.unwrap_or(self.z));
@@ -1916,7 +2025,7 @@ fn slowdown(
         let mut carry = carry;
         // The fan takes no time; any layer time will do.
         write_layer(&mut trial, &mut carry, layer, index, context, (slow, 0.0))?;
-        let times = move_times(&trial.moves, &context.machine);
+        let times = timed(&trial.moves, &w.machine, &trial.machines);
         let total: f64 = times.iter().sum();
         let extruding: f64 = trial
             .moves
@@ -2228,6 +2337,7 @@ pub fn write_gcode_with_progress(
     }
     let filament_area = PI * (settings.filament_diameter / 2.0).powi(2);
 
+    let machine = estimate::machine_after(&start, settings);
     let mut w = Writer {
         settings,
         out: String::new(),
@@ -2249,6 +2359,10 @@ pub fn write_gcode_with_progress(
         accelerations: std::iter::once(settings)
             .chain(toolpaths.own_settings())
             .any(accelerations_set),
+        lead_in: (None, None),
+        machine,
+        machines: Vec::new(),
+        custom_accel: false,
     };
     if settings.emit_machine_limits {
         w.out.push_str(&machine_limits(settings));
@@ -2282,7 +2396,7 @@ pub fn write_gcode_with_progress(
         several,
         absolute,
         toolpaths,
-        machine: estimate::machine_after(&start, settings),
+        machine,
     };
     let mut carry = Carry::default();
     // Layers are counted within their object: a layer no higher than the
@@ -2310,7 +2424,7 @@ pub fn write_gcode_with_progress(
         .zip(&w.retracted)
         .map(|(&filament, retracted)| filament + retracted.map_or(0.0, |r| r.length))
         .collect();
-    let times = move_times(&w.moves, &context.machine);
+    let times = timed(&w.moves, &context.machine, &w.machines);
     let volume = |length: f64| length * filament_area / 1000.0;
     let extruders = if several {
         (0..used.len())
@@ -2339,6 +2453,7 @@ pub fn write_gcode_with_progress(
     // The start and end G-code, and the heaters through the whole print.
     let mut estimate = estimate::Estimator::new(settings);
     estimate.run(&start, estimate::Part::StartEnd);
+    estimate.lead_in(w.lead_in);
     let mut before = 0;
     for command in &w.commands {
         estimate.pass(times[before..command.at].iter().sum());
@@ -2347,8 +2462,10 @@ pub fn write_gcode_with_progress(
             Some((at, z, feed)) => {
                 estimate.resume(at, z);
                 estimate.set_feed(feed);
+                estimate.writer_accel(command.accel);
                 estimate.run(&command.text, estimate::Part::ToolChange);
-                if let Some((to, z)) = command.back {
+                if let Some((to, z, accel)) = command.back {
+                    estimate.writer_accel(accel);
                     estimate.travel_back(to, z);
                 }
             }
@@ -2357,6 +2474,12 @@ pub fn write_gcode_with_progress(
     }
     estimate.pass(times[before..].iter().sum());
     estimate.resume(w.position, w.z);
+    estimate.set_feed(if w.feed > 0.0 {
+        w.feed / 60.0
+    } else {
+        settings.travel_speed
+    });
+    estimate.writer_accel(w.writer_accel());
     estimate.run(&end, estimate::Part::StartEnd);
     let layer_filaments = slicer_formats::layer_filament_ranges(
         &toolpaths
@@ -3995,11 +4118,13 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         let limited = layers(&start);
         assert!(limited > plain * 1.1, "{limited} {plain}");
         assert!((limited - layers(&same)).abs() < 1e-9);
-        // `M204 S` sets both accelerations, `M205 X`/`Y` the jerk.
+        // `M204 S` sets both accelerations, `M205 X`/`Y` the jerk of each
+        // axis.
         let start = with_start(&marlin, "M204 S300\nM205 X4 Y5");
         let same = Settings {
             acceleration: 300.0,
-            jerk: 4.0,
+            jerk: 5.0,
+            max_jerk_x: 4.0,
             ..marlin.clone()
         };
         assert!((layers(&start) - layers(&same)).abs() < 1e-9);
@@ -4063,7 +4188,7 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         assert_eq!(same.stats, plain.stats);
         assert_eq!(
             Machine::of(&Settings::default()).corners,
-            Corners::Jerk(8.0)
+            Corners::Jerk([8.0; 2])
         );
         // A limit that holds back the layer changes makes it longer.
         let slow_z = Settings {
@@ -4226,30 +4351,54 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         settings.start_gcode = String::new();
         settings.end_gcode = String::new();
         let mesh = Mesh::cuboid(10.0, 10.0, 2.0);
-        let bare = slice(&mesh, &settings).stats;
-        assert_eq!(bare.time_start_end_s, 0.0);
+        let output = slice(&mesh, &settings);
+        let bare = output.stats;
+        // The first move up to the layer and the first travel go from the
+        // origin, where the empty start G-code leaves the nozzle, at
+        // `travel_speed`.
+        let first = output
+            .gcode
+            .lines()
+            .find(|l| l.starts_with("G0 X"))
+            .unwrap();
+        let (x, y) = (word(first, 'X').unwrap(), word(first, 'Y').unwrap());
+        let z = settings.first_layer_height;
+        let speed = settings.travel_speed;
+        let lead = bare.time_start_end_s;
+        let at_once = (z + x.hypot(y)) / speed;
+        let ramps = 2.0 * speed / settings.acceleration;
+        assert!(lead > at_once && lead < at_once + ramps, "{lead}");
+        let mut sudden = settings.clone();
+        sudden.acceleration = 1.0e9;
+        let lead_sudden = slice(&mesh, &sudden).stats.time_start_end_s;
+        assert!((lead_sudden - at_once).abs() < 1e-3, "{lead_sudden}");
         // 100 mm at 10 mm/s, speeding up and slowing down at 1000 mm/s²,
-        // and two seconds of waiting.
+        // and two seconds of waiting; the first travel now starts at X100.
         settings.start_gcode = "G1 X100 F600\nG4 P2000".into();
         let with = slice(&mesh, &settings).stats;
         let expected = 10.01 + 2.0;
-        assert!((with.time_start_end_s - expected).abs() < 1e-9);
-        assert!((with.print_time_s - bare.print_time_s - expected).abs() < 1e-9);
+        let lead = with.time_start_end_s - expected;
+        let at_once = (z + (x - 100.0).hypot(y)) / speed;
+        assert!(lead > at_once && lead < at_once + ramps, "{lead}");
+        let layers = |s: &Stats| s.print_time_s - s.time_start_end_s;
+        assert!((layers(&with) - layers(&bare)).abs() < 1e-9);
         assert_eq!(with.times, bare.times);
         // The end G-code starts where the print ended: up 10 mm at 10 mm/s.
         settings.start_gcode = String::new();
         settings.end_gcode = "G91\nG1 Z10 F600\nG28 X".into();
         let end = slice(&mesh, &settings).stats;
         let expected = 1.01 + settings.homing_time;
-        assert!((end.time_start_end_s - expected).abs() < 1e-9);
-        // The default start and end G-code home once and lift the nozzle.
-        let defaults = slice(&mesh, &Settings::default()).stats;
-        assert!((defaults.time_start_end_s - 11.01).abs() < 1e-9);
-        assert_eq!(defaults.time_heating_s, 0.0);
+        assert!((end.time_start_end_s - bare.time_start_end_s - expected).abs() < 1e-9);
+        // The default start and end G-code home once and lift the nozzle;
+        // homing leaves the nozzle at the origin as well.
         let output = slice(&mesh, &Settings::default());
+        let defaults = &output.stats;
+        let lead = defaults.time_start_end_s - 11.01;
+        assert!((lead - bare.time_start_end_s).abs() < 1e-9, "{lead}");
+        assert_eq!(defaults.time_heating_s, 0.0);
         assert!(output.gcode.contains(&format!(
-            "\n; estimated printing time [s]: {:.0} (with acceleration; of that start and end G-code 11 s, heating 0 s)\n",
-            output.stats.print_time_s
+            "\n; estimated printing time [s]: {:.0} (with acceleration; of that start and end G-code {:.0} s, heating 0 s)\n",
+            defaults.print_time_s, defaults.time_start_end_s
         )));
     }
 
