@@ -655,6 +655,88 @@ fn local_models() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// The folder with the private models: `corpus/` of the repository, or the
+/// folder `SPAGHETTI_CORPUS` names (for a checkout without one).
+fn private_corpus() -> std::path::PathBuf {
+    std::env::var_os("SPAGHETTI_CORPUS").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus"),
+        std::path::PathBuf::from,
+    )
+}
+
+/// Reads the extruders that the Bambu Studio projects among the private
+/// models in `corpus/` give their objects, parts and modifiers, plate by
+/// plate, as slicing reads them. Every object of these files names
+/// extruder 1 and none of their parts or modifiers another one, so all
+/// triangles print with the first extruder; the projects' filament colours
+/// come with their settings. Skips files that are not there.
+#[test]
+#[ignore = "reads the private project files in corpus/"]
+fn project_extruders_of_real_files() {
+    let dir = private_corpus();
+    // File, plates, build items per plate, filament colours.
+    let cases: [(&str, &[usize], &str); 3] = [
+        (
+            "Spool Shelf 20mm print profile.3mf",
+            &[2, 1],
+            "#000000,#0000FF,#FF0000,#161616",
+        ),
+        ("Washer Vaccum bag.3mf", &[10], "#0080C0,#A03CF7,#161616"),
+        (
+            "XL CRYSTAL DRAGON Anna.3mf",
+            &[1],
+            "#0080FF,#F0F0F0,#AE96D4,#0078BF,#BCBCBC,#F99963,#FFFFFF,#DE4343,#161616",
+        ),
+    ];
+    let mut read = 0;
+    for (file, plates, colours) in cases {
+        let Ok(bytes) = std::fs::read(dir.join(file)) else {
+            println!("{file}: not there, skipped");
+            continue;
+        };
+        read += 1;
+        assert!(!slicer_formats::has_modifier_extruders(&bytes), "{file}");
+        for (index, &items) in plates.iter().enumerate() {
+            let plate = Some(index as u32 + 1);
+            let mut warnings = Diagnostics::new();
+            let objects = slicer_formats::parse_3mf_plate_parts(&bytes, plate, &mut warnings)
+                .unwrap_or_else(|e| panic!("{file} plate {index}: {e}"));
+            let found: Vec<(u32, Vec<u32>)> = (objects.iter())
+                .map(|object| (object.id, object.mesh.used_extruders()))
+                .collect();
+            println!(
+                "{file} plate {}: {found:?} {:?}",
+                index + 1,
+                warnings.codes()
+            );
+            assert_eq!(objects.len(), items, "{file} plate {}", index + 1);
+            for object in &objects {
+                assert_eq!(object.mesh.used_extruders(), [0], "{file} {}", object.id);
+                assert!(object.mesh.extruders.is_empty(), "{file} {}", object.id);
+                assert!(object.modifier_extruders.is_empty(), "{file} {}", object.id);
+            }
+        }
+        // Read with the project's settings, as slicing does.
+        let model = slicer_fdm::load::Model {
+            bytes: &bytes,
+            name: None,
+        };
+        let options = slicer_fdm::load::Options {
+            project_settings: true,
+            ..Default::default()
+        };
+        let mut warnings = Diagnostics::new();
+        let plate = slicer_fdm::load::read_plate(&[model], options, Ok, &[], &[], &mut warnings)
+            .unwrap_or_else(|e| panic!("{file}: {}", e.message));
+        assert_eq!(plate.settings.filament_colours, colours, "{file}");
+        for mesh in &plate.objects.meshes {
+            assert_eq!(mesh.used_extruders(), [0], "{file}");
+        }
+        assert!(plate.objects.modifiers.iter().all(Vec::is_empty), "{file}");
+    }
+    println!("{read} project file(s) read");
+}
+
 /// Slices the 200 models from the Thingi10K dataset listed in
 /// `corpus/thingi10k.tsv`. Fetch them with `python tools/fetch-thingi10k.py`.
 #[test]

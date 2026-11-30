@@ -438,7 +438,12 @@ pub type ModelObject = (
 /// `plate` selects a build plate of a project file with several plates.
 /// Modifier parts and negative volumes of a project are never printed.
 /// Support blockers and enforcers of a project split it like modifiers and
-/// come with their objects, with `stored` only.
+/// come with their objects, with `stored` only. Modifiers that name an
+/// extruder of their own split it too, with or without `stored`, and keep
+/// it as their value [`crate::MODIFIER_EXTRUDER`] (without `stored` the
+/// only one). The colours of the triangles of a 3MF file are matched with
+/// the filament colours of `settings` (see
+/// [`slicer_formats::parse_3mf_plate_with_filaments`]).
 pub fn model_objects(
     model: Model,
     stored: Option<&ProjectSettings>,
@@ -448,12 +453,19 @@ pub fn model_objects(
 ) -> Result<Vec<ModelObject>, Diagnostic> {
     let name = model.name;
     let stored = stored.filter(|stored| !stored.objects.is_empty());
-    let negative = slicer_formats::looks_like_3mf(model.bytes)
-        && slicer_formats::has_negative_parts(model.bytes);
-    if stored.is_some() || negative {
+    let is_3mf = slicer_formats::looks_like_3mf(model.bytes);
+    let negative = is_3mf && slicer_formats::has_negative_parts(model.bytes);
+    let coloured = is_3mf && slicer_formats::has_modifier_extruders(model.bytes);
+    let filaments = settings.filament_colours().unwrap_or_default();
+    if stored.is_some() || negative || coloured {
         let mut found = Diagnostics::new();
-        let objects = slicer_formats::parse_3mf_plate_parts(model.bytes, plate, &mut found)
-            .map_err(|e| named(name, e.diagnostic()))?;
+        let objects = slicer_formats::parse_3mf_plate_parts_with_filaments(
+            model.bytes,
+            plate,
+            &filaments,
+            &mut found,
+        )
+        .map_err(|e| named(name, e.diagnostic()))?;
         // The settings of every object on the plate, once per object.
         let mut by_id: Vec<(u32, ProjectObject)> = Vec::new();
         for object in stored.map_or(&[][..], |_| objects.as_slice()) {
@@ -471,6 +483,7 @@ pub fn model_objects(
         let supported = stored.is_some() && objects.iter().any(|o| !o.support_parts.is_empty());
         if negative
             || supported
+            || coloured
             || by_id.iter().any(|(_, (own, ranges, modifiers))| {
                 own.is_some() || !ranges.is_empty() || !modifiers.is_empty()
             })
@@ -479,8 +492,10 @@ pub fn model_objects(
                 warnings.push(warning.clone());
             }
             // Read without the project's settings, its modifiers are left
-            // out, as when it is read as one.
-            let unprinted: usize = objects.iter().map(|o| o.modifiers.len()).sum();
+            // out, as when it is read as one, unless they name an extruder.
+            let unprinted: usize = (objects.iter())
+                .map(|o| o.modifiers.len() - o.modifier_extruders.len())
+                .sum();
             if stored.is_none() && unprinted > 0 {
                 warnings.push(
                     Diagnostic::warning(
@@ -517,34 +532,40 @@ pub fn model_objects(
                             slicer_formats::SupportPart::Enforcer => SupportVolume::enforcer(mesh),
                         })
                         .collect();
-                    let Some((_, (own, ranges, stored))) =
-                        by_id.iter().find(|(known, _)| *known == object.id)
-                    else {
-                        return (
-                            object.mesh,
-                            None,
-                            Vec::new(),
-                            Vec::new(),
-                            object.negatives,
-                            volumes,
-                        );
-                    };
-                    // Every modifier with settings gets its volume.
+                    let (own, ranges, stored) =
+                        match by_id.iter().find(|(known, _)| *known == object.id) {
+                            Some((_, (own, ranges, stored))) => {
+                                (own.clone(), ranges.clone(), stored.as_slice())
+                            }
+                            None => (None, Vec::new(), &[][..]),
+                        };
+                    // Every modifier with settings or an extruder gets its
+                    // volume.
+                    let extruders = object.modifier_extruders;
                     let modifiers = object
                         .modifiers
                         .into_iter()
                         .filter_map(|(part, mesh)| {
-                            let (_, modifier) = stored.iter().find(|(id, _)| *id == part)?;
-                            Some(Modifier {
-                                mesh,
-                                ..modifier.clone()
-                            })
+                            let extruder = extruders.iter().find(|(id, _)| *id == part);
+                            let mut modifier = match stored.iter().find(|(id, _)| *id == part) {
+                                Some((_, modifier)) => Modifier {
+                                    mesh,
+                                    ..modifier.clone()
+                                },
+                                None if extruder.is_some() => Modifier::new(mesh),
+                                None => return None,
+                            };
+                            if let Some((_, extruder)) = extruder {
+                                let value = (extruder + 1).to_string();
+                                (modifier.values).push((crate::MODIFIER_EXTRUDER.into(), value));
+                            }
+                            Some(modifier)
                         })
                         .collect();
                     (
                         object.mesh,
-                        own.clone(),
-                        ranges.clone(),
+                        own,
+                        ranges,
                         modifiers,
                         object.negatives,
                         volumes,
@@ -560,8 +581,8 @@ pub fn model_objects(
             }
         }
     }
-    let mesh =
-        slicer_formats::parse_model(model.bytes, plate, warnings).map_err(|e| named(name, e))?;
+    let mesh = slicer_formats::parse_model_with_filaments(model.bytes, plate, &filaments, warnings)
+        .map_err(|e| named(name, e))?;
     Ok(vec![(
         mesh,
         None,
@@ -795,6 +816,48 @@ impl Objects {
     }
 }
 
+/// Takes the colours of the materials of a 3MF file as the filament
+/// colours of `settings` and of the objects with settings of their own,
+/// where those have none: `found` are the warnings [`Objects::read`] gave,
+/// whose first `model.materials` names the colours in the order of the
+/// extruders. Up to the first material without a colour, and at most
+/// `extruder_count` of them with more than one extruder; fewer than two
+/// change nothing, as a single material changes no extruder. Returns
+/// whether the colours were taken.
+pub fn material_colours(
+    settings: &mut Settings,
+    objects: &mut Objects,
+    found: &[Diagnostic],
+) -> bool {
+    if !settings.filament_colours.trim().is_empty() {
+        return false;
+    }
+    let Some(list) = (found.iter())
+        .find(|warning| warning.code == "model.materials")
+        .and_then(|warning| warning.context.get("colours"))
+    else {
+        return false;
+    };
+    let limit = match settings.extruder_count {
+        0 | 1 => usize::MAX,
+        count => count as usize,
+    };
+    let colours: Vec<&str> = (list.split_whitespace())
+        .take_while(|colour| *colour != "-")
+        .take(limit)
+        .collect();
+    let text = colours.join(",");
+    if colours.len() < 2 || settings.set("filament_colours", &text).is_err() {
+        return false;
+    }
+    for own in objects.settings.iter_mut().flatten() {
+        if own.filament_colours.trim().is_empty() {
+            own.filament_colours.clone_from(&text);
+        }
+    }
+    true
+}
+
 /// Moves the modifiers and negative volumes of object `object` among
 /// `modifiers` and `negatives` with `apply`, as the object was moved.
 fn move_parts(
@@ -870,7 +933,9 @@ pub struct Plate {
 /// objects are read ([`Objects::read`]) with `layers` over the settings of
 /// the objects of each model, get the support blockers and enforcers
 /// `support_volumes[i]` of model `i` ([`Objects::add_support_volumes`]),
-/// and are put on the bed ([`Objects::place`]).
+/// take the colours of the materials of a 3MF file as filament colours if
+/// the settings have none ([`material_colours`]) and are put on the bed
+/// ([`Objects::place`]).
 /// Warnings, among them those about stored settings that are left out, go
 /// to `warnings`.
 ///
@@ -896,8 +961,10 @@ pub fn read_plate(
             stored.push(project_base(*model, &mut base, warnings)?);
         }
     }
-    let settings = settings(base)?;
+    let mut settings = settings(base)?;
+    let before = warnings.as_slice().len();
     let mut objects = Objects::read(models, &stored, &settings, layers, options.plate, warnings)?;
+    material_colours(&mut settings, &mut objects, &warnings.as_slice()[before..]);
     objects.add_support_volumes(support_volumes)?;
     let placement = objects.place(models.len(), options.placing, &settings);
     Ok(Plate {
@@ -1241,6 +1308,117 @@ mod tests {
             ("Metadata/model_settings.config", settings),
         ])
         .unwrap()
+    }
+
+    /// The project of [`project_with_modifier`] whose modifier also names
+    /// extruder 2.
+    fn project_with_coloured_modifier() -> Vec<u8> {
+        let body = mesh_xml(&Mesh::cuboid(20.0, 20.0, 20.0));
+        let inside = mesh_xml(&Mesh::cuboid(10.0, 10.0, 10.0));
+        let model = format!(
+            "<?xml version=\"1.0\"?><model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources><object id=\"1\" type=\"model\">{body}</object><object id=\"2\" type=\"model\">{inside}</object><object id=\"3\" type=\"model\"><components><component objectid=\"1\"/><component objectid=\"2\" transform=\"1 0 0 0 1 0 0 0 1 5 5 5\"/></components></object></resources><build><item objectid=\"3\" transform=\"1 0 0 0 1 0 0 0 1 80 100 0\"/></build></model>"
+        );
+        let settings = concat!(
+            "<config><object id=\"3\"><metadata key=\"name\" value=\"Box\"/>",
+            "<metadata key=\"extruder\" value=\"1\"/>",
+            "<part id=\"1\" subtype=\"normal_part\"/>",
+            "<part id=\"2\" subtype=\"modifier_part\"><metadata key=\"name\" value=\"Core\"/>",
+            "<metadata key=\"extruder\" value=\"2\"/>",
+            "<metadata key=\"sparse_infill_density\" value=\"100%\"/></part>",
+            "</object></config>"
+        );
+        slicer_formats::write_package(&[
+            ("3D/3dmodel.model", &model),
+            ("Metadata/project_settings.config", "{}"),
+            ("Metadata/model_settings.config", settings),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn modifiers_keep_their_extruder_with_or_without_the_settings() {
+        let bytes = project_with_coloured_modifier();
+        let models = [Model {
+            bytes: &bytes,
+            name: None,
+        }];
+        let extruder = (crate::MODIFIER_EXTRUDER.to_string(), "2".to_string());
+        // Without the project's settings the modifier keeps only its
+        // extruder, and is not reported as left out.
+        let mut warnings = Diagnostics::new();
+        let plate = read_plate(&models, Options::default(), Ok, &[], &[], &mut warnings).unwrap();
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        let [modifier] = plate.objects.modifiers[0].as_slice() else {
+            panic!("one modifier expected");
+        };
+        assert_eq!(modifier.values, std::slice::from_ref(&extruder));
+        assert_eq!(modifier.extruder(), Some(1));
+        let (lo, hi) = modifier.mesh.bounds().unwrap();
+        assert_eq!((lo, hi), ([85.0, 105.0, 5.0], [95.0, 115.0, 15.0]));
+        // With them it has its settings too.
+        let options = Options {
+            project_settings: true,
+            ..Options::default()
+        };
+        let plate = read_plate(&models, options, Ok, &[], &[], &mut warnings).unwrap();
+        let [modifier] = plate.objects.modifiers[0].as_slice() else {
+            panic!("one modifier expected");
+        };
+        assert_eq!(modifier.values.last(), Some(&extruder));
+        assert!(modifier.values.len() > 1);
+        assert_eq!(modifier.extruder(), Some(1));
+    }
+
+    /// A 3MF file with a white and a black cube (base materials).
+    fn two_materials() -> Vec<u8> {
+        let mut beside = Mesh::cuboid(10.0, 10.0, 10.0);
+        beside.translate([20.0, 0.0, 0.0]);
+        let model = format!(
+            "<?xml version=\"1.0\"?><model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources><basematerials id=\"1\"><base name=\"White\" displaycolor=\"#FFFFFF\"/><base name=\"Black\" displaycolor=\"#000000\"/></basematerials><object id=\"2\" type=\"model\" pid=\"1\" pindex=\"0\">{}</object><object id=\"3\" type=\"model\" pid=\"1\" pindex=\"1\">{}</object></resources><build><item objectid=\"2\"/><item objectid=\"3\"/></build></model>",
+            mesh_xml(&Mesh::cuboid(10.0, 10.0, 10.0)),
+            mesh_xml(&beside)
+        );
+        slicer_formats::write_package(&[("3D/3dmodel.model", &model)]).unwrap()
+    }
+
+    #[test]
+    fn material_colours_become_filament_colours() {
+        let bytes = two_materials();
+        let models = [Model {
+            bytes: &bytes,
+            name: None,
+        }];
+        let read = |settings: &str| {
+            let text = settings.to_string();
+            let mut warnings = Diagnostics::new();
+            let plate = read_plate(
+                &models,
+                Options::default(),
+                |mut base: Settings| {
+                    base.apply_toml(&text).map_err(|e| e.diagnostic())?;
+                    Ok(base)
+                },
+                &[],
+                &[],
+                &mut warnings,
+            )
+            .unwrap();
+            assert_eq!(warnings.codes(), ["model.materials"]);
+            let mesh = &plate.objects.meshes[0];
+            (
+                plate.settings.filament_colours,
+                mesh.extruder(0),
+                mesh.extruder(12),
+            )
+        };
+        // Without filament colours the materials bring theirs, in the order
+        // of their extruders.
+        assert_eq!(read(""), ("#FFFFFF,#000000".to_string(), 0, 1));
+        // Given ones stay, and the materials take the nearest of them.
+        assert_eq!(
+            read("filament_colours = \"#000000,#F0F0F0\""),
+            ("#000000,#F0F0F0".to_string(), 1, 0)
+        );
     }
 
     #[test]

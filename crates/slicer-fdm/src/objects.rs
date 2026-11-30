@@ -330,14 +330,40 @@ pub const MAX_MODIFIERS: usize = 64;
 /// [`MODIFIER_SETTINGS`] count. Where modifiers of an object overlap, the
 /// later one counts. A modifier reaches only its own object, never other
 /// objects it overlaps.
+///
+/// The value [`MODIFIER_EXTRUDER`] (an extruder from 1) gives the part of
+/// the object inside the modifier to that extruder, as a modifier of a
+/// project of Orca Slicer or Bambu Studio with a filament of its own does.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Modifier {
     /// The volume, in the same coordinates as the mesh of its object; it
     /// is moved with the object when that is put on the bed.
     pub mesh: Mesh,
     /// Settings by name with their values as text, in the form
-    /// [`Settings::set`] takes.
+    /// [`Settings::set`] takes, and [`MODIFIER_EXTRUDER`].
     pub values: Vec<(String, String)>,
+}
+
+/// The value of a [`Modifier`] that names the extruder, from 1, which
+/// prints the part of its object inside it; 0 or none leaves the object's.
+/// It is not a setting: with several extruders the part of the object
+/// inside the modifier on every layer moves from the regions of the other
+/// extruders to that of this one (later modifiers of an object taking
+/// from earlier ones), with one extruder it changes nothing but counts
+/// among the extruders the model asks for.
+pub const MODIFIER_EXTRUDER: &str = "extruder";
+
+impl Modifier {
+    /// The extruder, from 0, that prints the part of the object inside
+    /// the modifier, if it names one ([`MODIFIER_EXTRUDER`]).
+    pub fn extruder(&self) -> Option<u32> {
+        let (_, value) = self
+            .values
+            .iter()
+            .rev()
+            .find(|(key, _)| key == MODIFIER_EXTRUDER)?;
+        value.trim().parse::<u32>().ok()?.checked_sub(1)
+    }
 }
 
 impl Modifier {
@@ -931,6 +957,26 @@ pub(crate) fn modifier_areas(
     shift: Option<[f64; 3]>,
     cut_heights: &[f64],
 ) {
+    let pairs: Vec<(usize, usize)> = found.iter().map(|m| (m.object, m.number)).collect();
+    let areas = inside_modifiers(&pairs, objects, modifiers, placement, shift, cut_heights);
+    for (modifier, area) in found.iter_mut().zip(areas) {
+        modifier.area = area;
+    }
+}
+
+/// The part of its object inside every modifier of `pairs` (the index of
+/// the object and of the modifier among those of the object) on every
+/// layer, cut at `cut_heights` after the objects were put on the bed as
+/// for the whole plate and moved by `shift`; empty for a modifier that
+/// does not exist.
+pub(crate) fn inside_modifiers(
+    pairs: &[(usize, usize)],
+    objects: &[Mesh],
+    modifiers: &[Vec<Modifier>],
+    placement: Placement,
+    shift: Option<[f64; 3]>,
+    cut_heights: &[f64],
+) -> Vec<Vec<Shapes>> {
     // Repaired, put on the bed with the object and cut, as the plate is.
     let cut = |mut mesh: Mesh, lift: f64| {
         mesh.repair(DEGENERATE_HEIGHT);
@@ -939,13 +985,15 @@ pub(crate) fn modifier_areas(
         slice_mesh(&mesh, cut_heights)
     };
     let mut current: Option<(usize, Vec<Shapes>)> = None;
-    for modifier in found.iter_mut() {
+    let mut areas = Vec::with_capacity(pairs.len());
+    for &(object_index, number) in pairs {
         let (Some(object), Some(volume)) = (
-            objects.get(modifier.object),
+            objects.get(object_index),
             modifiers
-                .get(modifier.object)
-                .and_then(|list| list.get(modifier.number)),
+                .get(object_index)
+                .and_then(|list| list.get(number)),
         ) else {
+            areas.push(Vec::new());
             continue;
         };
         // An object placed as given stands on the bed on its own; its
@@ -954,22 +1002,41 @@ pub(crate) fn modifier_areas(
             (Placement::AsGiven, Some((min, _))) => min[2],
             _ => 0.0,
         };
-        if current.as_ref().is_none_or(|(o, _)| *o != modifier.object) {
-            current = Some((modifier.object, cut(object.clone(), lift)));
+        if current.as_ref().is_none_or(|(o, _)| *o != object_index) {
+            current = Some((object_index, cut(object.clone(), lift)));
         }
         let Some((_, own)) = &current else {
+            areas.push(Vec::new());
             continue;
         };
         let inside = cut(volume.mesh.clone(), lift);
-        modifier.area = parallel_map(cut_heights.len(), |index| {
+        areas.push(parallel_map(cut_heights.len(), |index| {
             match (own.get(index), inside.get(index)) {
                 (Some(own), Some(inside)) if !own.is_empty() && !inside.is_empty() => {
                     polygon::intersection(own, inside)
                 }
                 _ => Vec::new(),
             }
-        });
+        }));
     }
+    areas
+}
+
+/// The modifiers of every object (`modifiers[i]` those of object `i`)
+/// that give the part of their object inside them an extruder of their
+/// own (see [`Modifier::extruder`]): the index of the object, of the
+/// modifier and the extruder, in the order of the objects and their
+/// modifiers.
+pub(crate) fn extruder_modifiers(modifiers: &[Vec<Modifier>]) -> Vec<(usize, usize, u32)> {
+    let mut found = Vec::new();
+    for (object, list) in modifiers.iter().enumerate() {
+        for (number, modifier) in list.iter().enumerate().take(MAX_MODIFIERS) {
+            if let Some(extruder) = modifier.extruder() {
+                found.push((object, number, extruder));
+            }
+        }
+    }
+    found
 }
 
 /// The modifiers of the objects of group `group` on layer `index`, whose
@@ -1992,6 +2059,71 @@ layer_height = 0.1";
         path.points
             .iter()
             .all(|p| (0..2).all(|a| p[a] >= lo[a] - margin && p[a] <= hi[a] + margin))
+    }
+
+    #[test]
+    fn modifiers_with_an_extruder_print_the_inside_with_it() {
+        let mut settings = Settings {
+            skirt_loops: 0,
+            ..Settings::default()
+        };
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 0.0;
+        let objects = [cube(20.0)];
+        // A 10 mm cube in the middle of the 20 mm cube, from 5 to 15 mm,
+        // printed with extruder 2.
+        let (lo, hi) = ([25.0, 55.0], [35.0, 65.0]);
+        let mut volume = Mesh::cuboid(10.0, 10.0, 10.0);
+        volume.translate([25.0, 55.0, 5.0]);
+        let mut inside = Modifier::new(volume);
+        inside.values.push((MODIFIER_EXTRUDER.into(), "2".into()));
+        assert_eq!(inside.extruder(), Some(1));
+        let (toolpaths, warnings) = slice_modifiers(
+            &objects,
+            &[vec![inside.clone()]],
+            Placement::AsGiven,
+            &settings,
+        );
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        let width = settings.line_width;
+        let mut seen = [false; 2];
+        for layer in &toolpaths.layers {
+            let z = middle(layer);
+            for path in &layer.paths {
+                if path.extruder == 1 {
+                    assert!((5.0..15.0).contains(&z), "{z}");
+                    assert!(within(path, lo, hi, width), "{path:?}");
+                    seen[1] = true;
+                } else {
+                    assert_eq!(path.extruder, 0);
+                    // Nothing of the first extruder well inside the
+                    // modifier.
+                    let deep =
+                        |p: &[f64; 2]| (0..2).all(|a| p[a] > lo[a] + width && p[a] < hi[a] - width);
+                    assert!(!path.points.iter().any(|p| deep(&[p[0], p[1]])), "{z}");
+                    seen[0] = true;
+                }
+            }
+        }
+        assert_eq!(seen, [true, true]);
+
+        // A missing extruder prints with the first, as objects do.
+        let mut far = inside.clone();
+        far.values[0].1 = "5".into();
+        let (toolpaths, warnings) =
+            slice_modifiers(&objects, &[vec![far]], Placement::AsGiven, &settings);
+        assert_eq!(warnings.codes(), ["slicing.missing_extruder"]);
+        let plain = slice_modifiers(&objects, &[], Placement::AsGiven, &settings).0;
+        assert_eq!(toolpaths.layers, plain.layers);
+
+        // With one extruder it prints everything with the lowest one asked
+        // for.
+        settings.extruder_count = 1;
+        let (toolpaths, warnings) =
+            slice_modifiers(&objects, &[vec![inside]], Placement::AsGiven, &settings);
+        assert_eq!(warnings.codes(), ["slicing.multiple_extruders"]);
+        let plain = slice_modifiers(&objects, &[], Placement::AsGiven, &settings).0;
+        assert_eq!(toolpaths.layers, plain.layers);
     }
 
     #[test]

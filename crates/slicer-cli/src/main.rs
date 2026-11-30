@@ -856,7 +856,7 @@ fn read_models(
             stored.push(load::project_base(*model, &mut base, warnings)?);
         }
     }
-    let settings = read_settings(base, args.config, args.overrides)?;
+    let mut settings = read_settings(base, args.config, args.overrides)?;
     let mut object_files = read_object_files(models.len(), args.objects, &settings)?;
     read_range_files(&mut object_files, args.ranges, &settings)?;
     read_modifier_files(&mut object_files, args.modifiers, &settings, warnings)?;
@@ -864,8 +864,10 @@ fn read_models(
     let support_volumes =
         read_support_volumes(models.len(), args.blockers, args.enforcers, warnings)?;
     // --object and --range files go over every object of their model file.
+    let before = warnings.as_slice().len();
     let mut objects =
         load::Objects::read(models, &stored, &settings, &object_files, plate, warnings)?;
+    load::material_colours(&mut settings, &mut objects, &warnings.as_slice()[before..]);
     objects.add_support_volumes(&support_volumes)?;
     let placement = objects.place(models.len(), placing, &settings);
     Ok((settings, objects, placement))
