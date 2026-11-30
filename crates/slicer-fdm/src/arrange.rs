@@ -67,8 +67,11 @@
 
 use slicer_core::Mesh;
 use slicer_core::parallel_map;
-use slicer_core::polygon::{self, Contour, Point, Shapes};
+use slicer_core::polygon::{self, Contour, Point, Shape, Shapes};
 use slicer_profiles::Settings;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Number of directions the outlines are approximated in: every 11.25°.
 /// A multiple of 8, so that the axes and the diagonals are among them; an
@@ -96,16 +99,21 @@ const TIE: f64 = 1e-6;
 
 /// Tolerance in millimetres to which a real outline is thinned out before
 /// it is grown by half the gap.
-const FINE: f64 = 0.05;
+const FINE: f64 = 0.02;
 
 /// Tolerance in millimetres to which the grown outline is thinned out. The
 /// outline is grown by this and [`FINE`] more, so that neither thinning
 /// brings it closer to the object than half the gap.
-const COARSE: f64 = 0.1;
+const COARSE: f64 = 0.04;
 
 /// Most convex pieces an object is cut into; more come from many notches,
 /// which are filled until it is no more (see [`LOOSENESS`]).
-const MAX_PIECES: usize = 12;
+const MAX_PIECES: usize = 64;
+
+/// Distance in millimetres by which real outlines are grown beyond half the
+/// gap, for the rounded corners of the growing, which may cut a little
+/// into the round, and the grid of the polygon operations.
+const MARGIN: f64 = 0.005;
 
 /// How much area, relative to the joined piece, joining two pieces may
 /// add while an object has more than [`MAX_PIECES`] pieces; the pair that
@@ -199,10 +207,9 @@ pub fn arrange_outlines(outlines: &[Contour], settings: &Settings, gap: f64) -> 
 /// real outlines keep at least `gap` apart and the brims, as with
 /// [`arrange_outlines`]. With `sequential_print` only the convex hulls
 /// count, since the print head needs its clearance around them.
-// ponytail: an outline with many deep notches is filled until it has at
-// most `MAX_PIECES` pieces, and the gap is kept up to 0.3 mm wider than
-// asked for (`FINE`, `COARSE`); an exact no-fit polygon of the real
-// outlines would nest gears and combs too.
+// ponytail: an outline with more than `MAX_PIECES` convex pieces (a comb
+// with very many teeth) is filled until it has no more, and the gap is
+// kept up to 0.3 mm wider than asked for (`FINE`, `COARSE`).
 pub fn arrange_footprints(footprints: &[Shapes], settings: &Settings, gap: f64) -> Vec<Spot> {
     let hulls: Vec<Contour> = footprints
         .iter()
@@ -220,7 +227,98 @@ pub fn arrange_footprints(footprints: &[Shapes], settings: &Settings, gap: f64) 
         .zip(&hulls)
         .map(|(footprint, hull)| convex_pieces(footprint, hull, half))
         .collect();
-    arrange_all(&hulls, Some(&pieces), settings, gap)
+    arrange_all(&hulls, Some(&Real::new(&hulls, pieces)), settings, gap)
+}
+
+/// The real outlines of the objects for the runs that pack them: the
+/// convex pieces of every outline grown by half the gap, and the exact
+/// no-fit polygons of pairs of them, computed as they are needed.
+struct Real {
+    /// The convex pieces of every object, unturned.
+    pieces: Vec<Vec<Contour>>,
+    /// For every object the first one with the same hull and pieces, whose
+    /// no-fit polygons it shares.
+    class: Vec<usize>,
+    /// The no-fit polygons computed so far, by the classes of the placed
+    /// and the new object and the turn of the new one relative to the
+    /// placed one in eighth turns. Shared by the runs; what is in it does
+    /// not depend on which run asked first.
+    cache: Mutex<HashMap<(usize, usize, usize), Arc<Shapes>>>,
+}
+
+impl Real {
+    fn new(hulls: &[Contour], pieces: Vec<Vec<Contour>>) -> Self {
+        let class = (0..pieces.len())
+            .map(|i| {
+                (0..i)
+                    .find(|&j| hulls[j] == hulls[i] && pieces[j] == pieces[i])
+                    .unwrap_or(i)
+            })
+            .collect();
+        Real {
+            pieces,
+            class,
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The no-fit polygon of an object of class `new`, turned by `eighths`
+    /// eighth turns, around one of class `placed` standing unturned with its
+    /// reference point at the origin: the positions of the reference point
+    /// of the new object where a piece of it overlaps one of the placed
+    /// object. It is the union of the Minkowski sums of the pieces of the
+    /// one with those of the other turned half round.
+    fn no_fit(&self, placed: usize, new: usize, eighths: usize) -> Arc<Shapes> {
+        let key = (placed, new, eighths);
+        let cache = || self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = cache().get(&key) {
+            return Arc::clone(found);
+        }
+        let (sin, cos) = polygon::sin_cos_degrees(45.0 * eighths as f64);
+        let mirrored: Vec<Contour> = self.pieces[new]
+            .iter()
+            .map(|piece| {
+                piece
+                    .iter()
+                    .map(|&p| {
+                        let [x, y] = turned(p, sin, cos);
+                        [-x, -y]
+                    })
+                    .collect()
+            })
+            .collect();
+        // One copy of the placed object grown by every piece of the new
+        // one, then those copies united pairwise: a union of all sums at
+        // once is slow where many of them overlap.
+        let mut layers: Vec<Shapes> = mirrored
+            .iter()
+            .map(|b| {
+                let sums: Vec<Contour> = self.pieces[placed]
+                    .iter()
+                    .map(|a| {
+                        let points: Vec<Point> = a
+                            .iter()
+                            .flat_map(|p| b.iter().map(move |q| [p[0] + q[0], p[1] + q[1]]))
+                            .collect();
+                        polygon::convex_hull(&points)
+                    })
+                    .filter(|sum| sum.len() >= 3)
+                    .collect();
+                polygon::from_oriented_loops(&sums)
+            })
+            .collect();
+        while layers.len() > 1 {
+            layers = layers
+                .chunks(2)
+                .map(|pair| match pair {
+                    [a, b] => polygon::union(a, b),
+                    _ => pair[0].clone(),
+                })
+                .collect();
+        }
+        let union = layers.pop().unwrap_or_default();
+        Arc::clone(cache().entry(key).or_insert_with(|| Arc::new(union)))
+    }
 }
 
 /// The convex hull of `points`, at least the origin.
@@ -234,14 +332,14 @@ fn hull_of(points: &[Point]) -> Contour {
 }
 
 /// Packs the objects with the convex hulls `hulls` and, for
-/// `arrange_nonconvex`, the convex pieces `pieces` of their grown real
-/// outlines; see the module documentation.
+/// `arrange_nonconvex`, their real outlines `real`; see the module
+/// documentation.
 // ponytail: a handful of greedy runs in fixed orders; a search over orders
 // and turns (local search or a genetic algorithm, as in the literature)
 // would pack tighter at more cost.
 fn arrange_all(
     hulls: &[Contour],
-    pieces: Option<&[Vec<Contour>]>,
+    real: Option<&Real>,
     settings: &Settings,
     gap_asked: f64,
 ) -> Vec<Spot> {
@@ -249,12 +347,12 @@ fn arrange_all(
     let gap = crate::plate::spacing(settings, gap_asked);
     let directions = directions();
     let orders = orders(hulls, &directions);
-    let runs = runs(orders.len(), settings.arrange_rotation, pieces.is_some());
+    let runs = runs(orders.len(), settings.arrange_rotation, real.is_some());
     let packings = parallel_map(runs.len(), |r| {
         let run = runs[r];
         let (order, turns) = (&orders[run.order], &TURNS[..run.turns]);
-        match pieces.filter(|_| run.nonconvex) {
-            Some(pieces) => pack_pieces(hulls, pieces, order, turns, bed, run.fill, &directions),
+        match real.filter(|_| run.nonconvex) {
+            Some(real) => pack_real(hulls, real, order, run.turns, bed, run.fill, &directions),
             None => pack(hulls, order, turns, bed, gap, run.fill, &directions),
         }
     });
@@ -480,6 +578,10 @@ fn rows(
 
 /// Places the objects in `order`, each in the best of `turns`, with their
 /// lower left corner at the origin of the bed.
+///
+/// Objects with the same hull in the same turn meet the same no-fit
+/// polygons, so what [`position`] finds out about them is kept from one
+/// such object to the next ([`Met`]).
 fn pack(
     hulls: &[Contour],
     order: &[usize],
@@ -489,6 +591,10 @@ fn pack(
     fill: Fill,
     directions: &[Point; DIRECTIONS],
 ) -> Packing {
+    let class: Vec<usize> = (0..hulls.len())
+        .map(|i| (0..i).find(|&j| hulls[j] == hulls[i]).unwrap_or(i))
+        .collect();
+    let mut met: HashMap<(usize, usize), Met> = HashMap::new();
     let mut placed: Vec<Support> = Vec::new();
     let mut spots: Vec<Option<Spot>> = vec![None; hulls.len()];
     let mut scorer = Scorer {
@@ -498,13 +604,14 @@ fn pack(
     };
     for &index in order {
         let mut best: Option<(Score, Spot, Support)> = None;
-        for &turn in turns {
+        for (t, &turn) in turns.iter().enumerate() {
             let (sin, cos) = polygon::sin_cos_degrees(turn);
             let points: Vec<Point> = hulls[index].iter().map(|&p| turned(p, sin, cos)).collect();
             let local = support(&points, directions);
             let bar = best.as_ref().map(|(score, ..)| *score);
-            if let Some((score, at)) = position(&local, &placed, bed, gap, &scorer, directions, bar)
-            {
+            let met = met.entry((class[index], t)).or_default();
+            let found = position(met, &local, &placed, bed, gap, &scorer, directions, bar);
+            if let Some((score, at)) = found {
                 let spot = Spot {
                     turn,
                     sin,
@@ -528,27 +635,300 @@ fn pack(
     }
 }
 
-/// An object placed by [`pack_pieces`]: the support values of its convex
-/// pieces where it stands.
-struct Placed {
-    pieces: Vec<Support>,
+/// A position tried by [`position`], with what is known about it.
+#[derive(Debug, Clone, Copy)]
+struct Candidate {
+    at: Point,
+    /// How many of the no-fit polygons it keeps clear of, counted from the
+    /// first; [`BLOCKED`] once it is known to be off the bed or inside one.
+    clear: usize,
 }
 
-/// Places the objects with the convex hulls `hulls` and the grown convex
-/// pieces `pieces` in `order`, each in the best of `turns`, with their
-/// lower left corner at the origin of the bed: like [`pack`], but the
-/// pieces keep clear of each other, which are grown by half the gap
-/// already, and the hulls stay on the bed and measure the packing.
-fn pack_pieces(
+/// [`Candidate::clear`] of a position that cannot be taken.
+const BLOCKED: usize = usize::MAX;
+
+impl Candidate {
+    fn new(at: Point) -> Self {
+        Candidate { at, clear: 0 }
+    }
+}
+
+/// The no-fit polygons that the objects of one class in one turn meet in
+/// one run of [`pack`], with the positions they give and what is known
+/// about them, kept from one such object to the next. Polygons are only
+/// ever added, so a position once blocked stays blocked.
+#[derive(Default)]
+struct Met {
+    /// One for every placed object, in the order they were placed.
+    no_fits: Vec<NoFit>,
+    /// For every polygon the ends of its edges.
+    ends: Vec<Vec<Candidate>>,
+    /// For every polygon `i` and every later one `j`, at `j - i - 1`: where
+    /// their edges cross, once that was needed.
+    crossings: Vec<Vec<Option<Vec<Candidate>>>>,
+}
+
+/// The best position on the bed for the reference point of an object with
+/// the support values `local` (unmoved), if one keeps clear of all
+/// `placed` objects and scores better than `bar`. `met` holds what earlier
+/// objects with the same support values found among the first of them.
+///
+/// The positions tried are, in this order: the corners of the bed, those
+/// of [`Scorer::extra`], and for every no-fit polygon its corners, where
+/// its edges meet the edges of the bed and the lines of [`Scorer::lines`],
+/// and where it crosses the no-fit polygons after it. The first of the
+/// best wins. Where two polygons cross is only looked at where that could
+/// beat the best position so far, and nothing where no position on the
+/// bed could; neither changes which one wins.
+#[allow(clippy::too_many_arguments)]
+fn position(
+    met: &mut Met,
+    local: &Support,
+    placed: &[Support],
+    bed: [f64; 2],
+    gap: f64,
+    scorer: &Scorer,
+    directions: &[Point; DIRECTIONS],
+    bar: Option<Score>,
+) -> Option<(Score, Point)> {
+    let (lo, hi) = extent(local);
+    // Where the reference point may go with the object on the bed.
+    let fit_lo = [-lo[0], -lo[1]];
+    let fit_hi = [bed[0] - hi[0], bed[1] - hi[1]];
+    if fit_lo[0] > fit_hi[0] + TOLERANCE || fit_lo[1] > fit_hi[1] + TOLERANCE {
+        return None;
+    }
+    let could_beat = Bound {
+        fit: (fit_lo, fit_hi),
+        lo,
+        hi,
+        scorer,
+        bar,
+    };
+    if !could_beat.at(fit_lo, fit_hi, &None) {
+        return None;
+    }
+    for other in &placed[met.no_fits.len()..] {
+        let support: Support =
+            std::array::from_fn(|k| other[k] + local[(k + HALF) % DIRECTIONS] + gap);
+        let no_fit = NoFit::new(support, directions);
+        let ends = (no_fit.polygon.edges.iter())
+            .map(|&[_, q]| Candidate::new(q))
+            .collect();
+        for later in &mut met.crossings {
+            later.push(None);
+        }
+        met.crossings.push(Vec::new());
+        met.ends.push(ends);
+        met.no_fits.push(no_fit);
+    }
+    let Met {
+        no_fits,
+        ends,
+        crossings,
+    } = met;
+    let no_fits = &*no_fits;
+
+    let mut best: Option<(Score, Point)> = None;
+    // The polygon that blocked a position last.
+    let blocker = Cell::new(0);
+    let consider = |candidate: &mut Candidate, best: &mut Option<(Score, Point)>| {
+        if candidate.clear == BLOCKED {
+            return;
+        }
+        let at = candidate.at;
+        let score = scorer.score(at, lo, hi);
+        let bar = best.as_ref().map(|(score, _)| score).or(bar.as_ref());
+        if bar.is_some_and(|bar| !better(&score, bar)) {
+            return;
+        }
+        let inside =
+            (0..2).all(|a| at[a] >= fit_lo[a] - TOLERANCE && at[a] <= fit_hi[a] + TOLERANCE);
+        // The polygon that blocked a position before first.
+        let blocked = !inside
+            || (blocker.get() >= candidate.clear
+                && no_fits
+                    .get(blocker.get())
+                    .is_some_and(|n| !n.clear_fast(at, directions)));
+        if blocked {
+            candidate.clear = BLOCKED;
+            return;
+        }
+        let from = candidate.clear;
+        if let Some(k) = no_fits[from..]
+            .iter()
+            .position(|n| !n.clear_fast(at, directions))
+        {
+            blocker.set(from + k);
+            candidate.clear = BLOCKED;
+            return;
+        }
+        candidate.clear = no_fits.len();
+        *best = Some((score, at));
+    };
+    let corners = [
+        fit_lo,
+        [fit_hi[0], fit_lo[1]],
+        [fit_lo[0], fit_hi[1]],
+        fit_hi,
+    ];
+    for at in corners.into_iter().chain(scorer.extra(lo, hi)) {
+        consider(&mut Candidate::new(at), &mut best);
+    }
+    let lines = bed_lines(fit_lo, fit_hi, scorer.lines(lo, hi));
+    let mut on_lines = Vec::new();
+    let mut crossed = Vec::new();
+    let mut near = (Vec::new(), Vec::new());
+    let mut lines_across = Vec::new();
+    for (i, a) in no_fits.iter().enumerate() {
+        let a = &a.polygon;
+        // Its corners, and where its edges meet the edges of the bed and
+        // the lines; all of them lie in its bounding box.
+        if could_beat.at(a.lo, a.hi, &best) {
+            lines_across.clear();
+            lines_across.extend(
+                (lines.iter())
+                    .filter(|&&(axis, at)| at >= a.lo[axis] - ROOM && at <= a.hi[axis] + ROOM),
+            );
+            for (&[p, q], end) in a.edges.iter().zip(&mut ends[i]) {
+                consider(end, &mut best);
+                on_lines.clear();
+                line_crossings(p, q, &lines_across, &mut on_lines);
+                for &at in &on_lines {
+                    consider(&mut Candidate::new(at), &mut best);
+                }
+            }
+        }
+        // Where it crosses the no-fit polygons of the others.
+        for (j, b) in no_fits.iter().enumerate().skip(i + 1) {
+            let b = &b.polygon;
+            if !overlap(a, b) {
+                continue;
+            }
+            let from = [a.lo[0].max(b.lo[0]), a.lo[1].max(b.lo[1])];
+            let to = [a.hi[0].min(b.hi[0]), a.hi[1].min(b.hi[1])];
+            if !could_beat.at(from, to, &best) {
+                continue;
+            }
+            // Where they cross lies in their common bounding box; if the
+            // polygon that blocked a position last covers it, all those
+            // positions are blocked.
+            let covered = no_fits.get(blocker.get()).is_some_and(|n| {
+                let from = [0, 1].map(|a| from[a].max(fit_lo[a]) - ROOM);
+                let to = [0, 1].map(|a| to[a].min(fit_hi[a]) + ROOM);
+                [from, [to[0], from[1]], [from[0], to[1]], to]
+                    .into_iter()
+                    .all(|corner| !n.clear_fast(corner, directions))
+            });
+            if covered {
+                continue;
+            }
+            let found = crossings[i][j - i - 1].get_or_insert_with(|| {
+                crossed.clear();
+                crossings_of(a, b, &mut near, &mut crossed);
+                crossed.iter().map(|&at| Candidate::new(at)).collect()
+            });
+            for candidate in found {
+                consider(candidate, &mut best);
+            }
+        }
+    }
+    best
+}
+
+/// Room in millimetres around a box of positions within which
+/// [`Bound::at`] looks: more than the rounding of the corners and
+/// crossings of no-fit polygons, so that one just outside their bounding
+/// boxes is not missed.
+const ROOM: f64 = 1e-6;
+
+/// Whether a position in a box could beat the best so far, for an object
+/// reaching from `lo` to `hi` around its reference point that may go in
+/// the box `fit`.
+struct Bound<'a> {
+    fit: (Point, Point),
+    lo: Point,
+    hi: Point,
+    scorer: &'a Scorer,
+    bar: Option<Score>,
+}
+
+impl Bound<'_> {
+    /// Whether a position in the box from `from` to `to`, on the bed,
+    /// could score better than `best`, or than the bar without one.
+    fn at(&self, from: Point, to: Point, best: &Option<(Score, Point)>) -> bool {
+        let (fit_lo, fit_hi) = self.fit;
+        let from = [0, 1].map(|a| from[a].max(fit_lo[a]) - ROOM);
+        let to = [0, 1].map(|a| to[a].min(fit_hi[a]) + ROOM);
+        if from[0] > to[0] || from[1] > to[1] {
+            return false;
+        }
+        let bound = self.scorer.bound(from, to, self.lo, self.hi);
+        // A score no smaller than the bound can beat the bar only if the
+        // bound does.
+        match best.as_ref().map(|(score, _)| score).or(self.bar.as_ref()) {
+            Some(bar) => better(&bound, bar),
+            None => true,
+        }
+    }
+}
+
+/// Eighth turns of every one of [`TURNS`].
+const EIGHTHS: [usize; 8] = [0, 4, 2, 6, 1, 5, 3, 7];
+
+/// Distance in millimetres by which the positions of an object on the bed
+/// are widened in [`pack_real`], so that an object that just fits keeps
+/// some area; positions are moved back onto the bed afterwards.
+const WIDEN: f64 = 1e-4;
+
+/// Distance in millimetres from the edge of the free area within which a
+/// position counts as on it, and so as free.
+const ON_EDGE: f64 = 1e-6;
+
+/// An object placed by [`pack_real`].
+struct Placed {
+    /// Its class among [`Real::class`].
+    class: usize,
+    /// Its turn, as an index into [`TURNS`].
+    turn: usize,
+    /// Where it stands.
+    spot: Spot,
+}
+
+/// Where the objects of one class in one turn may go in one run of
+/// [`pack_real`], kept from one such object to the next.
+struct Free {
+    /// The positions of the reference point that keep the object on the
+    /// bed and clear of the objects placed so far: the bed less their
+    /// no-fit polygons.
+    area: Shapes,
+    /// How many of the placed objects it keeps clear of.
+    placed: usize,
+}
+
+/// Places the objects with the convex hulls `hulls` and the real outlines
+/// `real` in `order`, each in the best of the first `turns` of [`TURNS`],
+/// with their lower left corner at the origin of the bed: like [`pack`],
+/// but the grown pieces keep clear of each other by the exact no-fit
+/// polygons of their objects, and the hulls stay on the bed and measure
+/// the packing.
+///
+/// Where an object may go is the area of positions on the bed less the
+/// no-fit polygons of the objects placed so far, kept by class and turn
+/// and cut further as more are placed. The best position lies in a corner
+/// of it, or where it meets the lines of [`Scorer::lines`], or is one of
+/// [`Scorer::extra`].
+fn pack_real(
     hulls: &[Contour],
-    pieces: &[Vec<Contour>],
+    real: &Real,
     order: &[usize],
-    turns: &[f64],
+    turns: usize,
     bed: [f64; 2],
     fill: Fill,
     directions: &[Point; DIRECTIONS],
 ) -> Packing {
     let mut placed: Vec<Placed> = Vec::new();
+    let mut free: HashMap<(usize, usize), Free> = HashMap::new();
     let mut spots: Vec<Option<Spot>> = vec![None; hulls.len()];
     let mut scorer = Scorer {
         fill,
@@ -556,35 +936,62 @@ fn pack_pieces(
         union: None,
     };
     for &index in order {
-        let mut best: Option<(Score, Spot, Support, Vec<Support>)> = None;
-        for &turn in turns {
+        let class = real.class[index];
+        let mut best: Option<(Score, usize, Spot, Support)> = None;
+        for (t, &turn) in TURNS[..turns].iter().enumerate() {
             let (sin, cos) = polygon::sin_cos_degrees(turn);
-            let turn_all = |points: &[Point]| -> Support {
-                let points: Vec<Point> = points.iter().map(|&p| turned(p, sin, cos)).collect();
-                support(&points, directions)
-            };
-            let hull = turn_all(&hulls[index]);
-            let local: Vec<Support> = pieces[index].iter().map(|p| turn_all(p)).collect();
+            let points: Vec<Point> = hulls[index].iter().map(|&p| turned(p, sin, cos)).collect();
+            let hull = support(&points, directions);
+            let (lo, hi) = extent(&hull);
+            let fit = ([-lo[0], -lo[1]], [bed[0] - hi[0], bed[1] - hi[1]]);
+            if fit.0[0] > fit.1[0] + TOLERANCE || fit.0[1] > fit.1[1] + TOLERANCE {
+                continue;
+            }
             let bar = best.as_ref().map(|(score, ..)| *score);
-            if let Some((score, at)) =
-                position_pieces(&hull, &local, &placed, bed, &scorer, directions, bar)
-            {
+            if bar.is_some_and(|bar| !better(&scorer.bound(fit.0, fit.1, lo, hi), &bar)) {
+                continue;
+            }
+            let free = free.entry((class, t)).or_insert_with(|| {
+                let (a, b) = (
+                    [fit.0[0] - WIDEN, fit.0[1] - WIDEN],
+                    [fit.1[0] + WIDEN, fit.1[1] + WIDEN],
+                );
+                Free {
+                    area: vec![vec![vec![a, [b[0], a[1]], b, [a[0], b[1]]]]],
+                    placed: 0,
+                }
+            });
+            // Cut away the no-fit polygons of the objects placed since an
+            // object of this class last came in this turn.
+            let mut cut: Shapes = Vec::new();
+            for other in &placed[free.placed..] {
+                let relative = (EIGHTHS[t] + 8 - EIGHTHS[other.turn]) % 8;
+                let no_fit = real.no_fit(other.class, class, relative);
+                cut.extend(no_fit.iter().map(|shape| {
+                    shape
+                        .iter()
+                        .map(|contour| contour.iter().map(|&p| other.spot.place(p)).collect())
+                        .collect::<Shape>()
+                }));
+            }
+            if !cut.is_empty() {
+                free.area = polygon::difference(&free.area, &cut);
+            }
+            free.placed = placed.len();
+            if let Some((score, at)) = position_real(&free.area, lo, hi, fit, &scorer, bar) {
                 let spot = Spot {
                     turn,
                     sin,
                     cos,
                     offset: at,
                 };
-                best = Some((score, spot, hull, local));
+                best = Some((score, t, spot, hull));
             }
         }
-        if let Some((_, spot, hull, local)) = best {
-            let at = spot.offset;
-            let hull = moved(&hull, at, directions);
+        if let Some((_, turn, spot, hull)) = best {
+            let hull = moved(&hull, spot.offset, directions);
             scorer.union = enclosing(scorer.union.into_iter().chain([extent(&hull)]));
-            placed.push(Placed {
-                pieces: local.iter().map(|p| moved(p, at, directions)).collect(),
-            });
+            placed.push(Placed { class, turn, spot });
             spots[index] = Some(spot);
         }
     }
@@ -596,6 +1003,75 @@ fn pack_pieces(
     }
 }
 
+/// The best position in the free area `free` (see [`pack_real`]) for the
+/// reference point of an object reaching from `lo` to `hi` around it, moved
+/// into the box `fit` from corner to corner, if one scores better than
+/// `bar`.
+fn position_real(
+    free: &Shapes,
+    lo: Point,
+    hi: Point,
+    (fit_lo, fit_hi): (Point, Point),
+    scorer: &Scorer,
+    bar: Option<Score>,
+) -> Option<(Score, Point)> {
+    let mut best: Option<(Score, Point)> = None;
+    let consider = |at: Point, best: &mut Option<(Score, Point)>| {
+        let at = [0, 1].map(|a| at[a].max(fit_lo[a]).min(fit_hi[a]));
+        let score = scorer.score(at, lo, hi);
+        let bar = best.as_ref().map(|(score, _)| score).or(bar.as_ref());
+        if bar.is_none_or(|bar| better(&score, bar)) {
+            *best = Some((score, at));
+        }
+    };
+    let edges: Vec<[Point; 2]> = free
+        .iter()
+        .flatten()
+        .flat_map(|contour| {
+            let n = contour.len();
+            (0..n).map(move |i| [contour[(i + n - 1) % n], contour[i]])
+        })
+        .collect();
+    for at in scorer.extra(lo, hi) {
+        if inside(&edges, at) {
+            consider(at, &mut best);
+        }
+    }
+    let lines = scorer.lines(lo, hi);
+    let mut on_lines = Vec::new();
+    for &[a, b] in &edges {
+        consider(b, &mut best);
+        on_lines.clear();
+        line_crossings(a, b, &lines, &mut on_lines);
+        for &at in &on_lines {
+            consider(at, &mut best);
+        }
+    }
+    best
+}
+
+/// Whether `p` lies inside the polygon with these edges (even-odd) or on
+/// one of them.
+fn inside(edges: &[[Point; 2]], p: Point) -> bool {
+    let mut inside = false;
+    for &[a, b] in edges {
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+            if p[0] < x {
+                inside = !inside;
+            }
+        }
+    }
+    inside || edges.iter().any(|&[a, b]| to_segment(p, a, b) <= ON_EDGE)
+}
+
+/// Distance from `p` to the segment from `a` to `b`.
+fn to_segment(p: Point, a: Point, b: Point) -> f64 {
+    let e = [b[0] - a[0], b[1] - a[1]];
+    let w = [p[0] - a[0], p[1] - a[1]];
+    let u = (dot(w, e) / dot(e, e).max(1e-30)).clamp(0.0, 1.0);
+    polygon::distance(p, [a[0] + u * e[0], a[1] + u * e[1]])
+}
 /// Convex pieces that together cover `footprint` grown by `grow`
 /// millimetres: thinned out, grown, thinned out again, cut into trapezoids
 /// between the heights of its corners, and those joined again as long as
@@ -613,7 +1089,7 @@ fn convex_pieces(footprint: &Shapes, hull: &Contour, grow: f64) -> Vec<Contour> 
         polygon::from_oriented_loops(&loops)
     };
     let grown = thin(
-        &polygon::offset(&thin(footprint, FINE), grow + FINE + COARSE),
+        &polygon::offset(&thin(footprint, FINE), grow + FINE + COARSE + MARGIN),
         COARSE,
     );
     let mut pieces: Vec<(Contour, f64)> = trapezoids(&grown)
@@ -634,7 +1110,7 @@ fn convex_pieces(footprint: &Shapes, hull: &Contour, grow: f64) -> Vec<Contour> 
     if points.len() >= 3 {
         return vec![polygon::convex_hull(&points)];
     }
-    let g = grow + FINE + COARSE;
+    let g = grow + FINE + COARSE + MARGIN;
     vec![
         hull.iter()
             .flat_map(|p| {
@@ -958,14 +1434,29 @@ impl Scorer {
     }
 }
 
+/// A polygon by its bounding box and its edges.
+struct Polygon {
+    lo: Point,
+    hi: Point,
+    edges: Vec<[Point; 2]>,
+}
+
+impl Polygon {
+    /// Whether `p` lies outside the bounding box or on its edge.
+    fn outside_box(&self, p: Point) -> bool {
+        p[0] >= self.hi[0] - TOLERANCE
+            || p[0] <= self.lo[0] + TOLERANCE
+            || p[1] >= self.hi[1] - TOLERANCE
+            || p[1] <= self.lo[1] + TOLERANCE
+    }
+}
+
 /// A no-fit polygon: the positions of the new object that come closer than
 /// the gap to one placed object, by its support values, bounding box and
 /// edges longer than the tolerance.
 struct NoFit {
     support: Support,
-    lo: Point,
-    hi: Point,
-    edges: Vec<[Point; 2]>,
+    polygon: Polygon,
 }
 
 impl NoFit {
@@ -979,20 +1470,14 @@ impl NoFit {
         let (lo, hi) = extent(&support);
         NoFit {
             support,
-            lo,
-            hi,
-            edges,
+            polygon: Polygon { lo, hi, edges },
         }
     }
 
     /// Whether the position `p` keeps clear of it, looking at its bounding
     /// box first; the same as [`NoFit::clear`].
     fn clear_fast(&self, p: Point, directions: &[Point; DIRECTIONS]) -> bool {
-        p[0] >= self.hi[0] - TOLERANCE
-            || p[0] <= self.lo[0] + TOLERANCE
-            || p[1] >= self.hi[1] - TOLERANCE
-            || p[1] <= self.lo[1] + TOLERANCE
-            || self.clear(p, directions)
+        self.polygon.outside_box(p) || self.clear(p, directions)
     }
 
     /// Whether the position `p` keeps clear of it.
@@ -1005,75 +1490,8 @@ impl NoFit {
     }
 }
 
-/// The best position on the bed for the reference point of an object with
-/// the support values `local` (unmoved), if one keeps clear of all placed
-/// objects and scores better than `bar`.
-fn position(
-    local: &Support,
-    placed: &[Support],
-    bed: [f64; 2],
-    gap: f64,
-    scorer: &Scorer,
-    directions: &[Point; DIRECTIONS],
-    bar: Option<Score>,
-) -> Option<(Score, Point)> {
-    let (lo, hi) = extent(local);
-    // Where the reference point may go with the object on the bed.
-    let fit_lo = [-lo[0], -lo[1]];
-    let fit_hi = [bed[0] - hi[0], bed[1] - hi[1]];
-    if fit_lo[0] > fit_hi[0] + TOLERANCE || fit_lo[1] > fit_hi[1] + TOLERANCE {
-        return None;
-    }
-    let no_fits: Vec<NoFit> = placed
-        .iter()
-        .map(|other| {
-            let support: Support =
-                std::array::from_fn(|k| other[k] + local[(k + HALF) % DIRECTIONS] + gap);
-            NoFit::new(support, directions)
-        })
-        .collect();
-
-    let mut candidates: Vec<Point> = vec![
-        fit_lo,
-        [fit_hi[0], fit_lo[1]],
-        [fit_lo[0], fit_hi[1]],
-        fit_hi,
-    ];
-    candidates.extend(scorer.extra(lo, hi));
-    let lines = bed_lines(fit_lo, fit_hi, scorer.lines(lo, hi));
-    let mut near = (Vec::new(), Vec::new());
-    for (i, no_fit) in no_fits.iter().enumerate() {
-        for &[a, b] in &no_fit.edges {
-            candidates.push(b);
-            // Where the edge meets the edges of the bed.
-            line_crossings(a, b, &lines, &mut candidates);
-        }
-        // Where it crosses the no-fit polygons of the others.
-        for other in &no_fits[i + 1..] {
-            if overlap(no_fit, other) {
-                crossings_of(no_fit, other, &mut near, &mut candidates);
-            }
-        }
-    }
-
-    let mut best: Option<(Score, Point)> = None;
-    for at in candidates {
-        let score = scorer.score(at, lo, hi);
-        let bar = best.as_ref().map(|(score, _)| score).or(bar.as_ref());
-        if bar.is_some_and(|bar| !better(&score, bar)) {
-            continue;
-        }
-        let inside =
-            (0..2).all(|a| at[a] >= fit_lo[a] - TOLERANCE && at[a] <= fit_hi[a] + TOLERANCE);
-        if inside && no_fits.iter().all(|n| n.clear(at, directions)) {
-            best = Some((score, at));
-        }
-    }
-    best
-}
-
 /// Whether the bounding boxes of two no-fit polygons overlap.
-fn overlap(a: &NoFit, b: &NoFit) -> bool {
+fn overlap(a: &Polygon, b: &Polygon) -> bool {
     !(b.lo[0] > a.hi[0] || b.hi[0] < a.lo[0] || b.lo[1] > a.hi[1] || b.hi[1] < a.lo[1])
 }
 
@@ -1102,172 +1520,46 @@ fn line_crossings(a: Point, b: Point, lines: &[(usize, f64)], candidates: &mut V
     }
 }
 
-/// Like [`position`] for an object with the convex hull `hull` and the
-/// grown convex pieces `local` (support values, unmoved) among the placed
-/// objects `placed`: a position keeps clear when every piece does of every
-/// placed piece. Faster for many pieces: the no-fit polygons that cannot
-/// reach the bed are left out, a position is first checked against the
-/// polygon that rejected the one before, and where two polygons cross is
-/// only computed where that could beat the best position found at their
-/// corners.
-fn position_pieces(
-    hull: &Support,
-    local: &[Support],
-    placed: &[Placed],
-    bed: [f64; 2],
-    scorer: &Scorer,
-    directions: &[Point; DIRECTIONS],
-    bar: Option<Score>,
-) -> Option<(Score, Point)> {
-    let (lo, hi) = extent(hull);
-    let fit_lo = [-lo[0], -lo[1]];
-    let fit_hi = [bed[0] - hi[0], bed[1] - hi[1]];
-    if fit_lo[0] > fit_hi[0] + TOLERANCE || fit_lo[1] > fit_hi[1] + TOLERANCE {
-        return None;
-    }
-    let mut no_fits: Vec<NoFit> = Vec::new();
-    for other in placed {
-        for piece in &other.pieces {
-            for own in local {
-                let support: Support =
-                    std::array::from_fn(|k| piece[k] + own[(k + HALF) % DIRECTIONS]);
-                let (nlo, nhi) = extent(&support);
-                let reaches_bed = (0..2)
-                    .all(|a| nlo[a] < fit_hi[a] + TOLERANCE && nhi[a] > fit_lo[a] - TOLERANCE);
-                if reaches_bed {
-                    no_fits.push(NoFit::new(support, directions));
-                }
-            }
-        }
-    }
-
-    let mut best: Option<(Score, Point)> = None;
-    let mut blocker = 0;
-    let mut consider = |at: Point, best: &mut Option<(Score, Point)>| {
-        let score = scorer.score(at, lo, hi);
-        let bar = best.as_ref().map(|(score, _)| score).or(bar.as_ref());
-        if bar.is_some_and(|bar| !better(&score, bar)) {
-            return;
-        }
-        let inside =
-            (0..2).all(|a| at[a] >= fit_lo[a] - TOLERANCE && at[a] <= fit_hi[a] + TOLERANCE);
-        if !inside {
-            return;
-        }
-        if no_fits
-            .get(blocker)
-            .is_some_and(|n| !n.clear_fast(at, directions))
-        {
-            return;
-        }
-        if let Some(k) = no_fits.iter().position(|n| !n.clear_fast(at, directions)) {
-            blocker = k;
-            return;
-        }
-        *best = Some((score, at));
-    };
-    let corners = [
-        fit_lo,
-        [fit_hi[0], fit_lo[1]],
-        [fit_lo[0], fit_hi[1]],
-        fit_hi,
-    ];
-    for at in corners.into_iter().chain(scorer.extra(lo, hi)) {
-        consider(at, &mut best);
-    }
-    let lines = bed_lines(fit_lo, fit_hi, scorer.lines(lo, hi));
-    let mut on_edges = Vec::new();
-    for no_fit in &no_fits {
-        for &[a, b] in &no_fit.edges {
-            consider(b, &mut best);
-            on_edges.clear();
-            line_crossings(a, b, &lines, &mut on_edges);
-            for &at in &on_edges {
-                consider(at, &mut best);
-            }
-        }
-    }
-
-    // Where two no-fit polygons cross, only where that could still beat
-    // the best so far: a crossing lies in the bounding boxes of both.
-    let could_beat = |from: Point, to: Point, best: &Option<(Score, Point)>| {
-        let from = [from[0].max(fit_lo[0]), from[1].max(fit_lo[1])];
-        let to = [to[0].min(fit_hi[0]), to[1].min(fit_hi[1])];
-        if from[0] > to[0] + TOLERANCE || from[1] > to[1] + TOLERANCE {
-            return false;
-        }
-        let bound = scorer.bound(from, to, lo, hi);
-        match best.as_ref().map(|(score, _)| score).or(bar.as_ref()) {
-            // A score no smaller than the bound can beat the bar only if
-            // the bound does.
-            Some(bar) => better(&bound, bar),
-            None => true,
-        }
-    };
-    let mut active: Vec<usize> = (0..no_fits.len())
-        .filter(|&i| could_beat(no_fits[i].lo, no_fits[i].hi, &best))
-        .collect();
-    active.sort_by(|&a, &b| {
-        no_fits[a].lo[0]
-            .total_cmp(&no_fits[b].lo[0])
-            .then(a.cmp(&b))
-    });
-    let mut crossings = Vec::new();
-    let mut near = (Vec::new(), Vec::new());
-    for (n, &i) in active.iter().enumerate() {
-        let a = &no_fits[i];
-        for &j in &active[n + 1..] {
-            let b = &no_fits[j];
-            if b.lo[0] > a.hi[0] {
-                break;
-            }
-            if !overlap(a, b) {
-                continue;
-            }
-            let from = [a.lo[0].max(b.lo[0]), a.lo[1].max(b.lo[1])];
-            let to = [a.hi[0].min(b.hi[0]), a.hi[1].min(b.hi[1])];
-            if !could_beat(from, to, &best) {
-                continue;
-            }
-            crossings.clear();
-            crossings_of(a, b, &mut near, &mut crossings);
-            for &at in &crossings {
-                consider(at, &mut best);
-            }
-        }
-    }
-    best
-}
-
 /// Adds where the edges of two no-fit polygons whose bounding boxes
 /// overlap cross, in the order of their edges; `near` is room for the edges
 /// that reach into both boxes, the only ones that can.
-fn crossings_of(
-    a: &NoFit,
-    b: &NoFit,
-    near: &mut (Vec<[Point; 2]>, Vec<[Point; 2]>),
-    out: &mut Vec<Point>,
-) {
+fn crossings_of(a: &Polygon, b: &Polygon, near: &mut Near, out: &mut Vec<Point>) {
     let from = [a.lo[0].max(b.lo[0]), a.lo[1].max(b.lo[1])];
     let to = [a.hi[0].min(b.hi[0]), a.hi[1].min(b.hi[1])];
-    let reaching = |edges: &[[Point; 2]], into: &mut Vec<[Point; 2]>| {
+    let reaching = |edges: &[[Point; 2]], into: &mut Vec<([Point; 2], [f64; 4])>| {
         into.clear();
-        into.extend(edges.iter().filter(|[p, q]| {
-            (0..2).all(|k| {
-                p[k].min(q[k]) <= to[k] + TOLERANCE && p[k].max(q[k]) >= from[k] - TOLERANCE
-            })
+        into.extend(edges.iter().filter_map(|&[p, q]| {
+            let bounds = [
+                p[0].min(q[0]),
+                p[0].max(q[0]),
+                p[1].min(q[1]),
+                p[1].max(q[1]),
+            ];
+            let reaches = bounds[0] <= to[0] + TOLERANCE
+                && bounds[1] >= from[0] - TOLERANCE
+                && bounds[2] <= to[1] + TOLERANCE
+                && bounds[3] >= from[1] - TOLERANCE;
+            reaches.then_some(([p, q], bounds))
         }));
     };
     reaching(&a.edges, &mut near.0);
     reaching(&b.edges, &mut near.1);
-    for &e in &near.0 {
-        for &f in &near.1 {
+    for &(e, i) in &near.0 {
+        for &(f, j) in &near.1 {
+            // The test that `crossing` starts with, on bounds known already.
+            if i[0] > j[1] || j[0] > i[1] || i[2] > j[3] || j[2] > i[3] {
+                continue;
+            }
             if let Some(p) = crossing(e, f) {
                 out.push(p);
             }
         }
     }
 }
+
+/// Room for the edges of two polygons that reach into the bounding boxes of
+/// both, with their bounds (least and most X, least and most Y).
+type Near = (Vec<([Point; 2], [f64; 4])>, Vec<([Point; 2], [f64; 4])>);
 
 /// Where the segments `e` and `f` cross, if they do.
 fn crossing(e: [Point; 2], f: [Point; 2]) -> Option<Point> {
@@ -1391,7 +1683,8 @@ mod tests {
         for (i, a) in objects.iter().enumerate() {
             for b in &objects[i + 1..] {
                 let distance = real_gap(a, b);
-                assert!(distance >= gap - 1e-6, "{distance} < {gap}");
+                // The top views are on the 10 nm grid.
+                assert!(distance >= gap - 2e-5, "{distance} < {gap}");
             }
         }
         let mut diagnostics = Diagnostics::new();
