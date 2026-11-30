@@ -6,11 +6,15 @@
 //! materials of the core specification and colour groups of the materials
 //! extension, through the `pid`, `pindex` and `p1` attributes) choose their
 //! extruders: every material in use gets one, in the order the triangles
-//! first use them (see [`parse_3mf`]). Everything else (textures, slices,
-//! vendor data) is ignored, with one exception: project files of Bambu
-//! Studio list which objects lie on which build plate, and the reader can
-//! pick one plate; they also name the extruder of each object and of each
-//! of its parts, which the mesh keeps for their triangles.
+//! first use them, or the one whose filament colour is nearest (see
+//! [`parse_3mf`]). Colour gradients across a triangle and PNG textures of
+//! the materials extension give each triangle the colour at its centre,
+//! which also picks the nearest extruder. Everything else (composite
+//! materials, slices, vendor data) is ignored, with one exception: project
+//! files of Bambu Studio list which objects lie on which build plate, and
+//! the reader can pick one plate; they also name the extruder of each
+//! object and of each of its parts, which the mesh keeps for their
+//! triangles, and of each modifier ([`PlateObject::modifier_extruders`]).
 //!
 //! Seam painting is read in this slicer's own form, an attribute of the
 //! `<triangle>` in the namespace [`PAINT_NS`]: `seam="enforce"` (the seam
@@ -56,6 +60,19 @@ const MAX_DEPTH: usize = 32;
 pub const MAX_MATERIALS: usize = 64;
 /// Longest material name kept for messages, in characters.
 const MAX_MATERIAL_NAME: usize = 64;
+/// Largest texture image that is unpacked, in bytes.
+const MAX_TEXTURE_BYTES: u64 = 64 << 20;
+/// Most pixels of a texture that is decoded (4096 × 4096); larger ones are
+/// reported as `model.texture_unreadable`.
+const MAX_TEXTURE_PIXELS: u64 = 1 << 24;
+/// Marks an entry of [`Mesh::extruders`] as a colour of the model whose
+/// extruder is chosen once the whole model is read (see
+/// [`Materials::resolve`]); the rest of the value is the colour's index.
+/// Extruders a project names stay below it.
+const PENDING: u32 = 1 << 31;
+/// A triangle property attribute (`pid`, `p1`, `p2`, `p3`) that is not
+/// given.
+const NONE: u32 = u32::MAX;
 
 /// Why a 3MF file could not be read or written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,10 +262,19 @@ pub(crate) struct Reference {
     pub(crate) transform: Transform,
 }
 
-/// The property of a triangle as written: the property group (`pid`) and
-/// the index into it (`p1`), each `None` where the triangle leaves it to
-/// its object.
-type TriangleProperty = (Option<u32>, Option<u32>);
+/// The properties of a triangle as written: the property group (`pid`)
+/// and the indices into it at its three corners (`p1`, `p2`, `p3`), each
+/// [`NONE`] where the triangle does not give it.
+type TriangleProperty = [u32; 4];
+
+/// A property group and the indices into it at the three corners of a
+/// triangle.
+type PropertyKey = (u32, [u32; 3]);
+
+/// `value`, or `None` for [`NONE`].
+fn given(value: u32) -> Option<u32> {
+    (value != NONE).then_some(value)
+}
 
 #[derive(Default)]
 pub(crate) struct Object {
@@ -295,13 +321,81 @@ impl Material {
     }
 }
 
+/// A property group that stands for materials: `<basematerials>` or
+/// `<m:colorgroup>`.
+#[derive(Debug, Clone, Default)]
+struct MaterialGroup {
+    /// Whether it is a colour group, whose colours blend across a
+    /// triangle with different ones at its corners; base materials do not
+    /// (the first corner's counts).
+    blends: bool,
+    entries: Vec<Material>,
+}
+
+/// How a texture continues beyond the coordinates 0 to 1 along one axis
+/// (`tilestyleu`, `tilestylev` of `<m:texture2d>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Tile {
+    /// Repeated (the default).
+    #[default]
+    Wrap,
+    /// Repeated, every other time mirrored.
+    Mirror,
+    /// The colour of the nearest edge pixel; `none` acts the same for a
+    /// texture that is the only property of a triangle.
+    Clamp,
+}
+
+impl Tile {
+    fn parse(text: Option<&str>) -> Self {
+        match text.map(str::trim) {
+            Some("mirror") => Self::Mirror,
+            Some("clamp" | "none") => Self::Clamp,
+            _ => Self::Wrap,
+        }
+    }
+
+    /// The coordinate `t` brought into 0 to 1.
+    fn apply(self, t: f64) -> f64 {
+        match self {
+            Self::Wrap => t - t.floor(),
+            Self::Mirror => {
+                let t = t.rem_euclid(2.0);
+                if t > 1.0 { 2.0 - t } else { t }
+            }
+            Self::Clamp => t.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// A texture image (`<m:texture2d>`): the part holding it, whether it is
+/// a PNG image, and how it continues along u and v.
+#[derive(Debug, Clone)]
+struct Texture {
+    path: String,
+    png: bool,
+    tile: [Tile; 2],
+}
+
+/// Texture coordinates (`<m:texture2dgroup>`): the texture and the u and v
+/// of every entry, `None` where they are not numbers.
+#[derive(Debug, Clone, Default)]
+struct TextureGroup {
+    texture: u32,
+    coordinates: Vec<Option<[f64; 2]>>,
+}
+
 /// One parsed model part, already converted to millimetres.
 #[derive(Default)]
 pub(crate) struct Part {
     pub(crate) objects: HashMap<u32, Object>,
     pub(crate) build: Vec<Reference>,
     /// The property groups that stand for materials, by identifier.
-    materials: HashMap<u32, Vec<Material>>,
+    materials: HashMap<u32, MaterialGroup>,
+    /// The texture images, by identifier.
+    textures: HashMap<u32, Texture>,
+    /// The groups of texture coordinates, by identifier.
+    texture_groups: HashMap<u32, TextureGroup>,
     extensions: Vec<String>,
     /// Painting of triangles that is not read, by attribute: how many
     /// triangles carry it.
@@ -388,7 +482,9 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
     let mut scale = 1.0;
     let mut current: Option<(u32, Object)> = None;
     // The property group being read: `<basematerials>` or `<colorgroup>`.
-    let mut group: Option<(u32, Vec<Material>)> = None;
+    let mut group: Option<(u32, MaterialGroup)> = None;
+    // The texture coordinates being read.
+    let mut coordinates: Option<(u32, TextureGroup)> = None;
     let mut reader = NsReader::from_str(text);
     loop {
         let (namespace, event) = reader
@@ -399,6 +495,8 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
             })?;
         let core = matches!(namespace, ResolveResult::Bound(Namespace(CORE_NS)));
         let material = matches!(namespace, ResolveResult::Bound(Namespace(MATERIAL_NS)));
+        // An empty element has no end.
+        let empty = matches!(event, Event::Empty(_));
         match event {
             Event::Eof => break,
             Event::End(element) if core && element.local_name().into_inner() == "object" => {
@@ -414,40 +512,89 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
                     part.materials.insert(id, entries);
                 }
             }
-            // An empty group has no end.
-            Event::Empty(element)
+            Event::Start(element) | Event::Empty(element)
                 if (core && element.local_name().into_inner() == "basematerials")
                     || (material && element.local_name().into_inner() == "colorgroup") =>
             {
                 let [id] = attributes(&element, ["id"]);
-                if let Some(id) = number(id) {
-                    part.materials.insert(id, Vec::new());
+                let found = number(id).map(|id| {
+                    let blends = element.local_name().into_inner() == "colorgroup";
+                    let entries = Vec::new();
+                    (id, MaterialGroup { blends, entries })
+                });
+                match found {
+                    Some((id, read)) if empty => {
+                        part.materials.insert(id, read);
+                    }
+                    found => group = found,
                 }
             }
-            Event::Start(element)
-                if (core && element.local_name().into_inner() == "basematerials")
-                    || (material && element.local_name().into_inner() == "colorgroup") =>
+            Event::End(element)
+                if material && element.local_name().into_inner() == "texture2dgroup" =>
             {
-                let [id] = attributes(&element, ["id"]);
-                group = number(id).map(|id| (id, Vec::new()));
+                if let Some((id, read)) = coordinates.take() {
+                    part.texture_groups.insert(id, read);
+                }
             }
-            Event::Start(element) | Event::Empty(element)
-                if material && element.local_name().into_inner() == "color" =>
-            {
-                if let Some((_, entries)) = &mut group {
-                    let [value] = attributes(&element, ["color"]);
-                    entries.push(Material {
-                        name: None,
-                        colour: value.as_deref().and_then(colour),
-                    });
+            Event::Start(element) | Event::Empty(element) if material => {
+                match element.local_name().into_inner() {
+                    "color" => {
+                        if let Some((_, read)) = &mut group {
+                            let [value] = attributes(&element, ["color"]);
+                            read.entries.push(Material {
+                                name: None,
+                                colour: value.as_deref().and_then(colour),
+                            });
+                        }
+                    }
+                    "texture2d" => {
+                        let [id, path, kind, u, v] = attributes(
+                            &element,
+                            ["id", "path", "contenttype", "tilestyleu", "tilestylev"],
+                        );
+                        if let (Some(id), Some(path)) = (number(id), path) {
+                            let texture = Texture {
+                                path,
+                                png: kind.is_some_and(|k| k.trim() == "image/png"),
+                                tile: [Tile::parse(u.as_deref()), Tile::parse(v.as_deref())],
+                            };
+                            part.textures.insert(id, texture);
+                        }
+                    }
+                    "texture2dgroup" => {
+                        let [id, texture] = attributes(&element, ["id", "texid"]);
+                        if let (Some(id), Some(texture)) = (number(id), number(texture)) {
+                            let read = TextureGroup {
+                                texture,
+                                coordinates: Vec::new(),
+                            };
+                            if empty {
+                                part.texture_groups.insert(id, read);
+                            } else {
+                                coordinates = Some((id, read));
+                            }
+                        }
+                    }
+                    "tex2coord" => {
+                        if let Some((_, read)) = &mut coordinates {
+                            let [u, v] = attributes(&element, ["u", "v"]);
+                            let value = |text: Option<String>| {
+                                text.and_then(|t| t.trim().parse::<f64>().ok())
+                                    .filter(|t| t.is_finite())
+                            };
+                            let uv = value(u).zip(value(v)).map(|(u, v)| [u, v]);
+                            read.coordinates.push(uv);
+                        }
+                    }
+                    _ => {}
                 }
             }
             Event::Start(element) | Event::Empty(element)
                 if core && element.local_name().into_inner() == "base" =>
             {
-                if let Some((_, entries)) = &mut group {
+                if let Some((_, read)) = &mut group {
                     let [name, value] = attributes(&element, ["name", "displaycolor"]);
-                    entries.push(Material {
+                    read.entries.push(Material {
                         name: name.map(|n| n.trim().chars().take(MAX_MATERIAL_NAME).collect()),
                         colour: value.as_deref().and_then(colour),
                     });
@@ -510,8 +657,8 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
                     "triangle" => {
                         if let Some((_, object)) = &mut current {
                             let mut triangle = [0u32; 3];
-                            let [v1, v2, v3, pid, p1] =
-                                attributes(&element, ["v1", "v2", "v3", "pid", "p1"]);
+                            let [v1, v2, v3, pid, p1, p2, p3] =
+                                attributes(&element, ["v1", "v2", "v3", "pid", "p1", "p2", "p3"]);
                             for ((slot, value), corner) in triangle
                                 .iter_mut()
                                 .zip([v1, v2, v3])
@@ -521,15 +668,10 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
                                     .and_then(|v| v.trim().parse().ok())
                                     .ok_or_else(|| invalid("triangle", corner))?;
                             }
-                            // ponytail: a triangle whose corners have
-                            // different properties (`p2`, `p3`) takes the
-                            // first corner's; colour gradients are not
-                            // printed.
-                            let property = (number(pid), number(p1));
-                            if property != (None, None) || !object.properties.is_empty() {
-                                object
-                                    .properties
-                                    .resize(object.triangles.len(), (None, None));
+                            let property =
+                                [pid, p1, p2, p3].map(|value| number(value).unwrap_or(NONE));
+                            if property[..2] != [NONE, NONE] || !object.properties.is_empty() {
+                                object.properties.resize(object.triangles.len(), [NONE; 4]);
                                 object.properties.push(property);
                             }
                             let seam = paint(&reader, &element, &mut part.unread_paint);
@@ -719,6 +861,68 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
+    /// Decodes the textures that the triangles of object `object` of the
+    /// model part `part` use, unless `materials` holds them already. A
+    /// texture that cannot be read is noted, not an error.
+    fn load_textures(&mut self, part: &str, object: u32, materials: &mut Materials) {
+        let Some(holder) = self.parts.get(part) else {
+            return;
+        };
+        let Some(object) = holder.objects.get(&object) else {
+            return;
+        };
+        if holder.texture_groups.is_empty() {
+            return;
+        }
+        let known = materials.images.get(part);
+        let mut wanted: Vec<(u32, Option<Texture>)> = Vec::new();
+        let mut last = NONE;
+        let pids = (object.pid.into_iter()).chain(object.properties.iter().map(|p| p[0]));
+        for pid in pids.filter(|&pid| pid != NONE) {
+            if pid == last {
+                continue;
+            }
+            last = pid;
+            let Some(group) = holder.texture_groups.get(&pid) else {
+                continue;
+            };
+            let id = group.texture;
+            if known.is_none_or(|known| !known.contains_key(&id))
+                && wanted.iter().all(|(w, _)| *w != id)
+            {
+                wanted.push((id, holder.textures.get(&id).cloned()));
+            }
+        }
+        for (id, texture) in wanted {
+            let image = match &texture {
+                None => Err(format!("texture {id} does not exist")),
+                Some(texture) => self.read_texture(texture),
+            };
+            let image = image
+                .map_err(|reason| {
+                    let name = texture.map_or_else(|| id.to_string(), |t| t.path);
+                    materials.unreadable.push((name, reason));
+                })
+                .ok();
+            (materials.images.entry(part.to_string()).or_default()).insert(id, image);
+        }
+    }
+
+    /// Reads and decodes a texture image.
+    // ponytail: only PNG images are read. JPEG decoders round differently
+    // from one implementation (and processor) to the next, which could
+    // change the extruder of a triangle between platforms.
+    fn read_texture(&mut self, texture: &Texture) -> Result<Image, String> {
+        if !texture.png {
+            return Err("only PNG textures are read".to_string());
+        }
+        let bytes = self
+            .read_bytes(&texture.path, MAX_TEXTURE_BYTES)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "the package has no such part".to_string())?;
+        Image::decode_png(&bytes)
+    }
+
     /// Appends the object `reference` points to, with all its components
     /// except those of the objects in `top.leave_out`, and gives the new
     /// triangles their extruders as `top` says.
@@ -741,6 +945,9 @@ impl<'a> Package<'a> {
             None => part.to_string(),
         };
         self.load(&part)?;
+        if let Some(materials) = top.materials.as_deref_mut() {
+            self.load_textures(&part, reference.object, materials);
+        }
         let transform = then(&reference.transform, outer);
         let unknown = ThreeMfError::UnknownObject {
             object: reference.object,
@@ -769,8 +976,8 @@ impl<'a> Package<'a> {
             mesh.vertices.push(moved);
         }
         let first = mesh.triangles.len();
-        // The last material looked up, as most triangles in a row share one.
-        let mut last: Option<((u32, u32), Option<u32>)> = None;
+        // The last property looked up, as most triangles in a row share one.
+        let mut last: Option<(PropertyKey, Option<u32>)> = None;
         for (index, &[a, b, c]) in object.triangles.iter().enumerate() {
             if a >= count || b >= count || c >= count {
                 return Err(ThreeMfError::InvalidIndex {
@@ -789,25 +996,31 @@ impl<'a> Package<'a> {
             let Some(materials) = top.materials.as_deref_mut() else {
                 continue;
             };
-            let (pid, pindex) = object.properties.get(index).copied().unwrap_or_default();
-            let Some(pid) = pid.or(object.pid) else {
+            let [pid, p1, p2, p3] = object.properties.get(index).copied().unwrap_or([NONE; 4]);
+            let Some(pid) = given(pid).or(object.pid) else {
                 continue;
             };
-            let key = (pid, pindex.or(object.pindex).unwrap_or(0));
-            let extruder = match last {
-                Some((known, extruder)) if known == key => extruder,
+            // Without `p1` the object's property covers the whole triangle;
+            // `p2` and `p3` default to `p1`.
+            let corners = match given(p1) {
+                Some(p1) => [p1, given(p2).unwrap_or(p1), given(p3).unwrap_or(p1)],
+                None => [object.pindex.unwrap_or(0); 3],
+            };
+            let key = (pid, corners);
+            let colour = match last {
+                Some((known, colour)) if known == key => colour,
                 _ => {
-                    let extruder = materials.extruder(&part, &holder.materials, key);
-                    last = Some((key, extruder));
-                    extruder
+                    let colour = materials.colour(&part, holder, key);
+                    last = Some((key, colour));
+                    colour
                 }
             };
-            match extruder {
+            match colour {
                 None => materials.unknown += 1,
-                Some(0) => {}
-                Some(extruder) => {
+                Some(colour) => {
+                    materials.entries[colour as usize].triangles += 1;
                     mesh.extruders.resize(mesh.triangles.len() - 1, 0);
-                    mesh.extruders.push(extruder);
+                    mesh.extruders.push(PENDING | colour);
                 }
             }
         }
@@ -876,95 +1089,382 @@ pub(crate) struct Emit<'a> {
     pub(crate) materials: Option<&'a mut Materials>,
 }
 
-/// The materials of the triangles read so far, each with its extruder:
-/// a material gets the next extruder, from 0, when a triangle first uses
-/// it, up to [`MAX_MATERIALS`] materials. A material is an entry of a
-/// property group, so two entries of the same colour are two materials.
+/// A decoded texture image: red, green and blue of every pixel, row by
+/// row from the top.
+#[derive(Debug, Clone)]
+pub(crate) struct Image {
+    width: usize,
+    height: usize,
+    pixels: Vec<[u8; 3]>,
+}
+
+impl Image {
+    /// Decodes a PNG image; opacity is dropped, as for a texture that is
+    /// the only property of a triangle.
+    fn decode_png(bytes: &[u8]) -> Result<Self, String> {
+        let limits = png::Limits {
+            bytes: (MAX_TEXTURE_PIXELS * 8) as usize,
+        };
+        let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+        let (width, height) = reader.info().size();
+        if u64::from(width) * u64::from(height) > MAX_TEXTURE_PIXELS {
+            return Err(format!(
+                "{width} x {height} pixels, more than {MAX_TEXTURE_PIXELS}"
+            ));
+        }
+        let size = reader
+            .output_buffer_size()
+            .ok_or_else(|| "too large".to_string())?;
+        let mut buffer = vec![0; size];
+        let frame = reader.next_frame(&mut buffer).map_err(|e| e.to_string())?;
+        let channels = match frame.color_type {
+            png::ColorType::Grayscale => 1,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+            png::ColorType::Indexed => return Err("palette not expanded".to_string()),
+        };
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        let mut pixels = Vec::with_capacity(width * height);
+        for row in buffer.chunks(frame.line_size.max(1)).take(height) {
+            for pixel in row.chunks_exact(channels).take(width) {
+                pixels.push(match pixel {
+                    [r, g, b, ..] if channels >= 3 => [*r, *g, *b],
+                    [grey, ..] => [*grey; 3],
+                    [] => [0; 3],
+                });
+            }
+        }
+        if pixels.len() != width * height || pixels.is_empty() {
+            return Err("the image data is incomplete".to_string());
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    /// The pixel at texture coordinates `uv` (0, 0 the lower left corner,
+    /// 1, 1 the upper right), brought into the texture as `tile` says.
+    fn sample(&self, tile: [Tile; 2], uv: [f64; 2]) -> [u8; 3] {
+        let [u, v] = [tile[0].apply(uv[0]), tile[1].apply(uv[1])];
+        let x = ((u * self.width as f64).floor() as usize).min(self.width - 1);
+        let y = (((1.0 - v) * self.height as f64).floor() as usize).min(self.height - 1);
+        self.pixels[y * self.width + x]
+    }
+}
+
+/// A colour of the model: a material (an entry of a property group) or the
+/// colour of a gradient or a texture at the centre of a triangle.
+#[derive(Debug, Clone)]
+struct Colour {
+    /// The material, `None` for a colour of a gradient or texture.
+    material: Option<Material>,
+    /// The colour in red, green and blue, if known.
+    rgb: Option<[u8; 3]>,
+    /// How many triangles have it.
+    triangles: usize,
+}
+
+/// The colours of the triangles read so far, in the order the triangles
+/// first use them, whose extruders are chosen once the whole model is read
+/// (see [`Materials::resolve`]). A material is an entry of a property group,
+/// so two entries of the same colour are two materials; colours of
+/// gradients and textures count once per colour.
 #[derive(Default)]
 pub(crate) struct Materials {
-    /// The extruder of every material in use, by model part, property
-    /// group and index.
-    extruders: BTreeMap<String, BTreeMap<(u32, u32), u32>>,
-    /// The materials with extruders, in the order of their extruders.
-    used: Vec<Material>,
-    /// Materials in use beyond [`MAX_MATERIALS`], which print with
-    /// extruder 0.
-    beyond: usize,
-    /// Triangles whose property is not a material: an entry of a texture
-    /// or of another group that is not read, or one that does not exist.
+    /// The index of every material in use, by model part, property group
+    /// and index.
+    materials: BTreeMap<String, HashMap<(u32, u32), u32>>,
+    /// The index of every colour of a gradient or texture.
+    blended: HashMap<[u8; 3], u32>,
+    entries: Vec<Colour>,
+    /// The decoded textures by model part and identifier, `None` for one
+    /// that cannot be read.
+    images: BTreeMap<String, HashMap<u32, Option<Image>>>,
+    /// Textures that cannot be read: their path and why.
+    unreadable: Vec<(String, String)>,
+    /// Triangles whose property is not a colour: an entry of a group that
+    /// is not read, of a texture that cannot be read, or one that does not
+    /// exist.
     unknown: usize,
 }
 
-impl Materials {
-    /// The extruder of entry `key.1` of property group `key.0` of the model
-    /// part `part`, whose material groups are `groups`; `None` if it is not
-    /// a material.
-    fn extruder(
-        &mut self,
-        part: &str,
-        groups: &HashMap<u32, Vec<Material>>,
-        key: (u32, u32),
-    ) -> Option<u32> {
-        // ponytail: composite materials and multiproperties are not traced
-        // back to their base materials, and textures not to a colour; their
-        // triangles print as if they had no material.
-        let material = groups.get(&key.0)?.get(key.1 as usize)?;
-        if let Some(&extruder) = self.extruders.get(part).and_then(|known| known.get(&key)) {
-            return Some(extruder);
+/// The extruders [`Materials::resolve`] chose for the colours of a model.
+struct Resolution {
+    /// The extruder of every colour, from 0.
+    extruders: Vec<u32>,
+    /// Whether every colour took the extruder with the nearest filament
+    /// colour, rather than the materials extruders in the order of first
+    /// use.
+    nearest: bool,
+    /// Materials beyond [`MAX_MATERIALS`], which print with extruder 0.
+    beyond: usize,
+    /// Whether the colours of gradients and textures had nothing to be
+    /// compared with.
+    unmatched: bool,
+}
+
+impl Resolution {
+    /// Gives the triangles of `mesh` that wait for the extruder of their
+    /// colour their extruder.
+    fn apply(&self, mesh: &mut Mesh) {
+        let mut pending = false;
+        for extruder in &mut mesh.extruders {
+            if *extruder >= PENDING {
+                pending = true;
+                let index = (*extruder - PENDING) as usize;
+                *extruder = self.extruders.get(index).copied().unwrap_or(0);
+            }
         }
-        let extruder = if self.used.len() < MAX_MATERIALS {
-            self.used.push(material.clone());
-            self.used.len() as u32 - 1
-        } else {
-            self.beyond += 1;
-            0
+        if pending && mesh.extruders.iter().all(|&e| e == 0) {
+            mesh.extruders.clear();
+        }
+    }
+}
+
+/// Square of the distance of two colours in red, green and blue.
+fn distance(a: [u8; 3], b: [u8; 3]) -> u32 {
+    (0..3)
+        .map(|i| (i32::from(a[i]) - i32::from(b[i])).unsigned_abs().pow(2))
+        .sum()
+}
+
+/// Which of `targets` (colour and extruder) lies nearest to `colour`; the
+/// first of equally near ones.
+fn nearest(targets: &[([u8; 3], u32)], colour: [u8; 3]) -> Option<u32> {
+    (targets.iter())
+        .min_by_key(|(target, _)| distance(*target, colour))
+        .map(|(_, extruder)| *extruder)
+}
+
+impl Materials {
+    /// The index of the colour that the property `key.1` (the indices at
+    /// the three corners) of property group `key.0` gives a triangle of
+    /// the model part `holder`, named `part`; `None` if it is no colour.
+    fn colour(&mut self, part: &str, holder: &Part, key: PropertyKey) -> Option<u32> {
+        let (pid, corners) = key;
+        if let Some(group) = holder.materials.get(&pid) {
+            if !group.blends || corners.iter().all(|&c| c == corners[0]) {
+                return self.material(part, group, (pid, corners[0]));
+            }
+            // A colour gradient, linear in sRGB across the triangle: at its
+            // centre the mean of the corners.
+            let mut sum = [0u32; 3];
+            for corner in corners {
+                let rgb = group.entries.get(corner as usize)?.colour?;
+                for (total, channel) in sum.iter_mut().zip(rgb) {
+                    *total += u32::from(channel);
+                }
+            }
+            return Some(self.blended(sum.map(|total| ((total + 1) / 3) as u8)));
+        }
+        let group = holder.texture_groups.get(&pid)?;
+        let texture = holder.textures.get(&group.texture)?;
+        let image = self.images.get(part)?.get(&group.texture)?.as_ref()?;
+        let mut centre = [0.0; 2];
+        for corner in corners {
+            let uv = (*group.coordinates.get(corner as usize)?)?;
+            centre[0] += uv[0] / 3.0;
+            centre[1] += uv[1] / 3.0;
+        }
+        let rgb = image.sample(texture.tile, centre);
+        Some(self.blended(rgb))
+    }
+
+    /// The index of entry `key.1` of the material group `group`, whose
+    /// identifier is `key.0`, of the model part `part`.
+    fn material(&mut self, part: &str, group: &MaterialGroup, key: (u32, u32)) -> Option<u32> {
+        let material = group.entries.get(key.1 as usize)?;
+        if let Some(&index) = self.materials.get(part).and_then(|known| known.get(&key)) {
+            return Some(index);
+        }
+        let index = self.push(Colour {
+            material: Some(material.clone()),
+            rgb: material.colour,
+            triangles: 0,
+        });
+        (self.materials.entry(part.to_string()).or_default()).insert(key, index);
+        Some(index)
+    }
+
+    /// The index of the colour `rgb` of a gradient or texture.
+    fn blended(&mut self, rgb: [u8; 3]) -> u32 {
+        if let Some(&index) = self.blended.get(&rgb) {
+            return index;
+        }
+        let index = self.push(Colour {
+            material: None,
+            rgb: Some(rgb),
+            triangles: 0,
+        });
+        self.blended.insert(rgb, index);
+        index
+    }
+
+    fn push(&mut self, colour: Colour) -> u32 {
+        self.entries.push(colour);
+        self.entries.len() as u32 - 1
+    }
+
+    /// Chooses the extruder of every colour. With `filaments` (the filament
+    /// colours of the extruders in their order) and more than one colour,
+    /// every colour takes the extruder whose filament colour lies nearest.
+    /// Otherwise the materials take extruders in the order of first use, up
+    /// to [`MAX_MATERIALS`], and the colours of gradients and textures the
+    /// extruder of the material whose colour lies nearest (extruder 0 if
+    /// there is none).
+    fn resolve(&self, filaments: &[[u8; 3]]) -> Resolution {
+        let materials = self.entries.iter().filter(|c| c.material.is_some()).count();
+        let blended = self.entries.len() > materials;
+        let mut resolution = Resolution {
+            extruders: vec![0; self.entries.len()],
+            nearest: !filaments.is_empty() && (materials > 1 || blended),
+            beyond: 0,
+            unmatched: false,
         };
-        self.extruders
-            .entry(part.to_string())
-            .or_default()
-            .insert(key, extruder);
-        Some(extruder)
+        if resolution.nearest {
+            let targets: Vec<([u8; 3], u32)> = (filaments.iter().enumerate())
+                .map(|(extruder, rgb)| (*rgb, extruder as u32))
+                .collect();
+            for (extruder, colour) in resolution.extruders.iter_mut().zip(&self.entries) {
+                *extruder = colour
+                    .rgb
+                    .and_then(|rgb| nearest(&targets, rgb))
+                    .unwrap_or(0);
+            }
+            return resolution;
+        }
+        let mut targets: Vec<([u8; 3], u32)> = Vec::new();
+        let mut next = 0;
+        for (extruder, colour) in resolution.extruders.iter_mut().zip(&self.entries) {
+            if colour.material.is_none() {
+                continue;
+            }
+            if next < MAX_MATERIALS as u32 {
+                *extruder = next;
+                targets.extend(colour.rgb.map(|rgb| (rgb, next)));
+                next += 1;
+            } else {
+                resolution.beyond += 1;
+            }
+        }
+        for (extruder, colour) in resolution.extruders.iter_mut().zip(&self.entries) {
+            if colour.material.is_none() {
+                let found = colour.rgb.and_then(|rgb| nearest(&targets, rgb));
+                resolution.unmatched |= found.is_none();
+                *extruder = found.unwrap_or(0);
+            }
+        }
+        resolution
     }
 
     /// Says which extruder prints which material, if there are several,
-    /// and what was not given one.
-    fn report(&self, diagnostics: &mut Diagnostics) {
-        if self.used.len() > 1 {
-            let list: Vec<String> = (self.used.iter().enumerate())
-                .map(|(extruder, material)| format!("{} {}", extruder + 1, material.describe()))
+    /// how the colours of gradients and textures were matched, and what
+    /// was not given one.
+    fn report(&self, resolution: &Resolution, diagnostics: &mut Diagnostics) {
+        let materials: Vec<(&Material, u32)> = (self.entries.iter())
+            .zip(&resolution.extruders)
+            .filter_map(|(colour, extruder)| Some((colour.material.as_ref()?, *extruder)))
+            .take(MAX_MATERIALS)
+            .collect();
+        if materials.len() > 1 {
+            let list: Vec<String> = (materials.iter())
+                .map(|(material, extruder)| {
+                    if resolution.nearest {
+                        format!("{} with {}", material.describe(), extruder + 1)
+                    } else {
+                        format!("{} {}", extruder + 1, material.describe())
+                    }
+                })
                 .collect();
-            let colours: Vec<String> = (self.used.iter())
-                .map(|material| match material.colour {
+            let colours: Vec<String> = (materials.iter())
+                .map(|(material, _)| match material.colour {
                     Some([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
                     None => "-".to_string(),
                 })
                 .collect();
+            let extruders: Vec<String> = (materials.iter())
+                .map(|(_, extruder)| (extruder + 1).to_string())
+                .collect();
+            let how = if resolution.nearest {
+                "each prints with the extruder whose filament colour (filament_colours) lies nearest to its own".to_string()
+            } else {
+                format!(
+                    "they print with extruders 1 to {} in the order the model first uses them",
+                    materials.len()
+                )
+            };
             diagnostics.push(
                 Diagnostic::warning(
                     "model.materials",
                     format!(
-                        "the model has {} materials; they print with extruders 1 to {} in the order the model first uses them ({}); the filament colours of the settings are not changed",
-                        self.used.len(),
-                        self.used.len(),
+                        "the model has {} materials; {how} ({})",
+                        materials.len() + resolution.beyond,
                         list.join(", ")
                     ),
                 )
-                .with("materials", self.used.len())
-                .with("colours", colours.join(" ")),
+                .with("materials", materials.len())
+                .with("colours", colours.join(" "))
+                .with("extruders", extruders.join(" ")),
             );
         }
-        if self.beyond > 0 {
+        if resolution.beyond > 0 {
             diagnostics.push(
                 Diagnostic::warning(
                     "model.too_many_materials",
                     format!(
                         "the model has {} materials; the first {MAX_MATERIALS} get extruders of their own, the other {} print with extruder 1",
-                        self.used.len() + self.beyond,
-                        self.beyond
+                        materials.len() + resolution.beyond,
+                        resolution.beyond
                     ),
                 )
-                .with("materials", self.used.len() + self.beyond)
+                .with("materials", materials.len() + resolution.beyond)
                 .with("limit", MAX_MATERIALS),
+            );
+        }
+        let blended: Vec<&Colour> = (self.entries.iter())
+            .filter(|colour| colour.material.is_none())
+            .collect();
+        if !blended.is_empty() {
+            let triangles: usize = blended.iter().map(|colour| colour.triangles).sum();
+            let how = if resolution.nearest {
+                "the extruder whose filament colour (filament_colours) lies nearest"
+            } else if resolution.unmatched {
+                "extruder 1, since neither filament_colours nor materials of the model give colours to compare with"
+            } else {
+                "the extruder of the material whose colour lies nearest"
+            };
+            diagnostics.push(
+                Diagnostic::warning(
+                    "model.triangle_colours",
+                    format!(
+                        "{triangles} triangle(s) have the colour of a gradient or texture ({} colours, taken at the centre of each triangle); each prints with {how}",
+                        blended.len()
+                    ),
+                )
+                .with("triangles", triangles)
+                .with("colours", blended.len()),
+            );
+        }
+        if !self.unreadable.is_empty() {
+            let list: Vec<String> = (self.unreadable.iter())
+                .map(|(path, reason)| format!("{path} ({reason})"))
+                .collect();
+            let paths: Vec<&str> = self.unreadable.iter().map(|(p, _)| p.as_str()).collect();
+            diagnostics.push(
+                Diagnostic::warning(
+                    "model.texture_unreadable",
+                    format!(
+                        "{} texture(s) cannot be read; their triangles print as if they had no colour: {}",
+                        list.len(),
+                        list.join(", ")
+                    ),
+                )
+                .with("textures", paths.join(" ")),
             );
         }
         if self.unknown > 0 {
@@ -972,7 +1472,7 @@ impl Materials {
                 Diagnostic::warning(
                     "model.unsupported_properties",
                     format!(
-                        "{} triangle(s) have a property that is not a base material or a colour (a texture, a composite material or a missing one); they print as if they had none",
+                        "{} triangle(s) have a property that is not a base material, a colour or a readable texture (a composite material or a missing one); they print as if they had none",
                         self.unknown
                     ),
                 )
@@ -1067,6 +1567,11 @@ pub struct PlateObject {
     /// like the item: the identifier of every part (as
     /// `Metadata/model_settings.config` names it) with its mesh.
     pub modifiers: Vec<(u32, Mesh)>,
+    /// The modifiers among [`PlateObject::modifiers`] that name an
+    /// extruder of their own: the identifier of the part and the extruder,
+    /// from 0. The part of the object inside such a modifier prints with
+    /// it.
+    pub modifier_extruders: Vec<(u32, u32)>,
     /// The negative volumes of the object (parts with
     /// `subtype="negative_part"`), which are cut out of it, placed like
     /// the item.
@@ -1082,9 +1587,11 @@ pub struct PlateObject {
 /// counts from 1, and 0 leaves a part to its object's). The layout was
 /// worked out from project files; text that does not fit it yields no
 /// plates and no extruders.
-// ponytail: the extruder of a part is read like that of its object, as a
-// `<metadata key="extruder">` entry of the `<part>`; none of the project
-// files seen so far gives a part an extruder of its own.
+// ponytail: the extruder of a part (also of a modifier) is read like that
+// of its object, as a `<metadata key="extruder">` entry of the `<part>`;
+// none of the project files seen so far gives a part an extruder of its
+// own (checked against the projects in `corpus/`, see the test
+// `project_extruders_of_real_files` of slicer-cli).
 fn project(text: &str) -> ProjectLayout {
     let mut plates: Vec<Plate> = Vec::new();
     let mut extruders = HashMap::new();
@@ -1127,7 +1634,7 @@ fn project(text: &str) -> ProjectLayout {
                             part_extruders
                                 .entry(id)
                                 .or_default()
-                                .push((part, number - 1));
+                                .push((part, (number - 1).min(PENDING - 1)));
                         }
                     }
                     "metadata" if object.is_some() => {
@@ -1136,7 +1643,7 @@ fn project(text: &str) -> ProjectLayout {
                         if let (Some(id), Some("extruder"), Some(number @ 1..)) =
                             (object, key.as_deref(), value)
                         {
-                            extruders.insert(id, number - 1);
+                            extruders.insert(id, (number - 1).min(PENDING - 1));
                         }
                     }
                     "metadata" if in_plate => {
@@ -1190,6 +1697,19 @@ fn project(text: &str) -> ProjectLayout {
 /// reported as `model.materials` with their colours. The extruder a project
 /// of Bambu Studio names for an object goes over those of its materials,
 /// and the one it names for a part of the object over the object's.
+///
+/// A triangle with different colours of a colour group at its corners (a
+/// gradient, linear in sRGB) takes the mean of the three, its colour at
+/// the centre; a triangle with texture coordinates (`<m:texture2dgroup>`
+/// of a PNG `<m:texture2d>`) takes the pixel at the mean of its three
+/// coordinates, with the texture repeated, mirrored or clamped as its
+/// `tilestyleu` and `tilestylev` say. Such a colour prints with the
+/// extruder of the material whose colour lies nearest (in red, green and
+/// blue), or with extruder 0 without any (`model.triangle_colours`).
+/// Textures that cannot be read are reported (`model.texture_unreadable`)
+/// and their triangles count as without a property; JPEG textures are not
+/// read. See [`parse_3mf_plate_with_filaments`] for matching the colours
+/// with the filaments instead.
 pub fn parse_3mf(bytes: &[u8], diagnostics: &mut Diagnostics) -> Result<Mesh, ThreeMfError> {
     parse_3mf_plate(bytes, None, diagnostics)
 }
@@ -1202,7 +1722,24 @@ pub fn parse_3mf_plate(
     plate: Option<u32>,
     diagnostics: &mut Diagnostics,
 ) -> Result<Mesh, ThreeMfError> {
-    let mut objects = read_plate(bytes, plate, false, diagnostics)?;
+    parse_3mf_plate_with_filaments(bytes, plate, &[], diagnostics)
+}
+
+/// Like [`parse_3mf_plate`], with the filament colours of the extruders
+/// (`filaments`, in their order). With some and more than one colour in
+/// the model (two materials, or a gradient or texture), every coloured
+/// triangle prints with the extruder whose filament colour lies nearest to
+/// its colour (in red, green and blue; the first of equally near ones),
+/// and materials no longer take extruders in the order of first use. A
+/// model with a single material keeps extruder 0 for it, since exporters
+/// give bodies a display colour that says nothing about the filament.
+pub fn parse_3mf_plate_with_filaments(
+    bytes: &[u8],
+    plate: Option<u32>,
+    filaments: &[[u8; 3]],
+    diagnostics: &mut Diagnostics,
+) -> Result<Mesh, ThreeMfError> {
+    let mut objects = read_plate(bytes, plate, false, filaments, diagnostics)?;
     Ok(objects.pop().map(|object| object.mesh).unwrap_or_default())
 }
 
@@ -1214,7 +1751,7 @@ pub fn parse_3mf_plate_objects(
     plate: Option<u32>,
     diagnostics: &mut Diagnostics,
 ) -> Result<Vec<(u32, Mesh)>, ThreeMfError> {
-    let objects = read_plate(bytes, plate, true, diagnostics)?;
+    let objects = read_plate(bytes, plate, true, &[], diagnostics)?;
     Ok(objects.into_iter().map(|o| (o.id, o.mesh)).collect())
 }
 
@@ -1233,7 +1770,40 @@ pub fn parse_3mf_plate_parts(
     plate: Option<u32>,
     diagnostics: &mut Diagnostics,
 ) -> Result<Vec<PlateObject>, ThreeMfError> {
-    read_plate(bytes, plate, true, diagnostics)
+    read_plate(bytes, plate, true, &[], diagnostics)
+}
+
+/// Like [`parse_3mf_plate_parts`], matching the colours of the triangles
+/// with the filament colours `filaments` as
+/// [`parse_3mf_plate_with_filaments`] does.
+pub fn parse_3mf_plate_parts_with_filaments(
+    bytes: &[u8],
+    plate: Option<u32>,
+    filaments: &[[u8; 3]],
+    diagnostics: &mut Diagnostics,
+) -> Result<Vec<PlateObject>, ThreeMfError> {
+    read_plate(bytes, plate, true, filaments, diagnostics)
+}
+
+/// Whether some modifier of an object of a project of Orca Slicer or Bambu
+/// Studio names an extruder of its own (see
+/// [`PlateObject::modifier_extruders`]), which only
+/// [`parse_3mf_plate_parts`] gives; reads only the project's part list.
+/// False for anything else, also for broken files.
+pub fn has_modifier_extruders(bytes: &[u8]) -> bool {
+    let Ok(archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    let mut package = Package::from_archive(archive);
+    let Ok(Some(text)) = package.read(PLATE_PART) else {
+        return false;
+    };
+    let layout = project(&text);
+    layout.hidden.iter().any(|(object, parts)| {
+        let named = layout.part_extruders.get(object);
+        (parts.iter().filter(|part| part.modifier))
+            .any(|part| named.is_some_and(|n| n.iter().any(|(id, _)| *id == part.id)))
+    })
 }
 
 /// Whether some object of a project of Orca Slicer or Bambu Studio has a
@@ -1262,6 +1832,7 @@ fn read_plate(
     bytes: &[u8],
     plate: Option<u32>,
     split: bool,
+    filaments: &[[u8; 3]],
     diagnostics: &mut Diagnostics,
 ) -> Result<Vec<PlateObject>, ThreeMfError> {
     let (mut package, root) = Package::open(bytes)?;
@@ -1342,6 +1913,7 @@ fn read_plate(
         // and enforcers as meshes of their own, placed like the item, the
         // others only counted.
         let (mut modifiers, mut negatives) = (Vec::new(), Vec::new());
+        let mut modifier_extruders = Vec::new();
         let mut support_parts = Vec::new();
         if !parts.is_empty() {
             let holder = item.path.as_deref().map_or(root.clone(), |path| {
@@ -1399,6 +1971,10 @@ fn read_plate(
                     }
                     if !volume.triangles.is_empty() {
                         if part.modifier {
+                            let named = part_extruders
+                                .get(&item.object)
+                                .and_then(|named| named.iter().find(|(id, _)| *id == part.id));
+                            modifier_extruders.extend(named.copied());
                             modifiers.push((part.id, volume));
                         } else {
                             negatives.push(volume);
@@ -1418,6 +1994,7 @@ fn read_plate(
                 id: item.object,
                 mesh: std::mem::take(&mut mesh),
                 modifiers,
+                modifier_extruders,
                 support_parts,
                 negatives,
             });
@@ -1427,15 +2004,19 @@ fn read_plate(
         objects.push(PlateObject {
             id: 0,
             mesh,
-            modifiers: Vec::new(),
-            support_parts: Vec::new(),
-            negatives: Vec::new(),
+            ..PlateObject::default()
         });
     }
     if objects.is_empty() {
         return Err(ThreeMfError::NoTriangles);
     }
-    materials.report(diagnostics);
+    // The colours of the triangles get their extruders now that all of
+    // them are known.
+    let resolution = materials.resolve(filaments);
+    for object in &mut objects {
+        resolution.apply(&mut object.mesh);
+    }
+    materials.report(&resolution, diagnostics);
 
     let mut extensions: Vec<&str> = package
         .parts
@@ -1986,6 +2567,9 @@ mod tests {
             assert_eq!(objects.len(), 1);
             assert_eq!(objects[0].mesh, mesh);
             assert_eq!(objects[0].modifiers.len(), 1);
+            // The modifier names extruder 4.
+            assert_eq!(objects[0].modifier_extruders, [(4, 3)]);
+            assert!(has_modifier_extruders(&bytes));
             mesh
         };
         // Part 2 prints with extruder 2; the others, part 3 with 0 too,
@@ -2133,6 +2717,214 @@ mod tests {
             diagnostics.as_slice()[2].context["triangles"],
             count.to_string()
         );
+    }
+
+    /// Parses `parts` (names with content in bytes) with the filament
+    /// colours `filaments`.
+    fn parse_with(parts: &[(&str, &[u8])], filaments: &[[u8; 3]]) -> (Mesh, Diagnostics) {
+        let mut all: Vec<(&str, &[u8])> = vec![("[Content_Types].xml", TYPES.as_bytes())];
+        all.extend_from_slice(parts);
+        let bytes = write_binary_package(&all).unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let mesh =
+            parse_3mf_plate_with_filaments(&bytes, None, filaments, &mut diagnostics).unwrap();
+        (mesh, diagnostics)
+    }
+
+    #[test]
+    fn gradients_take_the_colour_at_the_centre_of_the_triangle() {
+        // Red and blue, then two gradients: the first two thirds red at its
+        // centre (#AA0055), the second two thirds blue (#5500AA).
+        let text = model(
+            &format!("xmlns:m=\"{MATERIAL_NS}\""),
+            &format!(
+                "<resources><m:colorgroup id=\"2\"><m:color color=\"#FF0000\"/><m:color color=\"#0000FF\"/></m:colorgroup><object id=\"1\" pid=\"2\" pindex=\"0\">{}</object></resources><build><item objectid=\"1\"/></build>",
+                tetrahedron_with([
+                    "",
+                    "p1=\"1\"",
+                    "p1=\"0\" p2=\"0\" p3=\"1\"",
+                    "pid=\"2\" p1=\"1\" p2=\"0\" p3=\"1\""
+                ])
+            ),
+        );
+        let part = [("3D/3dmodel.model", text.as_bytes())];
+        // Without filament colours the gradients take the nearest material.
+        let (mesh, diagnostics) = parse_with(&part, &[]);
+        assert_eq!(extruders(&mesh), [0, 1, 0, 1]);
+        assert_eq!(
+            diagnostics.codes(),
+            ["model.materials", "model.triangle_colours"]
+        );
+        let report = &diagnostics.as_slice()[1];
+        assert_eq!(report.context["triangles"], "2");
+        assert_eq!(report.context["colours"], "2");
+        assert!(
+            report
+                .message
+                .contains("material whose colour lies nearest")
+        );
+        // With them every triangle takes the nearest filament: purple is
+        // nearer to both gradients than red or blue.
+        let filaments = [[0, 0, 255], [255, 0, 0], [128, 0, 128]];
+        let (mesh, diagnostics) = parse_with(&part, &filaments);
+        assert_eq!(extruders(&mesh), [1, 0, 2, 2]);
+        let report = &diagnostics.as_slice()[0];
+        assert_eq!(report.context["extruders"], "2 1");
+        assert!(
+            report.message.contains("#FF0000 with 2"),
+            "{}",
+            report.message
+        );
+
+        // Only gradients and no filament colours: nothing to compare with.
+        let only = text.replace(
+            "<triangle v1=\"0\" v2=\"2\" v3=\"1\" />",
+            "<triangle v1=\"0\" v2=\"2\" v3=\"1\" p1=\"0\" p2=\"1\"/>",
+        );
+        let only = only.replace(
+            "<triangle v1=\"0\" v2=\"1\" v3=\"3\" p1=\"1\"/>",
+            "<triangle v1=\"0\" v2=\"1\" v3=\"3\" p1=\"1\" p3=\"0\"/>",
+        );
+        let (mesh, diagnostics) = parse_with(&[("3D/3dmodel.model", only.as_bytes())], &[]);
+        assert!(mesh.extruders.is_empty());
+        assert_eq!(diagnostics.codes(), ["model.triangle_colours"]);
+        assert!(
+            diagnostics.as_slice()[0]
+                .message
+                .contains("extruder 1, since")
+        );
+    }
+
+    /// A model with a 2 × 2 texture (red and green on top, blue and white
+    /// below) on the four triangles of a tetrahedron, repeated or clamped
+    /// along u as `tile` says, as `<m:texture2d>` of type `kind`.
+    fn textured(tile: &str, kind: &str) -> String {
+        model(
+            &format!("xmlns:m=\"{MATERIAL_NS}\""),
+            &format!(
+                "<resources><m:texture2d id=\"5\" path=\"/3D/Textures/t.png\" contenttype=\"{kind}\" tilestyleu=\"{tile}\"/><m:texture2dgroup id=\"6\" texid=\"5\"><m:tex2coord u=\"0.25\" v=\"0.25\"/><m:tex2coord u=\"0.75\" v=\"0.75\"/><m:tex2coord u=\"0.25\" v=\"0.75\"/><m:tex2coord u=\"1.25\" v=\"0.25\"/><m:tex2coord u=\"x\" v=\"0\"/></m:texture2dgroup><object id=\"1\" pid=\"6\" pindex=\"0\">{}</object></resources><build><item objectid=\"1\"/></build>",
+                tetrahedron_with(["", "p1=\"1\"", "p1=\"0\" p2=\"1\" p3=\"2\"", "p1=\"3\""])
+            ),
+        )
+    }
+
+    /// The texture of [`textured`] as PNG.
+    fn texture() -> Vec<u8> {
+        let pixels = [
+            255, 0, 0, 255, 0, 255, 0, 255, //
+            0, 0, 255, 255, 255, 255, 255, 128,
+        ];
+        slicer_core::png::encode(2, 2, slicer_core::png::ColorType::Rgba, &pixels).unwrap()
+    }
+
+    #[test]
+    fn textures_give_the_colour_at_the_centre_of_the_triangle() {
+        let png = texture();
+        let filaments = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [250, 250, 250]];
+        let read = |tile: &str| {
+            let text = textured(tile, "image/png");
+            let parts = [
+                ("3D/3dmodel.model", text.as_bytes()),
+                ("3D/Textures/t.png", png.as_slice()),
+            ];
+            parse_with(&parts, &filaments)
+        };
+        // Lower left blue, upper right green, the centre of the third
+        // triangle (u 0.42, v 0.58) in the upper left red, and u 1.25
+        // repeated is blue again, clamped the white edge.
+        let (mesh, diagnostics) = read("wrap");
+        assert_eq!(extruders(&mesh), [2, 1, 0, 2]);
+        assert_eq!(diagnostics.codes(), ["model.triangle_colours"]);
+        assert_eq!(diagnostics.as_slice()[0].context["colours"], "3");
+        let (mesh, _) = read("clamp");
+        assert_eq!(extruders(&mesh), [2, 1, 0, 3]);
+        let (mesh, _) = read("mirror");
+        assert_eq!(extruders(&mesh), [2, 1, 0, 3]);
+
+        // A coordinate that is not a number is no colour.
+        let text = textured("wrap", "image/png").replace("p1=\"3\"", "p1=\"4\"");
+        let parts = [
+            ("3D/3dmodel.model", text.as_bytes()),
+            ("3D/Textures/t.png", png.as_slice()),
+        ];
+        let (mesh, diagnostics) = parse_with(&parts, &filaments);
+        assert_eq!(extruders(&mesh), [2, 1, 0, 0]);
+        assert_eq!(
+            diagnostics.codes(),
+            ["model.triangle_colours", "model.unsupported_properties"]
+        );
+    }
+
+    #[test]
+    fn textures_that_cannot_be_read_are_reported() {
+        let png = texture();
+        let jpeg = textured("wrap", "image/jpeg");
+        let text = textured("wrap", "image/png");
+        let cases: [(&str, &[u8]); 4] = [
+            (&jpeg, &png),
+            (&text, b"not a png"),
+            (&text, &png[..png.len() / 2]),
+            (
+                &text.replace("/3D/Textures/t.png", "/3D/Textures/gone.png"),
+                &png,
+            ),
+        ];
+        for (model, image) in cases {
+            let parts = [
+                ("3D/3dmodel.model", model.as_bytes()),
+                ("3D/Textures/t.png", image),
+            ];
+            let (mesh, diagnostics) = parse_with(&parts, &[[255, 0, 0], [0, 0, 255]]);
+            assert!(mesh.extruders.is_empty());
+            assert_eq!(
+                diagnostics.codes(),
+                ["model.texture_unreadable", "model.unsupported_properties"]
+            );
+            assert_eq!(diagnostics.as_slice()[1].context["triangles"], "4");
+        }
+
+        // Broken images never panic.
+        let mut state = 0x2545_f491_4f6c_dd1d;
+        for _ in 0..300 {
+            let image = crate::mutate(&png, &mut state);
+            let parts = [
+                ("3D/3dmodel.model", text.as_bytes()),
+                ("3D/Textures/t.png", image.as_slice()),
+            ];
+            let (mesh, _) = parse_with(&parts, &[[255, 0, 0]]);
+            assert_eq!(mesh.triangles.len(), 4);
+        }
+    }
+
+    #[test]
+    fn materials_take_the_nearest_filament_colour() {
+        let text = model(
+            "",
+            &format!(
+                "<resources><basematerials id=\"1\"><base name=\"White\" displaycolor=\"#FFFFFF\"/><base name=\"Black\" displaycolor=\"#101010\"/></basematerials><object id=\"2\" pid=\"1\" pindex=\"0\">{TETRAHEDRON}</object><object id=\"3\" pid=\"1\" pindex=\"1\">{TETRAHEDRON}</object></resources><build><item objectid=\"2\"/><item objectid=\"3\" transform=\"1 0 0 0 1 0 0 0 1 5 0 0\"/></build>"
+            ),
+        );
+        let part = [("3D/3dmodel.model", text.as_bytes())];
+        let (mesh, diagnostics) = parse_with(&part, &[]);
+        assert_eq!(mesh.used_extruders(), [0, 1]);
+        assert_eq!(mesh.extruder(0), 0);
+        assert_eq!(
+            diagnostics.as_slice()[0].context["colours"],
+            "#FFFFFF #101010"
+        );
+        // Black and white filaments: the materials swap.
+        let (mesh, diagnostics) = parse_with(&part, &[[0, 0, 0], [240, 240, 240], [255, 0, 0]]);
+        assert_eq!(mesh.extruder(0), 1);
+        assert_eq!(mesh.extruder(4), 0);
+        assert_eq!(diagnostics.as_slice()[0].context["extruders"], "2 1");
+        // A single material keeps extruder 0 whatever the filaments.
+        let single = text.replace("pindex=\"1\"", "pindex=\"0\"");
+        let (mesh, diagnostics) = parse_with(
+            &[("3D/3dmodel.model", single.as_bytes())],
+            &[[0, 0, 0], [255, 255, 255]],
+        );
+        assert!(mesh.extruders.is_empty());
+        assert!(diagnostics.is_empty());
     }
 
     #[test]

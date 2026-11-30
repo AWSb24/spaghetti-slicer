@@ -2629,6 +2629,7 @@ dependencies = [
 name = "slicer-formats"
 version = "0.1.0"
 dependencies = [
+ "png",
  "quick-xml 0.42.0",
  "slicer-core",
  "zip",

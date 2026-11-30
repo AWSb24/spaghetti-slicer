@@ -19,8 +19,9 @@ pub use project_settings::{
 };
 pub use stl::{StlError, parse_stl, write_stl_binary};
 pub use threemf::{
-    PlateObject, SupportPart, ThreeMfError, has_negative_parts, looks_like_3mf, parse_3mf,
-    parse_3mf_plate, parse_3mf_plate_objects, parse_3mf_plate_parts, write_3mf,
+    PlateObject, SupportPart, ThreeMfError, has_modifier_extruders, has_negative_parts,
+    looks_like_3mf, parse_3mf, parse_3mf_plate, parse_3mf_plate_objects, parse_3mf_plate_parts,
+    parse_3mf_plate_parts_with_filaments, parse_3mf_plate_with_filaments, write_3mf,
     write_binary_package, write_package,
 };
 
@@ -33,8 +34,21 @@ pub fn parse_model(
     plate: Option<u32>,
     warnings: &mut Diagnostics,
 ) -> Result<Mesh, Diagnostic> {
+    parse_model_with_filaments(bytes, plate, &[], warnings)
+}
+
+/// Like [`parse_model`], matching the colours of the triangles of a 3MF
+/// file with the filament colours `filaments` (see
+/// [`parse_3mf_plate_with_filaments`]).
+pub fn parse_model_with_filaments(
+    bytes: &[u8],
+    plate: Option<u32>,
+    filaments: &[[u8; 3]],
+    warnings: &mut Diagnostics,
+) -> Result<Mesh, Diagnostic> {
     if looks_like_3mf(bytes) {
-        return parse_3mf_plate(bytes, plate, warnings).map_err(|e| e.diagnostic());
+        return parse_3mf_plate_with_filaments(bytes, plate, filaments, warnings)
+            .map_err(|e| e.diagnostic());
     }
     // An STL file is one plate.
     if let Some(plate) = plate.filter(|&plate| plate != 1) {

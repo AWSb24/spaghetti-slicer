@@ -21,8 +21,8 @@ mod vase;
 pub use arrange::{Spot, arrange_footprints, arrange_outlines, arranges_outlines};
 pub use negatives::MAX_NEGATIVES;
 pub use objects::{
-    HeightRange, MAX_MODIFIERS, MODIFIER_SETTINGS, Modifier, OBJECT_SETTINGS, RANGE_SETTINGS,
-    apply_modifier_orca, apply_modifier_toml, apply_object_orca, apply_object_toml,
+    HeightRange, MAX_MODIFIERS, MODIFIER_EXTRUDER, MODIFIER_SETTINGS, Modifier, OBJECT_SETTINGS,
+    RANGE_SETTINGS, apply_modifier_orca, apply_modifier_toml, apply_object_orca, apply_object_toml,
     apply_range_orca, apply_range_toml, modifier_settings, object_settings, range_settings,
 };
 pub use plate::{ARRANGE_GAP, Placement, arrange, arrange_objects, footprint, top_view};
@@ -824,7 +824,19 @@ pub fn generate_plate_with_own_settings(
     mesh.repair(DEGENERATE_HEIGHT).report(diagnostics);
     progress.advance();
     let count = settings.extruder_count;
-    let mut used = mesh.used_extruders();
+    // Modifiers that give the part of their object inside them to an
+    // extruder of their own; they count among the extruders asked for.
+    let mut coloured = objects::extruder_modifiers(modifier_list);
+    let asked = |mesh: &Mesh, coloured: &[(usize, usize, u32)]| {
+        let mut used = mesh.used_extruders();
+        if !coloured.is_empty() {
+            used.extend(coloured.iter().map(|&(_, _, e)| e));
+            used.sort_unstable();
+            used.dedup();
+        }
+        used
+    };
+    let mut used = asked(&mesh, &coloured);
     // Objects asking for an extruder the printer does not have print with
     // the first one.
     let missing: Vec<String> = used
@@ -849,7 +861,8 @@ pub fn generate_plate_with_own_settings(
                 *e = 0;
             }
         }
-        used = mesh.used_extruders();
+        coloured.retain(|&(_, _, e)| e < count);
+        used = asked(&mesh, &coloured);
     }
     // With one extruder it prints everything, the lowest one the model asks
     // for. Otherwise this one prints skirt and brim, and supports unless
@@ -1125,7 +1138,7 @@ pub fn generate_plate_with_own_settings(
                 compensated(negatives::apply(own, &cuts), settings)
             })
             .collect();
-        (0..own.len())
+        let mut regions: Vec<(u32, Vec<Shapes>)> = (0..own.len())
             .map(|i| {
                 let region = parallel_map(slices.len(), |index| {
                     own[i + 1..]
@@ -1136,7 +1149,44 @@ pub fn generate_plate_with_own_settings(
                 });
                 (used[i], region)
             })
-            .collect()
+            .collect();
+        // Inside a modifier with an extruder of its own the part of its
+        // object goes to that extruder, a later modifier over earlier ones.
+        // ponytail: it takes the part from every extruder, also from
+        // another object placed into its object there.
+        let pairs: Vec<(usize, usize)> = coloured.iter().map(|&(o, n, _)| (o, n)).collect();
+        let areas = objects::inside_modifiers(
+            &pairs,
+            objects,
+            modifier_list,
+            placement,
+            shift,
+            &cut_heights,
+        );
+        for (&(_, _, e), area) in coloured.iter().zip(areas) {
+            let area = negatives::apply(area, &cuts);
+            let changed: Vec<Option<Vec<Shapes>>> = parallel_map(slices.len(), |index| {
+                let area = area.get(index).filter(|a| !a.is_empty())?;
+                let inside = polygon::intersection(area, &slices[index]);
+                if inside.is_empty() {
+                    return None;
+                }
+                let layer = regions.iter().map(|(r, region)| {
+                    if *r == e {
+                        polygon::union(&region[index], &inside)
+                    } else {
+                        polygon::difference(&region[index], &inside)
+                    }
+                });
+                Some(layer.collect())
+            });
+            for (index, layer) in changed.into_iter().enumerate() {
+                for ((_, region), shapes) in regions.iter_mut().zip(layer.into_iter().flatten()) {
+                    region[index] = shapes;
+                }
+            }
+        }
+        regions
     } else {
         Vec::new()
     };

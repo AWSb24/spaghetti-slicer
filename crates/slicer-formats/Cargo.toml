@@ -10,6 +10,8 @@ repository.workspace = true
 [lints]
 workspace = true
 [dependencies]
+# Texture images of 3MF files; already used by the app's image loading.
+png = "0.18.1"
 quick-xml = "0.42.0"
 slicer-core.workspace = true
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
