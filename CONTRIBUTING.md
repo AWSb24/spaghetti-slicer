@@ -122,6 +122,7 @@ All three must pass. New behaviour needs a test.
 | Arranging objects on the plate (shelf packing of bounding boxes) | Next-fit decreasing height: Coffman, Garey, Johnson, Tarjan, "Performance bounds for level-oriented two-dimensional packing algorithms", SIAM J. Comput. 9(4), 1980 |
 | Slicing projects of the desktop app in the command line tool and the server (`slicer_fdm::project`) | Own design: the app's own project format and placement code, moved into `slicer-fdm` unchanged except for deterministic sine and cosine (`sin_cos_degrees`) in turns |
 | 3MF colours: gradients and textures to extruders, nearest filament colour, modifier extruders | 3MF Materials and Properties Extension 1.2.1 (texture space with (0, 0) lower left, `tilestyle` values, colour gradients linear in sRGB) and Core specification (`p1` for base materials); modifier extruders as `<metadata key="extruder">` of a `<part>` in the user's own Bambu Studio projects. Colour at the triangle centre, nearest colour by RGB distance and the region split are own design; PNG decoding by the `png` crate |
+| Regions of bodies whose triangles ask for several extruders (`slicer_fdm::painted`) | Own design: the body goes to the extruder with most of its surface; the others take bands of wall depth on the solid side of their cut segments (with a triangle between consecutive bands) and their triangles clipped to a slab of shell thickness, seen from above |
 
 The initial implementation was written with an AI coding assistant, without consulting the source code of other slicers.
 
