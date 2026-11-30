@@ -57,6 +57,7 @@
     ("wall_loops", ""),
     ("wall_order", ""),
     ("seam_position", ""),
+    ("seam_points", "mm"),
     ("seam_slope_type", ""),
     ("seam_slope_start_height", "mm"),
     ("seam_slope_min_length", "mm"),

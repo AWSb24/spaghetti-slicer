@@ -11,6 +11,16 @@
 //! Studio list which objects lie on which build plate, and the reader can
 //! pick one plate; they also name the extruder of each object and of each
 //! of its parts, which the mesh keeps for their triangles.
+//!
+//! Seam painting is read in this slicer's own form, an attribute of the
+//! `<triangle>` in the namespace [`PAINT_NS`]: `seam="enforce"` (the seam
+//! goes there) or `seam="block"` (it must not). Declared like any 3MF
+//! extension (`xmlns:s="urn:spaghetti-slicer:paint:2026"`, then
+//! `<triangle v1=".." v2=".." v3=".." s:seam="enforce"/>`), but never
+//! required, so other readers skip it. The painting of Orca Slicer and
+//! Bambu Studio (unprefixed attributes like `paint_color` on `<triangle>`,
+//! worked out from the user's saved project files) is reported as
+//! `model.paint_ignored` and not read.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -19,13 +29,16 @@ use std::io::{Cursor, Read, Write};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::reader::NsReader;
-use slicer_core::{Diagnostic, Diagnostics, Mesh};
+use slicer_core::{Diagnostic, Diagnostics, Mesh, SeamPaint};
 
 pub(crate) const CORE_NS: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 const PRODUCTION_NS: &str = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
 /// Namespace of the materials and properties extension, whose colour
 /// groups are read.
 const MATERIAL_NS: &str = "http://schemas.microsoft.com/3dmanufacturing/material/2015/02";
+/// Namespace of this slicer's own triangle painting (see [`parse_3mf`]):
+/// the attribute `seam` of a `<triangle>`, `enforce` or `block`.
+pub const PAINT_NS: &str = "urn:spaghetti-slicer:paint:2026";
 pub(crate) const MODEL_RELATIONSHIP: &str =
     "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
 pub(crate) const DEFAULT_MODEL_PART: &str = "3D/3dmodel.model";
@@ -246,6 +259,8 @@ pub(crate) struct Object {
     triangles: Vec<[u32; 3]>,
     /// The property of every triangle, or empty if no triangle names one.
     properties: Vec<TriangleProperty>,
+    /// The seam painting of every triangle, or empty if none is painted.
+    seams: Vec<SeamPaint>,
     /// The object's `pid` and `pindex`: the property of triangles that
     /// name none.
     pid: Option<u32>,
@@ -288,6 +303,9 @@ pub(crate) struct Part {
     /// The property groups that stand for materials, by identifier.
     materials: HashMap<u32, Vec<Material>>,
     extensions: Vec<String>,
+    /// Painting of triangles that is not read, by attribute: how many
+    /// triangles carry it.
+    unread_paint: BTreeMap<String, usize>,
 }
 
 /// Red, green and blue of a `#RRGGBB` or `#RRGGBBAA` colour of a 3MF file.
@@ -514,6 +532,11 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
                                     .resize(object.triangles.len(), (None, None));
                                 object.properties.push(property);
                             }
+                            let seam = paint(&reader, &element, &mut part.unread_paint);
+                            if seam != SeamPaint::None {
+                                object.seams.resize(object.triangles.len(), SeamPaint::None);
+                                object.seams.push(seam);
+                            }
                             object.triangles.push(triangle);
                         }
                     }
@@ -532,6 +555,49 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
         }
     }
     Ok(part)
+}
+
+/// The seam painting of a `<triangle>`: its `seam` attribute in
+/// [`PAINT_NS`]. Counts in `unread` the painting it carries that is not
+/// read: other values of `seam`, and the attributes that other slicers
+/// paint triangles with (by name: `paint_` at the start or `segmentation`
+/// in it; the user's projects of Bambu Studio show `paint_color`, a hex
+/// code per triangle).
+// ponytail: the encoding of the painting of Orca Slicer and Bambu Studio
+// is not read. Their documentation does not describe it, and of the
+// user's project files only one paints, with colours (`paint_color`
+// "4" and "8" on whole triangles), none paints seams, supports or brim
+// ears, so there is nothing to work the encoding of those out from.
+fn paint(
+    reader: &NsReader<&[u8]>,
+    element: &BytesStart<'_>,
+    unread: &mut BTreeMap<String, usize>,
+) -> SeamPaint {
+    let mut seam = SeamPaint::None;
+    for attribute in element.attributes().flatten() {
+        let (namespace, local) = reader.resolver().resolve_attribute(attribute.key);
+        let local = local.into_inner();
+        if matches!(namespace, ResolveResult::Bound(Namespace(PAINT_NS))) {
+            let value = attribute
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .unwrap_or_default();
+            seam = match (local, value.trim()) {
+                ("seam", "enforce") => SeamPaint::Enforce,
+                ("seam", "block") => SeamPaint::Block,
+                _ => {
+                    *unread
+                        .entry(format!("{local}=\"{}\"", value.trim()))
+                        .or_default() += 1;
+                    seam
+                }
+            };
+        } else if matches!(namespace, ResolveResult::Unbound)
+            && (local.starts_with("paint_") || local.contains("segmentation"))
+        {
+            *unread.entry(local.to_string()).or_default() += 1;
+        }
+    }
+    seam
 }
 
 /// Finds the root model part through the package relationships.
@@ -717,6 +783,9 @@ impl<'a> Package<'a> {
             // A mirroring transform turns the solid inside out.
             let (b, c) = if mirrored { (c, b) } else { (b, c) };
             mesh.triangles.push([a + offset, b + offset, c + offset]);
+            if let Some(&seam) = object.seams.get(index) {
+                mesh.set_seam(mesh.triangles.len() - 1, seam);
+            }
             let Some(materials) = top.materials.as_deref_mut() else {
                 continue;
             };
@@ -1386,6 +1455,30 @@ fn read_plate(
                 ),
             )
             .with("extensions", extensions.join(" ")),
+        );
+    }
+    let mut unread: BTreeMap<&str, usize> = BTreeMap::new();
+    for part in package.parts.values() {
+        for (name, count) in &part.unread_paint {
+            *unread.entry(name.as_str()).or_default() += count;
+        }
+    }
+    if !unread.is_empty() {
+        let names: Vec<String> = unread
+            .iter()
+            .map(|(name, count)| format!("{name} on {count} triangle(s)"))
+            .collect();
+        let list: Vec<&str> = unread.keys().copied().collect();
+        diagnostics.push(
+            Diagnostic::warning(
+                "model.paint_ignored",
+                format!(
+                    "the model has painting that is not read and has no effect: {}",
+                    names.join(", ")
+                ),
+            )
+            .with("attributes", list.join(" "))
+            .with("triangles", unread.values().sum::<usize>()),
         );
     }
     if ignored > 0 {
@@ -2060,6 +2153,53 @@ mod tests {
             diagnostics.as_slice()[0].context["extensions"],
             "http://example.com/materials http://example.com/vendor"
         );
+    }
+
+    #[test]
+    fn seam_painting_is_read_in_its_own_namespace() {
+        let body = tetrahedron_with([
+            "s:seam=\"enforce\"",
+            "",
+            "s:seam=\"block\" paint_seam=\"8\"",
+            "s:seam=\"maybe\" paint_color=\"4\"",
+        ]);
+        let text = model(
+            &format!("xmlns:s=\"{PAINT_NS}\""),
+            &format!(
+                "<resources><object id=\"1\">{body}</object></resources><build><item objectid=\"1\"/></build>"
+            ),
+        );
+        let (mesh, diagnostics) = parse(&[("3D/3dmodel.model", &text)]).unwrap();
+        let seams: Vec<SeamPaint> = (0..4).map(|i| mesh.seam(i)).collect();
+        assert_eq!(
+            seams,
+            [
+                SeamPaint::Enforce,
+                SeamPaint::None,
+                SeamPaint::Block,
+                SeamPaint::None
+            ]
+        );
+        // The painting of other slicers and unknown values are reported.
+        assert_eq!(diagnostics.codes(), ["model.paint_ignored"]);
+        let context = &diagnostics.as_slice()[0].context;
+        assert_eq!(
+            context["attributes"],
+            "paint_color paint_seam seam=\"maybe\""
+        );
+        assert_eq!(context["triangles"], "3");
+
+        // `seam` in another namespace, or none, is not painting.
+        let plain = model(
+            "xmlns:v=\"http://example.com/vendor\"",
+            &format!(
+                "<resources><object id=\"1\">{}</object></resources><build><item objectid=\"1\"/></build>",
+                tetrahedron_with(["v:seam=\"enforce\"", "seam=\"block\"", "", ""])
+            ),
+        );
+        let (mesh, diagnostics) = parse(&[("3D/3dmodel.model", &plain)]).unwrap();
+        assert!(mesh.seams.is_empty());
+        assert!(diagnostics.is_empty());
     }
 
     #[test]

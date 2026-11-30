@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
-use slicer_core::{Diagnose, Diagnostic, Mesh, Severity};
+use slicer_core::{Diagnose, Diagnostic, Mesh, SeamPaint, Severity};
 use slicer_fdm::{Layer, ObjectRange, Path, PathKind, Step, SupportVolumeKind, Toolpaths};
 use slicer_gcode::{ExtruderStats, Output, Stats};
 use slicer_profiles::Settings;
@@ -318,6 +318,7 @@ fn write_mesh(out: &mut Writer, mesh: &Mesh) {
         vertices,
         triangles,
         extruders,
+        seams,
     } = mesh;
     out.len(vertices.len());
     for vertex in vertices {
@@ -329,6 +330,14 @@ fn write_mesh(out: &mut Writer, mesh: &Mesh) {
     }
     out.len(extruders.len());
     extruders.iter().for_each(|&e| out.u32(e));
+    out.len(seams.len());
+    for seam in seams {
+        out.u8(match seam {
+            SeamPaint::None => 0,
+            SeamPaint::Enforce => 1,
+            SeamPaint::Block => 2,
+        });
+    }
 }
 
 fn read_mesh(input: &mut Reader) -> Result<Mesh, Malformed> {
@@ -336,6 +345,12 @@ fn read_mesh(input: &mut Reader) -> Result<Mesh, Malformed> {
         vertices: input.list(|input| Ok([input.f64()?, input.f64()?, input.f64()?]))?,
         triangles: input.list(|input| Ok([input.u32()?, input.u32()?, input.u32()?]))?,
         extruders: input.list(Reader::u32)?,
+        seams: input.list(|input| match input.u8()? {
+            0 => Ok(SeamPaint::None),
+            1 => Ok(SeamPaint::Enforce),
+            2 => Ok(SeamPaint::Block),
+            _ => Err(Malformed),
+        })?,
     })
 }
 
@@ -746,6 +761,8 @@ mod tests {
         let mut second = Mesh::cuboid(5.0, 5.0, 3.0);
         second.translate([60.0, 60.0, 0.0]);
         second.set_extruder(2, 1);
+        second.set_seam(5, SeamPaint::Block);
+        second.set_seam(7, SeamPaint::Enforce);
         // 0.1 + 0.2 has no short decimal form; it must come back exactly.
         let settings = Settings {
             layer_height: 0.1 + 0.2,

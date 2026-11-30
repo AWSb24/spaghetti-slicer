@@ -1382,7 +1382,7 @@ fn parts_from(mesh: &Mesh, docs: &[PartDoc]) -> Vec<Part> {
 }
 
 /// The triangles `range` of `mesh` as a mesh of their own, with their
-/// extruders and without unused vertices.
+/// extruders and seam painting and without unused vertices.
 pub fn sub_mesh(mesh: &Mesh, range: std::ops::Range<usize>) -> Mesh {
     let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
     let mut part = Mesh::default();
@@ -1401,6 +1401,9 @@ pub fn sub_mesh(mesh: &Mesh, range: std::ops::Range<usize>) -> Mesh {
         part.triangles.push(ids);
         if !mesh.extruders.is_empty() {
             part.extruders.push(mesh.extruder(index));
+        }
+        if index < mesh.seams.len() {
+            part.set_seam(part.triangles.len() - 1, mesh.seam(index));
         }
     }
     part

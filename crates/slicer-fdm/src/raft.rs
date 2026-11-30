@@ -123,7 +123,12 @@ pub(crate) fn build(
         work.push(Work::Lines(lines, kind, 0.0));
         let mut paths: Vec<Path> = Vec::new();
         for piece in work {
-            push_work(piece, &mut position, &mut paths);
+            push_work(
+                piece,
+                &mut position,
+                &mut paths,
+                &crate::seam_paint::NO_MARKS,
+            );
         }
         // From one line to the next the nozzle stays over the raft; the
         // first path of a layer is reached from the layer below.

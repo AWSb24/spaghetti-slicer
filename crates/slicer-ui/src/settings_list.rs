@@ -57,6 +57,7 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                 "Seam",
                 &[
                     "seam_position",
+                    "seam_points",
                     "seam_slope_type",
                     "seam_slope_start_height",
                     "seam_slope_min_length",

@@ -14,7 +14,7 @@ pub mod slice;
 pub mod thumbnail;
 
 pub use diagnostics::{Diagnose, Diagnostic, Diagnostics, Severity};
-pub use mesh::Mesh;
+pub use mesh::{Mesh, SeamPaint};
 pub use parallel::parallel_map;
 pub use polygon::{Contour, Point, Shape, Shapes};
 pub use repair::MeshRepair;

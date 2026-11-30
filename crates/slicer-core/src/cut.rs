@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, SeamPaint};
+
+/// A triangle of a part with its extruder and seam painting.
+type Piece = ([[f64; 3]; 3], u32, SeamPaint);
 
 /// Vertices closer to the plane than this (mm) count as lying on it.
 const ON_PLANE: f64 = 1e-7;
@@ -11,7 +14,7 @@ impl Mesh {
     /// Cuts the mesh at height `z` into the part below and the part above.
     /// Triangles crossing the plane are split; the cut face of each part is
     /// covered, so a closed solid gives two closed solids. A part with
-    /// nothing in it has no triangles. Extruders carry over; the covers
+    /// nothing in it has no triangles. Extruders and seam painting carry over; the covers
     /// print with extruder 0.
     pub fn cut(&self, z: f64) -> [Mesh; 2] {
         let side = |v: [f64; 3]| {
@@ -35,7 +38,7 @@ impl Mesh {
                 [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, z]
             })
         };
-        let mut parts: [Vec<([[f64; 3]; 3], u32)>; 2] = [Vec::new(), Vec::new()];
+        let mut parts: [Vec<Piece>; 2] = [Vec::new(), Vec::new()];
         // Lines where the surface meets the plane; they outline the cut face.
         // Each runs the way the cover of the lower part runs along it:
         // against the wall below, so that outlines of material run
@@ -52,6 +55,7 @@ impl Mesh {
             let p = [p[0], p[1], p[2]];
             let s = p.map(side);
             let extruder = self.extruder(index);
+            let seam = self.seam(index);
             let below = s.iter().all(|&x| x <= 0);
             let above = s.iter().all(|&x| x >= 0);
             if below && above {
@@ -59,7 +63,7 @@ impl Mesh {
                 continue;
             }
             if below || above {
-                parts[usize::from(above)].push((p, extruder));
+                parts[usize::from(above)].push((p, extruder, seam));
                 // An edge in the plane outlines the cut face once: count it
                 // with the triangle below.
                 if below {
@@ -106,7 +110,7 @@ impl Mesh {
             }
             for (polygon, part) in [(lower, 0), (upper, 1)] {
                 for k in 1..polygon.len().saturating_sub(1) {
-                    parts[part].push(([polygon[0], polygon[k], polygon[k + 1]], extruder));
+                    parts[part].push(([polygon[0], polygon[k], polygon[k + 1]], extruder, seam));
                 }
             }
         }
@@ -116,26 +120,29 @@ impl Mesh {
         let mut upper_soup = upper;
         for [a, b, c] in cover {
             let at = |p: [f64; 2]| [p[0], p[1], z];
-            lower_soup.push(([at(a), at(b), at(c)], 0));
-            upper_soup.push(([at(a), at(c), at(b)], 0));
+            lower_soup.push(([at(a), at(b), at(c)], 0, SeamPaint::None));
+            upper_soup.push(([at(a), at(c), at(b)], 0, SeamPaint::None));
         }
         [lower_soup, upper_soup].map(|soup| {
             // Without the triangles the soup would drop, so that the
             // extruders stay in step.
             let soup: Vec<_> = soup
                 .into_iter()
-                .filter(|(t, _)| {
+                .filter(|(t, _, _)| {
                     let [a, b, c] = t.map(|v| v.map(|c| c as f32));
                     a != b && b != c && a != c
                 })
                 .collect();
             let triangles: Vec<[[f32; 3]; 3]> = soup
                 .iter()
-                .map(|(t, _)| t.map(|v| v.map(|c| c as f32)))
+                .map(|(t, _, _)| t.map(|v| v.map(|c| c as f32)))
                 .collect();
             let mut mesh = Mesh::from_triangle_soup(&triangles);
-            if soup.iter().any(|&(_, e)| e != 0) {
-                mesh.extruders = soup.iter().map(|&(_, e)| e).collect();
+            if soup.iter().any(|&(_, e, _)| e != 0) {
+                mesh.extruders = soup.iter().map(|&(_, e, _)| e).collect();
+            }
+            if soup.iter().any(|&(_, _, s)| s != SeamPaint::None) {
+                mesh.seams = soup.iter().map(|&(_, _, s)| s).collect();
             }
             mesh
         })
