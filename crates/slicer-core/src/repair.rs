@@ -39,6 +39,24 @@ const HOLES_BUDGET: usize = 100_000_000;
 /// closed shells lie inside which. Beyond it no shell is turned.
 const NESTING_BUDGET: usize = 50_000_000;
 
+/// Triangle pair tests (and grid cells visited) that checking patches
+/// against the rest of the surface may spend in one call of
+/// [`Mesh::close_holes`]. Beyond it patches are used unchecked, as before
+/// the check existed.
+const CROSSING_BUDGET: usize = 50_000_000;
+
+/// How far (mm) both ends of an edge must lie off the plane of a triangle,
+/// on opposite sides, and how far inside the triangle it must pass, for
+/// the edge to count as passing through it. Far below a line width, and
+/// far above the gaps between corners that a broken mesh failed to join,
+/// so that patches that only touch their neighbours, or lie in their
+/// plane, pass.
+const CROSSING_TOLERANCE: f64 = 0.01;
+
+/// A triangle spanning more grid cells than this is not put into cells but
+/// checked against every patch triangle whose box it overlaps.
+const MAX_CELLS_PER_TRIANGLE: usize = 512;
+
 /// What [`Mesh::repair`] changed, and the defects that are left.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MeshRepair {
@@ -52,6 +70,13 @@ pub struct MeshRepair {
     pub holes: usize,
     /// Closed shells that faced inward and were turned outward.
     pub shells: usize,
+    /// Patches not used because they would have cut through other
+    /// triangles of their piece of the mesh (the hole was then closed
+    /// another way or left open).
+    pub crossing_patches: usize,
+    /// Holes left open because every patch tried for them would have cut
+    /// through other triangles of their piece of the mesh.
+    pub crossing_holes: usize,
     /// Edges left without a matching neighbour (open or inconsistently
     /// oriented).
     pub open_edges: usize,
@@ -89,8 +114,28 @@ impl MeshRepair {
     /// Reports the repair: nothing for a mesh that needed none,
     /// `mesh.repaired` with the counts of what was done for one that is
     /// clean now, and `mesh.not_repairable` with the defects that are left
-    /// and the counts of what was done for one that is not.
+    /// and the counts of what was done for one that is not. When patches
+    /// over holes were not used because they would have cut through the
+    /// mesh, `mesh.patch_crosses_mesh` follows with how many, and how many
+    /// holes stayed open for that reason.
     pub fn report(&self, diagnostics: &mut Diagnostics) {
+        self.report_repair(diagnostics);
+        if self.crossing_patches > 0 {
+            diagnostics.push(
+                Diagnostic::warning(
+                    "mesh.patch_crosses_mesh",
+                    format!(
+                        "{} patch(es) over holes would have cut through other parts of the mesh and were not used; {} hole(s) stayed open for that reason, the others were closed another way",
+                        self.crossing_patches, self.crossing_holes
+                    ),
+                )
+                .with("patches", self.crossing_patches)
+                .with("holes", self.crossing_holes),
+            );
+        }
+    }
+
+    fn report_repair(&self, diagnostics: &mut Diagnostics) {
         let with_counts = |diagnostic: Diagnostic| {
             diagnostic
                 .with("holes", self.holes)
@@ -140,7 +185,10 @@ impl Mesh {
         if repair.duplicates > 0 {
             repair.turned += self.orient();
         }
-        repair.holes = self.close_holes(MAX_HOLE_EDGES);
+        let holes = self.close_holes_counting(MAX_HOLE_EDGES);
+        repair.holes = holes.closed;
+        repair.crossing_patches = holes.crossing_patches;
+        repair.crossing_holes = holes.crossing_holes;
         repair.shells = self.orient_outward();
         (repair.open_edges, repair.non_manifold_edges) = self.edge_defects();
         repair
@@ -428,13 +476,24 @@ impl Mesh {
     /// 3. otherwise, for loops of up to 64 edges, by a fan from the first
     ///    corner, which may fold over but closes the surface.
     ///
-    /// Longer loops that fit none of these stay open. Each patch takes the
-    /// extruder of a triangle at its rim.
-    // ponytail: patches are not checked against the rest of the surface, so
-    // a large curved hole can be filled with a patch that cuts through the
-    // model. Rims are split at shared corners in the order of their
-    // vertex indices, not by the angle between the edges there.
+    /// Longer loops that fit none of these stay open. A patch that would
+    /// cut through another triangle of the same piece of the mesh (the
+    /// triangles joined to its rim through shared corners, including
+    /// patches of holes closed before) is not used; the next way in the
+    /// list is tried, and the hole stays open when none is left. Each patch
+    /// takes the extruder of a triangle at its rim.
+    // ponytail: rims are split at shared corners in the order of their
+    // vertex indices, not by the angle between the edges there. A patch
+    // that lies in the plane of a triangle it overlaps, or touches one only
+    // at an edge or corner, does not count as cutting it, and a patch is
+    // not checked against itself (only the last fan may fold over).
     pub fn close_holes(&mut self, max_edges: usize) -> usize {
+        self.close_holes_counting(max_edges).closed
+    }
+
+    /// [`Mesh::close_holes`], also counting the patches not used because
+    /// they would cut through the mesh.
+    fn close_holes_counting(&mut self, max_edges: usize) -> Holes {
         let mut edges: Vec<(u32, u32, u32, u32, usize)> =
             Vec::with_capacity(3 * self.triangles.len());
         for (i, t) in self.triangles.iter().enumerate() {
@@ -454,8 +513,9 @@ impl Mesh {
             })
             .collect();
         drop(edges);
+        let mut holes = Holes::default();
         if rim_edges.is_empty() {
-            return 0;
+            return holes;
         }
         rim_edges.sort_unstable();
         let vertices = self.vertices.len();
@@ -520,31 +580,61 @@ impl Mesh {
         }
 
         let mut budget = HOLES_BUDGET;
-        let mut closed = 0;
+        // Built when the first patch is checked, so that meshes without
+        // holes to fill pay nothing.
+        let mut grid: Option<Grid> = None;
+        let mut crossing_budget = CROSSING_BUDGET;
         for (rim, neighbour) in loops {
             if rim.len() < 3 || rim.len() > max_edges {
                 continue;
             }
             let first = self.triangles.len();
-            let Some(fill) = self.fill(&rim, &mut budget) else {
+            let mut rejected = 0;
+            let mut clear = |mesh: &Mesh, patch: &[[u32; 3]]| {
+                let grid = grid.get_or_insert_with(|| Grid::new(mesh));
+                let clear = !grid.crossed(mesh, patch, &mut crossing_budget);
+                rejected += usize::from(!clear);
+                clear
+            };
+            let fill = self.fill(&rim, &mut budget, &mut clear);
+            holes.crossing_patches += rejected;
+            let Some(fill) = fill else {
+                holes.crossing_holes += usize::from(rejected > 0);
                 continue;
             };
             self.triangles.extend(fill);
+            if let Some(grid) = &mut grid {
+                for i in first..self.triangles.len() {
+                    grid.insert(self, i);
+                }
+            }
             let extruder = self.extruder(neighbour);
             self.set_extruder(first, extruder);
-            closed += 1;
+            holes.closed += 1;
         }
-        closed
+        holes
     }
 
     /// Triangles that fill the closed loop `rim` and keep its direction,
     /// or `None` if it cannot be filled well (see [`Mesh::close_holes`]).
-    /// May add a corner at the mean of the loop.
-    fn fill(&mut self, rim: &[u32], budget: &mut usize) -> Option<Vec<[u32; 3]>> {
+    /// Each candidate patch is offered to `clear` in turn, which says
+    /// whether it may be used; the first it accepts is returned. May add a
+    /// corner at the mean of the loop.
+    fn fill(
+        &mut self,
+        rim: &[u32],
+        budget: &mut usize,
+        clear: &mut dyn FnMut(&Mesh, &[[u32; 3]]) -> bool,
+    ) -> Option<Vec<[u32; 3]>> {
         let n = rim.len();
         let fan =
             || -> Vec<[u32; 3]> { rim[1..].windows(2).map(|w| [rim[0], w[0], w[1]]).collect() };
-        let small = (n <= SMALL_HOLE_EDGES).then(fan);
+        // The last resort, for short rims.
+        let small = |mesh: &Mesh, clear: &mut dyn FnMut(&Mesh, &[[u32; 3]]) -> bool| {
+            (n <= SMALL_HOLE_EDGES)
+                .then(fan)
+                .filter(|patch| clear(mesh, patch))
+        };
         let origin = self.vertices[rim[0] as usize];
         let at: Vec<[f64; 3]> = rim
             .iter()
@@ -558,7 +648,7 @@ impl Mesh {
             normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
         }
         if dot(normal, normal) == 0.0 {
-            return small;
+            return small(self, clear);
         }
         // Two axes in the plane with u × v pointing along the normal, so a
         // rim that runs around the normal counter-clockwise does so in 2D.
@@ -584,7 +674,10 @@ impl Mesh {
         };
         *budget -= before - allowance;
         if let Some(ears) = ears {
-            return Some(ears.iter().map(|t| t.map(|k| rim[k])).collect());
+            let patch: Vec<[u32; 3]> = ears.iter().map(|t| t.map(|k| rim[k])).collect();
+            if clear(self, &patch) {
+                return Some(patch);
+            }
         }
 
         // A fan around the mean of the rim.
@@ -616,9 +709,278 @@ impl Mesh {
                 origin[1] + centre[1],
                 origin[2] + centre[2],
             ]);
-            return Some((0..n).map(|k| [middle, rim[k], rim[(k + 1) % n]]).collect());
+            let patch: Vec<[u32; 3]> = (0..n).map(|k| [middle, rim[k], rim[(k + 1) % n]]).collect();
+            if clear(self, &patch) {
+                return Some(patch);
+            }
+            self.vertices.pop();
         }
-        small
+        small(self, clear)
+    }
+}
+
+/// What [`Mesh::close_holes`] did.
+#[derive(Debug, Default)]
+struct Holes {
+    /// Holes closed.
+    closed: usize,
+    /// Patches not used because they would cut through the mesh.
+    crossing_patches: usize,
+    /// Holes left open because every patch tried would.
+    crossing_holes: usize,
+}
+
+/// The triangles of a mesh sorted into the cubes of a grid by their
+/// bounding boxes, to find those near a patch quickly (the broad phase of
+/// [`Grid::crossed`]).
+struct Grid {
+    /// Edge length of a cell (mm).
+    cell: f64,
+    /// The lowest corner of the grid.
+    origin: [f64; 3],
+    /// For every cell a triangle's box touches, the cell's key (see
+    /// [`Grid::key`]) and the triangle, sorted.
+    entries: Vec<(u64, u32)>,
+    /// Triangles too large to put into cells, and patches added after the
+    /// grid was made; checked against every patch triangle.
+    others: Vec<u32>,
+    /// For each corner of the mesh, the smallest corner joined to it
+    /// through triangles: the piece of the mesh it belongs to.
+    piece: Vec<u32>,
+}
+
+/// Cells per axis of a [`Grid`] are numbered in this many bits.
+const GRID_BITS: u32 = 21;
+
+impl Grid {
+    /// Sorts in every triangle of `mesh`. The cells are as large as the
+    /// longest side of the average triangle's bounding box.
+    fn new(mesh: &Mesh) -> Grid {
+        let n = mesh.triangles.len().max(1);
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        let mut total = 0.0;
+        for t in &mesh.triangles {
+            let (a, b) = mesh.bounds_of(t);
+            total += (0..3).fold(0.0, |m: f64, k| m.max(b[k] - a[k]));
+            for k in 0..3 {
+                lo[k] = lo[k].min(a[k]);
+                hi[k] = hi[k].max(b[k]);
+            }
+        }
+        let extent = (0..3).fold(0.0, |m: f64, k| m.max(hi[k] - lo[k]));
+        let cell = (total / n as f64).max(extent / f64::from(1u32 << (GRID_BITS - 1)));
+        let mut grid = Grid {
+            cell: if cell > 0.0 && cell.is_finite() {
+                cell
+            } else {
+                1.0
+            },
+            origin: lo.map(|c| if c.is_finite() { c } else { 0.0 }),
+            entries: Vec::with_capacity(2 * mesh.triangles.len()),
+            others: Vec::new(),
+            piece: pieces(mesh),
+        };
+        for (i, t) in mesh.triangles.iter().enumerate() {
+            let (lo, hi) = mesh.bounds_of(t);
+            let (r, count) = grid.range(lo, hi);
+            if count > MAX_CELLS_PER_TRIANGLE as u64 {
+                grid.others.push(i as u32);
+                continue;
+            }
+            for x in r[0].0..=r[0].1 {
+                for y in r[1].0..=r[1].1 {
+                    for z in r[2].0..=r[2].1 {
+                        grid.entries.push((Grid::key(x, y, z), i as u32));
+                    }
+                }
+            }
+        }
+        grid.entries.sort_unstable();
+        grid
+    }
+
+    /// The key of a cell: its numbers along the axes, z last, so that the
+    /// cells of a column follow each other.
+    fn key(x: u64, y: u64, z: u64) -> u64 {
+        (x << (2 * GRID_BITS)) | (y << GRID_BITS) | z
+    }
+
+    /// The range of cells the box from `lo` to `hi` touches, per axis, and
+    /// how many cells that is. Boxes beyond the grid are clamped to it.
+    fn range(&self, lo: [f64; 3], hi: [f64; 3]) -> ([(u64, u64); 3], u64) {
+        let top = f64::from((1u32 << GRID_BITS) - 1);
+        let at =
+            |c: f64, k: usize| ((c - self.origin[k]) / self.cell).floor().clamp(0.0, top) as u64;
+        let r = [0, 1, 2].map(|k| (at(lo[k], k), at(hi[k], k)));
+        let count = r.iter().map(|(a, b)| b - a + 1).product();
+        (r, count)
+    }
+
+    /// Adds triangle `i` of `mesh`, a patch triangle. A corner added since
+    /// the grid was made (the middle of a fan) joins the piece of the
+    /// triangle's second corner, which lies on the rim.
+    fn insert(&mut self, mesh: &Mesh, i: usize) {
+        if self.piece.len() < mesh.vertices.len() {
+            let piece = self.piece[mesh.triangles[i][1] as usize];
+            self.piece.resize(mesh.vertices.len(), piece);
+        }
+        self.others.push(i as u32);
+    }
+
+    /// Whether a triangle of `patch` cuts through a triangle of `mesh` in
+    /// the grid (see [`Mesh::pierces`]) that belongs to the same piece of
+    /// the mesh as the patch's rim. Other pieces are separate solids, which
+    /// may overlap the patch as they overlap the rest of its piece; slicing
+    /// unites them. `false` when the check would cost more than `budget`,
+    /// so that the patch is used unchecked.
+    fn crossed(&self, mesh: &Mesh, patch: &[[u32; 3]], budget: &mut usize) -> bool {
+        // Every kind of patch has a rim corner second.
+        let Some(piece) = patch.first().map(|t| self.piece[t[1] as usize]) else {
+            return false;
+        };
+        let mut spend = |cost: usize| match budget.checked_sub(cost) {
+            Some(left) => {
+                *budget = left;
+                true
+            }
+            None => false,
+        };
+        let mut near: Vec<u32> = Vec::new();
+        for t in patch {
+            let (lo, hi) = mesh.bounds_of(t);
+            let lo = lo.map(|c| c - CROSSING_TOLERANCE);
+            let hi = hi.map(|c| c + CROSSING_TOLERANCE);
+            let (r, _) = self.range(lo, hi);
+            let columns = ((r[0].1 - r[0].0 + 1) * (r[1].1 - r[1].0 + 1)) as usize;
+            near.clear();
+            if columns > self.entries.len() / 64 {
+                // Large against the grid: look at every entry instead.
+                if !spend(self.entries.len()) {
+                    return false;
+                }
+                let mask = (1 << GRID_BITS) - 1;
+                near.extend(self.entries.iter().filter_map(|&(key, i)| {
+                    let at = [
+                        key >> (2 * GRID_BITS),
+                        (key >> GRID_BITS) & mask,
+                        key & mask,
+                    ];
+                    (0..3)
+                        .all(|k| r[k].0 <= at[k] && at[k] <= r[k].1)
+                        .then_some(i)
+                }));
+            } else {
+                if !spend(columns) {
+                    return false;
+                }
+                for x in r[0].0..=r[0].1 {
+                    for y in r[1].0..=r[1].1 {
+                        let (from, to) = (Grid::key(x, y, r[2].0), Grid::key(x, y, r[2].1));
+                        let start = self.entries.partition_point(|e| e.0 < from);
+                        near.extend(
+                            self.entries[start..]
+                                .iter()
+                                .take_while(|e| e.0 <= to)
+                                .map(|e| e.1),
+                        );
+                    }
+                }
+            }
+            near.extend(&self.others);
+            near.sort_unstable();
+            near.dedup();
+            if !spend(near.len()) {
+                return false;
+            }
+            for &other in &near {
+                let other = mesh.triangles[other as usize];
+                if self.piece[other[0] as usize] != piece {
+                    continue;
+                }
+                let (a, b) = mesh.bounds_of(&other);
+                let apart = (0..3).any(|k| b[k] < lo[k] || hi[k] < a[k]);
+                if !apart && (mesh.pierces(*t, other) || mesh.pierces(other, *t)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// For each corner of `mesh`, the smallest corner joined to it through
+/// triangles (shared corners, not only shared edges).
+fn pieces(mesh: &Mesh) -> Vec<u32> {
+    let mut root: Vec<u32> = (0..mesh.vertices.len() as u32).collect();
+    let find = |root: &mut Vec<u32>, mut i: u32| {
+        while root[i as usize] != i {
+            root[i as usize] = root[root[i as usize] as usize];
+            i = root[i as usize];
+        }
+        i
+    };
+    for t in &mesh.triangles {
+        for k in 1..3 {
+            let (a, b) = (find(&mut root, t[0]), find(&mut root, t[k]));
+            root[a.max(b) as usize] = a.min(b);
+        }
+    }
+    (0..root.len() as u32).map(|v| find(&mut root, v)).collect()
+}
+
+impl Mesh {
+    /// The corners of the bounding box of triangle `t`.
+    fn bounds_of(&self, t: &[u32; 3]) -> ([f64; 3], [f64; 3]) {
+        let [a, b, c] = t.map(|v| self.vertices[v as usize]);
+        (
+            [0, 1, 2].map(|k| a[k].min(b[k]).min(c[k])),
+            [0, 1, 2].map(|k| a[k].max(b[k]).max(c[k])),
+        )
+    }
+
+    /// Whether an edge of triangle `a` passes through the inside of
+    /// triangle `b`: its ends lie more than [`CROSSING_TOLERANCE`] off the
+    /// plane of `b`, on opposite sides, and it meets that plane more than
+    /// that inside `b`. Corners the two share count as lying in the plane, so
+    /// neighbours never cut each other. Two triangles that cut through each
+    /// other deeper than the tolerance have such an edge, except where an
+    /// edge passes close to an edge or corner of the other. Uses
+    /// only `+ - * /`, so it gives the same answer on every platform.
+    fn pierces(&self, a: [u32; 3], b: [u32; 3]) -> bool {
+        let at = |v: u32| self.vertices[v as usize];
+        let [p, q, r] = b.map(at);
+        let normal = cross(sub(q, p), sub(r, p));
+        let length2 = dot(normal, normal);
+        if length2 == 0.0 {
+            return false;
+        }
+        // The distance off the plane times the length of the normal; off
+        // it when the distance exceeds the tolerance.
+        let least = CROSSING_TOLERANCE * CROSSING_TOLERANCE * length2;
+        let side = |v: u32| {
+            if b.contains(&v) {
+                0.0
+            } else {
+                dot(normal, sub(at(v), p))
+            }
+        };
+        (0..3).any(|k| {
+            let (u, w) = (a[k], a[(k + 1) % 3]);
+            let (du, dw) = (side(u), side(w));
+            if du * dw >= 0.0 || du * du <= least || dw * dw <= least {
+                return false;
+            }
+            let t = du / (du - dw);
+            let (pu, pw) = (at(u), at(w));
+            let x = [0, 1, 2].map(|i| pu[i] + t * (pw[i] - pu[i]));
+            // Inside each edge: the distance from it times the length of
+            // the normal and of the edge.
+            [(p, q), (q, r), (r, p)].iter().all(|&(s, e)| {
+                let along = sub(e, s);
+                let inside = dot(normal, cross(along, sub(x, s)));
+                inside > 0.0 && inside * inside > least * dot(along, along)
+            })
+        })
     }
 }
 
@@ -902,16 +1264,168 @@ mod tests {
         };
         let rim: Vec<u32> = (0..n as u32).collect();
         // Plenty of budget: ear clipping.
-        let fill = mesh.fill(&rim, &mut HOLES_BUDGET.clone()).unwrap();
+        let fill = mesh
+            .fill(
+                &rim,
+                &mut HOLES_BUDGET.clone(),
+                &mut |_: &Mesh, _: &[[u32; 3]]| true,
+            )
+            .unwrap();
         assert_eq!((fill.len(), mesh.vertices.len()), (n - 2, n));
         // Almost none: a fan around a new corner in the middle.
-        let fill = mesh.fill(&rim, &mut 10).unwrap();
+        let fill = mesh
+            .fill(&rim, &mut 10, &mut |_: &Mesh, _: &[[u32; 3]]| true)
+            .unwrap();
         assert_eq!((fill.len(), mesh.vertices.len()), (n, n + 1));
         assert!(mesh.vertices[n].iter().all(|c| c.abs() < 1e-9));
         for t in &fill {
             let [a, b, c] = t.map(|i| mesh.vertices[i as usize]);
             assert!(cross(sub(b, a), sub(c, a))[2] > 0.0);
         }
+    }
+
+    /// A 10 mm box with its top open and a hollow post standing on its
+    /// floor, `post` mm tall: a square tunnel that comes in through the
+    /// floor and is closed at the top. One piece; the only hole is the
+    /// open top, with a rim of four edges at z = 10.
+    fn box_with_post(post: f64) -> Mesh {
+        let outer = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let inner = [[3.0, 4.0], [5.0, 4.0], [5.0, 7.0], [3.0, 7.0]];
+        let mut vertices = Vec::new();
+        for (ring, z) in [(&outer, 0.0), (&outer, 10.0), (&inner, 0.0), (&inner, post)] {
+            vertices.extend(ring.iter().map(|p| [p[0], p[1], z]));
+        }
+        // Outer bottom, outer top, post bottom, post top.
+        let (o, u, p, q) = (0, 4, 8, 12);
+        let mut triangles = Vec::new();
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            // Outer walls, facing out.
+            triangles.push([o + k, o + j, u + j]);
+            triangles.push([o + k, u + j, u + k]);
+            // The floor around the post, facing down.
+            triangles.push([o + j, o + k, p + k]);
+            triangles.push([o + j, p + k, p + j]);
+            // The walls of the post, facing into the tunnel.
+            triangles.push([p + k, q + j, p + j]);
+            triangles.push([p + k, q + k, q + j]);
+        }
+        // Its top, facing down into the tunnel.
+        triangles.push([q, q + 2, q + 1]);
+        triangles.push([q, q + 3, q + 2]);
+        Mesh {
+            vertices,
+            triangles,
+            extruders: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_patch_that_would_cut_through_the_mesh_is_not_used() {
+        // The post rises 2 mm above the opening: every patch over it lies
+        // in the plane of the rim and would cut through the post.
+        let mut mesh = box_with_post(12.0);
+        assert_eq!(mesh.edge_defects(), (4, 0));
+        let triangles = mesh.triangles.len();
+        let repair = mesh.repair(1e-6);
+        assert_eq!(repair.holes, 0);
+        assert_eq!(repair.crossing_holes, 1);
+        assert!(repair.crossing_patches >= 2, "{repair:?}");
+        assert_eq!(repair.open_edges, 4);
+        assert_eq!(mesh.triangles.len(), triangles);
+        let mut diagnostics = Diagnostics::new();
+        repair.report(&mut diagnostics);
+        assert_eq!(
+            diagnostics.codes(),
+            ["mesh.not_repairable", "mesh.patch_crosses_mesh"]
+        );
+        assert_eq!(diagnostics.as_slice()[1].context["holes"], "1");
+
+        // A post lower than the opening stays clear of the patch.
+        let mut mesh = box_with_post(8.0);
+        let repair = mesh.repair(1e-6);
+        assert_eq!((repair.holes, repair.crossing_patches), (1, 0));
+        assert!(repair.is_clean());
+        assert!((mesh.signed_volume() - (1000.0 - 6.0 * 8.0)).abs() < 1e-9);
+        let mut diagnostics = Diagnostics::new();
+        repair.report(&mut diagnostics);
+        assert_eq!(diagnostics.codes(), ["mesh.repaired"]);
+
+        // A separate solid in the way is not part of the hole's piece: the
+        // patch may overlap it as the rest of the box may, and is used.
+        let mut mesh = box_with_post(8.0);
+        let mut bar = Mesh::cuboid(6.0, 2.0, 2.0);
+        bar.translate([2.0, 1.0, 9.0]);
+        mesh.merge(&bar);
+        let repair = mesh.repair(1e-6);
+        assert_eq!((repair.holes, repair.crossing_patches), (1, 0));
+    }
+
+    #[test]
+    fn a_rejected_patch_falls_back_to_the_next_way() {
+        let n = 200;
+        let mut mesh = Mesh {
+            vertices: (0..n)
+                .map(|k| {
+                    let a = 2.0 * std::f64::consts::PI * k as f64 / n as f64;
+                    [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
+                })
+                .collect(),
+            ..Mesh::default()
+        };
+        let rim: Vec<u32> = (0..n as u32).collect();
+        // Ear clipping is refused: a fan around a new corner in the middle.
+        let mut offered = Vec::new();
+        let mut refuse_first = |_: &Mesh, patch: &[[u32; 3]]| {
+            offered.push(patch.len());
+            offered.len() > 1
+        };
+        let fill = mesh
+            .fill(&rim, &mut HOLES_BUDGET.clone(), &mut refuse_first)
+            .unwrap();
+        assert_eq!(offered, [n - 2, n]);
+        assert_eq!((fill.len(), mesh.vertices.len()), (n, n + 1));
+        // Everything refused: the rim is too long for the last fan, so it
+        // stays open, and the corner in the middle is taken back.
+        let mut mesh = Mesh {
+            vertices: mesh.vertices[..n].to_vec(),
+            ..Mesh::default()
+        };
+        let fill = mesh.fill(
+            &rim,
+            &mut HOLES_BUDGET.clone(),
+            &mut |_: &Mesh, _: &[[u32; 3]]| false,
+        );
+        assert!(fill.is_none());
+        assert_eq!(mesh.vertices.len(), n);
+    }
+
+    #[test]
+    fn triangles_cut_through_each_other_only_when_they_cross() {
+        let mesh = Mesh {
+            vertices: vec![
+                [0.0, 0.0, 0.0],
+                [4.0, 0.0, 0.0],
+                [0.0, 4.0, 0.0],
+                // Standing upright through the first one.
+                [1.0, 1.0, -1.0],
+                [1.0, 1.0, 1.0],
+                [3.0, -1.0, 0.5],
+                // Above it, touching nothing.
+                [0.0, 0.0, 2.0],
+                // In its plane.
+                [4.0, 4.0, 0.0],
+            ],
+            ..Mesh::default()
+        };
+        let cut = |a: [u32; 3], b: [u32; 3]| mesh.pierces(a, b) || mesh.pierces(b, a);
+        assert!(cut([0, 1, 2], [3, 4, 5]));
+        // Sharing an edge, sharing a corner, lying in one plane, apart.
+        assert!(!cut([0, 1, 2], [0, 1, 6]));
+        assert!(!cut([0, 1, 2], [0, 6, 4]));
+        assert!(!cut([0, 1, 2], [1, 7, 2]));
+        assert!(!cut([0, 1, 2], [0, 7, 1]));
+        assert!(!cut([0, 1, 6], [6, 4, 2]));
     }
 
     #[test]
