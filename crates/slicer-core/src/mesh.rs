@@ -16,9 +16,60 @@ pub struct Mesh {
     /// triangle belongs to extruder 0, otherwise one entry per triangle.
     /// Read it through [`Mesh::extruder`], which tolerates both.
     pub extruders: Vec<u32>,
+    /// Seam painting of each triangle. Empty while no triangle is painted,
+    /// otherwise one entry per triangle (or fewer: the missing ones are
+    /// unpainted). Read it through [`Mesh::seam`], which tolerates both.
+    pub seams: Vec<SeamPaint>,
+}
+
+/// What the user painted on a triangle for the seams of the walls that
+/// pass it: the seam should go there, or must not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SeamPaint {
+    /// Not painted.
+    #[default]
+    None,
+    /// Seams go here where a wall passes.
+    Enforce,
+    /// Seams stay away from here.
+    Block,
 }
 
 impl Mesh {
+    /// Seam painting of triangle `index`.
+    pub fn seam(&self, index: usize) -> SeamPaint {
+        self.seams.get(index).copied().unwrap_or_default()
+    }
+
+    /// Paints triangle `index` for the seams.
+    pub fn set_seam(&mut self, index: usize, paint: SeamPaint) {
+        if paint == SeamPaint::None && self.seams.len() <= index {
+            return;
+        }
+        if self.seams.len() <= index {
+            self.seams.resize(index + 1, SeamPaint::None);
+        }
+        self.seams[index] = paint;
+    }
+
+    /// Whether some triangle is painted for the seams.
+    pub fn has_seam_paint(&self) -> bool {
+        self.seams.iter().any(|&paint| paint != SeamPaint::None)
+    }
+
+    /// Keeps the seam painting of the triangles whose entry in `keep` is
+    /// true, one entry per triangle before the removal.
+    pub(crate) fn retain_seams(&mut self, keep: impl Fn(usize) -> bool) {
+        if self.seams.is_empty() {
+            return;
+        }
+        let mut index = 0;
+        self.seams.retain(|_| {
+            index += 1;
+            keep(index - 1)
+        });
+    }
+
     /// Extruder that prints triangle `index`.
     pub fn extruder(&self, index: usize) -> u32 {
         self.extruders.get(index).copied().unwrap_or(0)
@@ -113,6 +164,7 @@ impl Mesh {
                 [3, 4, 7],
             ],
             extruders: Vec::new(),
+            seams: Vec::new(),
         }
     }
 
@@ -172,6 +224,11 @@ impl Mesh {
             self.extruders.resize(first, 0);
             self.extruders
                 .extend((0..other.triangles.len()).map(|i| other.extruder(i)));
+        }
+        if other.has_seam_paint() {
+            self.seams.resize(first, SeamPaint::None);
+            self.seams
+                .extend((0..other.triangles.len()).map(|i| other.seam(i)));
         }
     }
 
@@ -350,6 +407,9 @@ impl Mesh {
                 keep(&triangles[index - 1])
             });
         }
+        let triangles = std::mem::take(&mut self.triangles);
+        self.retain_seams(|i| keep(&triangles[i]));
+        self.triangles = triangles;
         self.triangles.retain(keep);
         let mut removed = before - self.triangles.len();
 
@@ -627,6 +687,47 @@ mod tests {
         let touching = Mesh::from_triangle_soup(&touching.to_triangle_soup());
         assert_eq!(touching.edge_defects(), (0, 1));
         assert_eq!(codes(&touching), ["mesh.non_manifold"]);
+    }
+
+    #[test]
+    fn seam_painting_follows_its_triangles() {
+        let mut cube = Mesh::cuboid(10.0, 10.0, 10.0);
+        assert!(!cube.has_seam_paint());
+        cube.set_seam(3, SeamPaint::None);
+        assert!(cube.seams.is_empty());
+        cube.set_seam(4, SeamPaint::Enforce);
+        assert_eq!(cube.seams.len(), 5);
+        assert_eq!(
+            (cube.seam(4), cube.seam(11)),
+            (SeamPaint::Enforce, SeamPaint::None)
+        );
+        // Merged after an unpainted mesh, the painting moves along.
+        let mut mesh = Mesh::cuboid(5.0, 5.0, 5.0);
+        mesh.merge(&cube);
+        assert_eq!(mesh.seam(16), SeamPaint::Enforce);
+        assert_eq!(mesh.seam(4), SeamPaint::None);
+        // Cut in half, both halves keep it on the front face.
+        let [lower, upper] = cube.cut(5.0);
+        for half in [lower, upper] {
+            let painted: Vec<usize> = (0..half.triangles.len())
+                .filter(|&i| half.seam(i) == SeamPaint::Enforce)
+                .collect();
+            assert!(!painted.is_empty());
+            for i in painted {
+                assert!(
+                    half.triangles[i]
+                        .iter()
+                        .all(|&v| half.vertices[v as usize][1] == 0.0)
+                );
+            }
+        }
+        // Removing a degenerate triangle before it keeps it in step.
+        let mut flat = Mesh::cuboid(10.0, 10.0, 10.0);
+        flat.vertices.push([0.0, 0.0, 0.0]);
+        flat.triangles.insert(0, [0, 8, 8]);
+        flat.set_seam(5, SeamPaint::Block);
+        assert_eq!(flat.remove_degenerate(1e-6), 1);
+        assert_eq!(flat.seam(4), SeamPaint::Block);
     }
 
     #[test]

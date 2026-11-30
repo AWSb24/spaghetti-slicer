@@ -214,7 +214,12 @@ pub(crate) fn build(
                 tower.push(index, e, &mut position, &mut paths);
             }
             for piece in work {
-                push_work(piece, &mut position, &mut paths);
+                push_work(
+                    piece,
+                    &mut position,
+                    &mut paths,
+                    &crate::seam_paint::NO_MARKS,
+                );
             }
             for path in &mut paths[start..] {
                 path.extruder = e;

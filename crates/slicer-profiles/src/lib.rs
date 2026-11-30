@@ -376,6 +376,12 @@ pub struct Settings {
     pub wall_order: WallOrder,
     /// Where the walls of a layer start and end.
     pub seam_position: SeamPosition,
+    /// Seams set by hand: points on the bed as `X,Y` in mm (the coordinates
+    /// of the G-code), separated by semicolons, such as `110,140;150,90`;
+    /// empty for none. Every wall loop starts at its point nearest to the
+    /// nearest of them, whatever `seam_position` says. Triangles of a model
+    /// painted to take the seam win over the points.
+    pub seam_points: String,
     /// Scarf joint seam: which closed wall loops start low and rise to the
     /// height of their layer over `seam_slope_min_length` with the flow
     /// growing in proportion to the height above the layer below, and at
@@ -968,6 +974,7 @@ impl Default for Settings {
             wall_loops: 2,
             wall_order: WallOrder::InnerOuter,
             seam_position: SeamPosition::Rear,
+            seam_points: String::new(),
             seam_slope_type: SeamSlopeType::None,
             seam_slope_start_height: 0.0,
             seam_slope_min_length: 20.0,
@@ -1362,6 +1369,7 @@ impl Settings {
         self.filament_colours()?;
         self.filament_types()?;
         self.filament_max_volumetric_speeds()?;
+        self.seam_point_list()?;
         self.flush_matrix()?;
         Ok(())
     }
@@ -1413,6 +1421,38 @@ impl Settings {
                 })?;
                 range(key, value, 0.0, 1000.0)?;
                 Ok(value)
+            })
+            .collect()
+    }
+
+    /// The points of `seam_points` as X and Y in mm; empty if none are
+    /// given. Each coordinate lies between -10000 and 10000.
+    pub fn seam_point_list(&self) -> Result<Vec<[f64; 2]>, SettingsError> {
+        let key = "seam_points";
+        if self.seam_points.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        self.seam_points
+            .split(';')
+            .map(|entry| {
+                let entry = entry.trim();
+                let coordinates: Vec<f64> = entry
+                    .split(',')
+                    .map(|c| c.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| {
+                        SettingsError::Parse(format!(
+                            "{key}: '{entry}' is not a point like 110,140"
+                        ))
+                    })?;
+                let [x, y] = coordinates[..] else {
+                    return Err(SettingsError::Parse(format!(
+                        "{key}: '{entry}' is not a point like 110,140"
+                    )));
+                };
+                range(key, x, -10000.0, 10000.0)?;
+                range(key, y, -10000.0, 10000.0)?;
+                Ok([x, y])
             })
             .collect()
     }

@@ -12,6 +12,7 @@ mod plate;
 pub mod preview;
 pub mod project;
 mod raft;
+mod seam_paint;
 mod sequential;
 mod support_volumes;
 mod tree;
@@ -41,6 +42,8 @@ use slicer_profiles::{
     BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
     SupportStyle, WallOrder,
 };
+
+use seam_paint::{NO_MARKS, SeamMarks};
 
 /// Difference in Y below which two points count as equally far back when
 /// placing the seam, in millimetres.
@@ -970,6 +973,14 @@ pub fn generate_plate_with_own_settings(
         .collect();
     progress.start(Step::Cutting, 1);
     let slices = slice_mesh_reporting(&mesh, &cut_heights, diagnostics);
+    // Where painting and seam points put the seams on every layer.
+    let seam_marks = seam_paint::layer_marks(
+        &mesh,
+        &cut_heights,
+        &heights,
+        &plate_settings.seam_point_list().unwrap_or_default(),
+        f64::from(settings.wall_loops + 1) * settings.line_width,
+    );
     // The negative volumes are cut out first, so everything below sees the
     // objects with their holes.
     let cuts = negatives::cuts(objects, negative_list, placement, shift, &cut_heights);
@@ -1382,8 +1393,9 @@ pub fn generate_plate_with_own_settings(
                 if let Some(tower) = &tower {
                     tower.push(raft_count + index, e, &mut position, &mut paths);
                 }
+                let marks = seam_marks.get(index).unwrap_or(&NO_MARKS);
                 for piece in work {
-                    push_work(piece, &mut position, &mut paths);
+                    push_work(piece, &mut position, &mut paths, marks);
                 }
                 for path in &mut paths[start..] {
                     path.extruder = e;
@@ -1743,14 +1755,20 @@ fn with_extruder(mesh: &Mesh, extruder: u32) -> Mesh {
             .map(|i| mesh.triangles[i])
             .collect(),
         extruders: Vec::new(),
+        seams: Vec::new(),
     }
 }
 
-/// Puts one piece of geometry in printing order and appends it to `paths`.
-fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>) {
+/// Puts one piece of geometry in printing order and appends it to `paths`;
+/// wall loops start where `marks` and their seam position say.
+fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>, marks: &SeamMarks) {
     match piece {
         Work::Loops(loops, kind, min_length, seam) => {
-            push_loops(loops, kind, min_length, seam, position, paths);
+            let marks = match kind {
+                PathKind::OuterWall | PathKind::InnerWall => marks,
+                _ => &NO_MARKS,
+            };
+            push_loops(loops, kind, min_length, seam, marks, position, paths);
         }
         Work::Lines(lines, kind, join_distance) => {
             push_lines(lines, kind, join_distance, position, paths);
@@ -1762,7 +1780,7 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>) {
         Work::Combined(pieces, height) => {
             let start = paths.len();
             for piece in pieces {
-                push_work(piece, position, paths);
+                push_work(piece, position, paths, marks);
             }
             for path in &mut paths[start..] {
                 path.height = Some(height);
@@ -1771,7 +1789,7 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>) {
         Work::Widths(pieces, widths) => {
             let start = paths.len();
             for piece in pieces {
-                push_work(piece, position, paths);
+                push_work(piece, position, paths, marks);
             }
             for path in &mut paths[start..] {
                 if path.width.is_none() {
@@ -1814,6 +1832,7 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>) {
                     kind,
                     min_length,
                     SeamPosition::Nearest,
+                    &NO_MARKS,
                     position,
                     paths,
                 );
@@ -1991,7 +2010,15 @@ impl PrimeTower {
         if share == 0 {
             let outline = contours(&polygon::offset(&self.footprint, -0.5 * width));
             let kind = PathKind::PrimeTower;
-            push_loops(outline, kind, width, SeamPosition::Nearest, position, paths);
+            push_loops(
+                outline,
+                kind,
+                width,
+                SeamPosition::Nearest,
+                &NO_MARKS,
+                position,
+                paths,
+            );
         }
         if let Some(Some(lines)) = self.purges.get(index) {
             let line = lines.get(share).cloned().unwrap_or_default();
@@ -4799,12 +4826,14 @@ fn corners(points: &[Point], reach: f64) -> Vec<f64> {
 
 /// Appends closed loops, always continuing with the loop whose nearest
 /// vertex is closest to the current position. Where a loop starts is up to
-/// `seam`; loops shorter than the line `width` are dropped.
+/// `seam`, among the points that `marks` (painting and seam points) leave;
+/// loops shorter than the line `width` are dropped.
 fn push_loops(
     mut loops: Vec<Contour>,
     kind: PathKind,
     width: f64,
     seam: SeamPosition,
+    marks: &SeamMarks,
     position: &mut Point,
     paths: &mut Vec<Path>,
 ) {
@@ -4820,30 +4849,53 @@ fn push_loops(
             }
         }
         let mut points = loops.swap_remove(best.0);
-        let start = match seam {
-            SeamPosition::Rear => rearmost(&points, |_| true),
+        // Painting and seam points may add points to the loop and leave
+        // only some to the seam.
+        let restriction = seam_paint::restrict(marks, &mut points, width);
+        let ok = |j: usize| restriction.as_ref().is_none_or(|r| r.allowed[j]);
+        let mut start = match seam {
+            SeamPosition::Rear => rearmost(&points, ok),
             SeamPosition::Corner => {
                 // Inward corners hide the seam best, so they win over any
                 // outward corner; among the sharpest of one kind, the rearmost.
                 let turn = corners(&points, SEAM_CORNER_REACH * width);
-                let inward = turn.iter().map(|t| -t).fold(0.0, f64::max);
+                let sharpest_of = |side: f64| {
+                    (0..points.len())
+                        .filter(|&j| ok(j))
+                        .map(|j| side * turn[j])
+                        .fold(0.0, f64::max)
+                };
+                let inward = sharpest_of(-1.0);
                 let (side, sharpest) = if inward >= MIN_SEAM_CORNER {
                     (-1.0, inward)
                 } else {
-                    (1.0, turn.iter().copied().fold(0.0, f64::max))
+                    (1.0, sharpest_of(1.0))
                 };
                 if sharpest < MIN_SEAM_CORNER {
-                    rearmost(&points, |_| true)
+                    rearmost(&points, ok)
                 } else {
                     rearmost(&points, |j| {
-                        side * turn[j] >= sharpest - SEAM_CORNER_TOLERANCE
+                        ok(j) && side * turn[j] >= sharpest - SEAM_CORNER_TOLERANCE
                     })
                 }
             }
+            SeamPosition::Nearest if restriction.is_some() => (0..points.len())
+                .filter(|&j| ok(j))
+                .fold(None, |nearest: Option<usize>, j| match nearest {
+                    Some(n) if distance(*position, points[n]) <= distance(*position, points[j]) => {
+                        nearest
+                    }
+                    _ => Some(j),
+                })
+                .unwrap_or(0),
             SeamPosition::Nearest => best.1,
-            // The loop starts where `region_work` turned it to.
-            SeamPosition::Random => 0,
+            // The loop starts where `region_work` turned it to, or at the
+            // first point after that the marks leave.
+            SeamPosition::Random => (0..points.len()).find(|&j| ok(j)).unwrap_or(0),
         };
+        if let Some(restriction) = &restriction {
+            start = restriction.finish(&mut points, start);
+        }
         points.rotate_left(start);
         let path = Path {
             kind,
@@ -4972,6 +5024,7 @@ fn push_centred(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
     use super::*;
+    use slicer_core::SeamPaint;
     use slicer_profiles::SurfacePattern;
 
     fn extruded_length(layer: &Layer, kind: PathKind) -> f64 {
@@ -5634,6 +5687,118 @@ mod tests {
                 let in_hole = (mid[0] - 110.0).abs() < 5.0 && (mid[1] - 110.0).abs() < 5.0;
                 assert!(!in_hole, "infill crosses the hole at {mid:?}");
             }
+        }
+    }
+
+    /// Where the outer and inner walls of `mesh` start on every layer.
+    fn wall_starts(mesh: &Mesh, settings: &Settings) -> Vec<(PathKind, Point)> {
+        let toolpaths = generate(mesh, settings).unwrap();
+        toolpaths
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.paths)
+            .filter(|path| matches!(path.kind, PathKind::OuterWall | PathKind::InnerWall))
+            .map(|path| (path.kind, path.points[0]))
+            .collect()
+    }
+
+    #[test]
+    fn painted_seams_go_where_painted() {
+        // A cube from 100 to 120 on the bed; triangles 4 and 5 are its front
+        // face (Y 100), 8 and 9 its rear face (Y 120).
+        let mut settings = Settings::default();
+        settings.skirt_loops = 0;
+        let plain = Mesh::cuboid(20.0, 20.0, 4.0);
+        let rear = wall_starts(&plain, &settings);
+        assert!(rear.iter().all(|(_, p)| p[1] > 118.0), "{rear:?}");
+
+        // Painted to take the seam at the front: every wall starts there.
+        let mut front = plain.clone();
+        front.set_seam(4, SeamPaint::Enforce);
+        front.set_seam(5, SeamPaint::Enforce);
+        for seam in [
+            SeamPosition::Rear,
+            SeamPosition::Corner,
+            SeamPosition::Nearest,
+            SeamPosition::Random,
+        ] {
+            settings.seam_position = seam;
+            let starts = wall_starts(&front, &settings);
+            assert_eq!(starts.len(), rear.len());
+            assert!(
+                starts.iter().all(|(_, p)| p[1] < 102.0),
+                "{seam:?}: {starts:?}"
+            );
+        }
+
+        // Painted to keep it off the rear: the walls start at the front.
+        settings.seam_position = SeamPosition::Rear;
+        let mut blocked = plain.clone();
+        blocked.set_seam(8, SeamPaint::Block);
+        blocked.set_seam(9, SeamPaint::Block);
+        let starts = wall_starts(&blocked, &settings);
+        assert!(starts.iter().all(|(_, p)| p[1] < 102.0), "{starts:?}");
+        // Painted to take it on the right side and keep it off the rear:
+        // the walls start on the right side, short of the rear corner.
+        let mut both = blocked.clone();
+        both.set_seam(6, SeamPaint::Enforce);
+        both.set_seam(7, SeamPaint::Enforce);
+        let starts = wall_starts(&both, &settings);
+        assert!(
+            starts.iter().all(|(_, p)| p[0] > 118.5 && p[1] < 119.5),
+            "{starts:?}"
+        );
+    }
+
+    #[test]
+    fn seam_points_set_the_seam_by_hand() {
+        let mut settings = Settings::default();
+        settings.skirt_loops = 0;
+        let cube = Mesh::cuboid(20.0, 20.0, 4.0);
+        let plain = wall_starts(&cube, &settings);
+        // The middle of the right side, where the loops have no point.
+        settings.seam_points = "121,110; 0,0".into();
+        settings.validate().unwrap();
+        let starts = wall_starts(&cube, &settings);
+        assert_eq!(starts.len(), plain.len());
+        for (kind, p) in &starts {
+            assert!((p[1] - 110.0).abs() < 1e-6, "{kind:?} {p:?}");
+            if *kind == PathKind::OuterWall {
+                assert!((p[0] - 119.775).abs() < 0.01, "{p:?}");
+            }
+        }
+        // The point added for the seam is the only new one.
+        let toolpaths = generate(&cube, &settings).unwrap();
+        let count = |t: &Toolpaths| -> usize {
+            t.layers
+                .iter()
+                .flat_map(|l| &l.paths)
+                .filter(|p| p.kind == PathKind::OuterWall)
+                .map(|p| p.points.len())
+                .sum()
+        };
+        let before = generate(
+            &cube,
+            &Settings {
+                seam_points: String::new(),
+                ..settings.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(count(&toolpaths), count(&before) + plain.len() / 2);
+        // Painting to take the seam wins over the points.
+        let mut front = cube.clone();
+        front.set_seam(4, SeamPaint::Enforce);
+        front.set_seam(5, SeamPaint::Enforce);
+        assert!(
+            wall_starts(&front, &settings)
+                .iter()
+                .all(|(_, p)| p[1] < 102.0)
+        );
+
+        for bad in ["110", "1,2,3", "a,b", "1,2;", "20000,1"] {
+            settings.seam_points = bad.into();
+            assert!(settings.validate().is_err(), "{bad}");
         }
     }
 
@@ -6918,7 +7083,7 @@ mod tests {
             let mut paths = Vec::new();
             let mut position = [0.0, 0.0];
             let work = Work::Islands(islands, PathKind::Support, 0.1, retraction);
-            push_work(work, &mut position, &mut paths);
+            push_work(work, &mut position, &mut paths, &NO_MARKS);
             paths
                 .iter()
                 .map(|path| path.points[0][0].floor() as i32 / 4)

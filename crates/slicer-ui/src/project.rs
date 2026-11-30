@@ -419,6 +419,7 @@ mod tests {
                 [3, 4, 7],
             ],
             extruders: Vec::new(),
+            seams: Vec::new(),
         };
         Model::from_mesh(name, mesh).unwrap()
     }

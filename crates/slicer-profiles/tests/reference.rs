@@ -105,6 +105,10 @@ fn settings_reference_is_current() {
                 | "support_soluble"
                 | "draft_shield" =>"`true`, `false`".to_string(),
                 "thumbnails" => "sizes like `48x48,300x300`, empty for none".to_string(),
+                "seam_points" => {
+                    "points like `110,140;150,90`, X and Y from -10000 to 10000, empty for none"
+                        .to_string()
+                }
                 "filament_colours" => {
                     "colours like `#FF8000,#202020`, one per extruder, empty for none".to_string()
                 }

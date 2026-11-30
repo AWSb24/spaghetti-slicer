@@ -250,6 +250,7 @@ impl Mesh {
     /// Keeps the triangles whose entry in `keep` is true, with their
     /// extruders.
     fn retain_triangles(&mut self, keep: &[bool]) {
+        self.retain_seams(|i| keep[i]);
         let mut index = 0;
         self.triangles.retain(|_| {
             index += 1;
@@ -1317,6 +1318,7 @@ mod tests {
             vertices,
             triangles,
             extruders: Vec::new(),
+            seams: Vec::new(),
         }
     }
 
@@ -1519,6 +1521,7 @@ mod tests {
             vertices,
             triangles: (0..n).map(|k| [0, k + 1, (k + 1) % n + 1]).collect(),
             extruders: Vec::new(),
+            seams: Vec::new(),
         };
         let repair = fan.repair(1e-6);
         assert_eq!((repair.holes, repair.open_edges), (0, 70));
