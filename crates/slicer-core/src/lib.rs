@@ -4,6 +4,7 @@
 
 mod cut;
 pub mod diagnostics;
+pub mod medial;
 pub mod mesh;
 pub mod parallel;
 pub mod png;
