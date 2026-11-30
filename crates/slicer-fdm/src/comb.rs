@@ -14,7 +14,11 @@
 //! island the same way. A hop goes straight from a corner of one island
 //! to the nearest point of the other one, or bends once round a corner of
 //! an island in the way; of the hops tried, the shortest whole travel
-//! wins.
+//! wins. Where every such hop is blocked, the hop bends as often as needed
+//! round the corners of the islands in the way: the shortest path through
+//! the corners that see each other (a visibility graph), with a fixed
+//! number of corners tried. A hop keeps half its clearance from every
+//! island it passes, so it does not run along or graze their edges.
 
 use slicer_core::Point;
 use slicer_core::polygon::{self, Contour, Shape, Shapes, distance};
@@ -39,6 +43,15 @@ const HOP_INSET: f64 = 0.01;
 /// At most this many hops are tried for one travel, the most promising
 /// first.
 const MAX_HOPS: usize = 64;
+
+/// At most this many corners of islands in the way are tried for a hop
+/// that bends more than once, those nearest to the straight way first.
+// ponytail: a hop that needs a corner farther out than these goes straight.
+const MAX_BENDS: usize = 48;
+
+/// At most this many corners of the island a hop leaves, and of the one it
+/// lands on, are tried for a hop that bends more than once.
+const MAX_ENDS: usize = 16;
 
 /// A travel from `from` to `to` that keeps inside `region` where it can
 /// (see the module documentation): its corners, and whether it stays
@@ -130,9 +143,8 @@ fn within(shape: &Shape, from: Point, to: Point) -> Option<Vec<Point>> {
 /// one, or bend once, at a corner of another island that the straight
 /// line crosses, `clearance` outside it, between the nearest points of `a`
 /// and `b` to that corner or between the points where the straight line
-/// leaves `a` and enters `b`.
-// ponytail: a hop bends at most once; where that is not enough, the travel
-// goes straight.
+/// leaves `a` and enters `b`. Where all of these are blocked, a hop that
+/// bends more often ([`bends`]).
 fn hop(
     region: &Shapes,
     a: usize,
@@ -212,7 +224,7 @@ fn hop(
         if best.as_ref().is_some_and(|best| bound >= best.0) {
             break;
         }
-        let Some(corners) = over(region, a, b, from, &air, to) else {
+        let Some(corners) = over(region, (a, b), from, &air, to, clearance / 2.0) else {
             continue;
         };
         let total = length(from, &corners, to);
@@ -220,21 +232,175 @@ fn hop(
             best = Some((total, corners));
         }
     }
-    let (_, corners) = best?;
+    let corners = match best {
+        Some((_, corners)) => corners,
+        // Every hop that bends once at most is blocked: one with more bends.
+        None => bends(region, (a, b), from, to, clearance)?,
+    };
     short_enough(from, &corners, to).then_some(corners)
+}
+
+/// The corners of the shortest travel from `from` in island `a` of
+/// `region` to `to` in island `b` that hops over open air once, bending
+/// round the corners of the islands in the way (`clearance` outside them)
+/// as often as needed: a shortest path (A*) through the graph of those
+/// corners that see each other, starting inside `a` at `from` or a corner
+/// of `a` (reached round inside `a`), ending inside `b` likewise. Only the
+/// [`MAX_BENDS`] corners and the [`MAX_ENDS`] corners of `a` and `b`
+/// nearest to the way are tried, and only those within the detour limit
+/// ([`short_enough`]). Each leg keeps half the `clearance` from the
+/// islands it passes. `None` if there is no such travel.
+fn bends(
+    region: &Shapes,
+    (a, b): (usize, usize),
+    from: Point,
+    to: Point,
+    clearance: f64,
+) -> Option<Vec<Point>> {
+    let keep = clearance / 2.0;
+    let limit = DETOUR_FACTOR * distance(from, to) + DETOUR_ALLOWANCE;
+    // Every corner of a travel within the limit lies in this ellipse; the
+    // nearest to the straight way are the most promising.
+    let detour = |p: Point| distance(from, p) + distance(p, to);
+    let nearest_first = |points: &mut Vec<Point>, most: usize| {
+        points.retain(|&p| detour(p) <= limit);
+        points.sort_by(|p, q| detour(*p).total_cmp(&detour(*q)));
+        points.truncate(most);
+    };
+    // Corners just inside island `s`, where a hop leaves or lands.
+    let ends_of = |s: usize| {
+        let mut points: Vec<Point> = region[s]
+            .iter()
+            .flat_map(|contour| corners_out(contour, -HOP_INSET))
+            .filter(|&p| inside(&region[s], p))
+            .collect();
+        nearest_first(&mut points, MAX_ENDS);
+        points
+    };
+    // Where a hop leaves, with the way inside `a` to it, and where it lands,
+    // with the way inside `b` from it.
+    let mut starts = vec![(from, Vec::new())];
+    starts.extend(
+        ends_of(a)
+            .into_iter()
+            .filter_map(|p| Some((p, within(&region[a], from, p)?))),
+    );
+    let mut lands = vec![(to, Vec::new())];
+    lands.extend(
+        ends_of(b)
+            .into_iter()
+            .filter_map(|p| Some((p, within(&region[b], p, to)?))),
+    );
+    // Corners of the other islands, pushed out into the open.
+    let mut corners: Vec<Point> = Vec::new();
+    for (s, shape) in region.iter().enumerate() {
+        if s == a || s == b {
+            continue;
+        }
+        for contour in shape {
+            corners.extend(corners_out(contour, clearance));
+        }
+    }
+    nearest_first(&mut corners, 4 * MAX_BENDS);
+    corners.retain(|&p| {
+        region.iter().enumerate().all(|(s, shape)| {
+            !inside(shape, p) && (s == a || s == b || clear_of(shape, p, p, keep))
+        })
+    });
+    corners.truncate(MAX_BENDS);
+    // The graph: starts, then corners, then landings.
+    let (ns, nc) = (starts.len(), corners.len());
+    let points: Vec<Point> = starts
+        .iter()
+        .map(|s| s.0)
+        .chain(corners.iter().copied())
+        .chain(lands.iter().map(|l| l.0))
+        .collect();
+    let n = points.len();
+    let start_cost = |i: usize| length(from, &starts[i].1, starts[i].0);
+    let land_cost = |j: usize| length(lands[j].0, &lands[j].1, to);
+    // What is left from a node to `to`: exact from a landing, a lower
+    // bound from any other node.
+    let rest = |i: usize| {
+        if i >= ns + nc {
+            land_cost(i - ns - nc)
+        } else {
+            distance(points[i], to)
+        }
+    };
+    // Whether the leg from node `i` to node `j` hops as it should: out of
+    // `a` once if it starts there, into `b` once if it lands there, no other
+    // edge of theirs, and `keep` away from every other island.
+    let leg = |i: usize, j: usize| {
+        let (p, q) = (points[i], points[j]);
+        let (leaves, lands_in) = (i < ns, j >= ns + nc);
+        let count = |s: usize| -> usize { region[s].iter().map(|c| crossings(p, q, c)).sum() };
+        let fine = if a == b {
+            count(a) == usize::from(leaves) + usize::from(lands_in)
+        } else {
+            count(a) == usize::from(leaves) && count(b) == usize::from(lands_in)
+        };
+        fine && region
+            .iter()
+            .enumerate()
+            .all(|(s, shape)| s == a || s == b || clear_of(shape, p, q, keep))
+    };
+    // A*: the travel so far, and the node it came from.
+    let mut cost = vec![f64::INFINITY; n];
+    let mut came: Vec<Option<usize>> = vec![None; n];
+    let mut done = vec![false; n];
+    for (i, c) in cost.iter_mut().enumerate().take(ns) {
+        *c = start_cost(i);
+    }
+    let end = loop {
+        let next = (0..n)
+            .filter(|&i| !done[i] && cost[i].is_finite())
+            .min_by(|&i, &j| (cost[i] + rest(i)).total_cmp(&(cost[j] + rest(j))))?;
+        if cost[next] + rest(next) > limit {
+            return None;
+        }
+        if next >= ns + nc {
+            break next;
+        }
+        done[next] = true;
+        for j in ns..n {
+            let through = cost[next] + distance(points[next], points[j]);
+            if !done[j] && through < cost[j] && through + rest(j) <= limit && leg(next, j) {
+                cost[j] = through;
+                came[j] = Some(next);
+            }
+        }
+    };
+    // Back from the landing to the start.
+    let mut nodes = vec![end];
+    while let Some(i) = came[nodes[nodes.len() - 1]] {
+        nodes.push(i);
+    }
+    nodes.reverse();
+    let (first, last) = (nodes[0], end - ns - nc);
+    let mut way = starts[first].1.clone();
+    for &i in &nodes {
+        let p = points[i];
+        if p != from && p != to {
+            way.push(p);
+        }
+    }
+    way.extend_from_slice(&lands[last].1);
+    Some(way)
 }
 
 /// The corners of a travel from `from` inside island `a` of `region` over
 /// the hop `air` (its corners, from the edge of `a` to the edge of island
 /// `b`) to `to` inside `b`: `None` unless the hop lies in the open between
-/// its ends and there are ways inside the islands to and from it.
+/// its ends, `keep` away from every other island, and there are ways
+/// inside the islands to and from it.
 fn over(
     region: &Shapes,
-    a: usize,
-    b: usize,
+    (a, b): (usize, usize),
     from: Point,
     air: &[Point],
     to: Point,
+    keep: f64,
 ) -> Option<Vec<Point>> {
     // `p` moved by `by` towards `q`.
     let toward = |p: Point, q: Point, by: f64| {
@@ -245,7 +411,7 @@ fn over(
     for leg in air.windows(2) {
         let start = toward(leg[0], leg[1], HOP_INSET)?;
         let end = toward(leg[1], leg[0], HOP_INSET)?;
-        if !in_the_open(region, start, end) {
+        if !in_the_open(region, [a, b], start, end, keep) {
             return None;
         }
     }
@@ -261,11 +427,73 @@ fn over(
 }
 
 /// Whether the straight line from `p` to `q` lies outside every island of
-/// `region`, crossing no edge.
-fn in_the_open(region: &Shapes, p: Point, q: Point) -> bool {
-    region
-        .iter()
-        .all(|shape| !inside(shape, p) && shape.iter().all(|contour| crossings(p, q, contour) == 0))
+/// `region`: it touches no edge of the islands `ends` (those the hop
+/// leaves and lands on) and keeps `keep` from the edges of all others.
+fn in_the_open(region: &Shapes, ends: [usize; 2], p: Point, q: Point, keep: f64) -> bool {
+    region.iter().enumerate().all(|(s, shape)| {
+        if ends.contains(&s) {
+            !inside(shape, p)
+                && shape
+                    .iter()
+                    .flat_map(edges)
+                    .all(|(a, b)| segment_distance(p, q, a, b) > 0.0)
+        } else {
+            clear_of(shape, p, q, keep)
+        }
+    })
+}
+
+/// Whether the straight line from `p` to `q` lies outside `shape` and
+/// keeps at least `keep` from its edges.
+fn clear_of(shape: &Shape, p: Point, q: Point, keep: f64) -> bool {
+    let low = [p[0].min(q[0]) - keep, p[1].min(q[1]) - keep];
+    let high = [p[0].max(q[0]) + keep, p[1].max(q[1]) + keep];
+    !inside(shape, p)
+        && shape.iter().flat_map(edges).all(|(a, b)| {
+            // Edges whose box lies away from that of the line are far.
+            a[0].max(b[0]) < low[0]
+                || a[0].min(b[0]) > high[0]
+                || a[1].max(b[1]) < low[1]
+                || a[1].min(b[1]) > high[1]
+                || segment_distance(p, q, a, b) >= keep
+        })
+}
+
+/// The edges of `contour`, each from one corner to the next.
+fn edges(contour: &Contour) -> impl Iterator<Item = (Point, Point)> + '_ {
+    let n = contour.len();
+    (0..n).map(move |i| (contour[i], contour[(i + 1) % n]))
+}
+
+/// The distance between the segments `p`–`q` and `a`–`b`: 0 where they
+/// cross or touch.
+fn segment_distance(p: Point, q: Point, a: Point, b: Point) -> f64 {
+    let side = |o: Point, u: Point, v: Point| {
+        (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0])
+    };
+    let (d1, d2) = (side(p, q, a), side(p, q, b));
+    let (d3, d4) = (side(a, b, p), side(a, b, q));
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    {
+        return 0.0;
+    }
+    point_to_segment(a, p, q)
+        .min(point_to_segment(b, p, q))
+        .min(point_to_segment(p, a, b))
+        .min(point_to_segment(q, a, b))
+}
+
+/// The distance of `point` from the segment `a`–`b`.
+fn point_to_segment(point: Point, a: Point, b: Point) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length2 = dx * dx + dy * dy;
+    let t = if length2 > 0.0 {
+        (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(point, [a[0] + t * dx, a[1] + t * dy])
 }
 
 /// The corners of `contour`, thinned out, each moved by `by` away from the
@@ -503,8 +731,104 @@ mod tests {
         assert_eq!(edges_crossed(&region, to, &back, from), 2);
         assert!((length(to, &back, from) - travelled).abs() < 1e-6);
         // Pin C, taller than A and B, blocks every hop between them that
-        // bends once at most: straight.
-        assert_eq!(route(&region, [10.0, 20.0], [30.0, 20.0], 0.5), None);
+        // bends once at most. The hop bends twice, round the two lower
+        // corners of C, half a millimetre out.
+        let (from, to) = ([10.0, 20.0], [30.0, 20.0]);
+        let (corners, inside) = route(&region, from, to, 0.5).unwrap();
+        assert!(!inside);
+        assert_eq!(edges_crossed(&region, from, &corners, to), 2);
+        let out = 0.5 / 2.0_f64.sqrt();
+        assert_eq!(corners.len(), 2, "{corners:?}");
+        assert!(distance(corners[0], [18.0 - out, 17.0 - out]) < 1e-9);
+        assert!(distance(corners[1], [22.0 + out, 17.0 - out]) < 1e-9);
+    }
+
+    /// The least distance between the travel from `from` over `corners` to
+    /// `to` and the edges of `shape`.
+    fn closest(shape: &Shape, from: Point, corners: &[Point], to: Point) -> f64 {
+        let mut all = vec![from];
+        all.extend_from_slice(corners);
+        all.push(to);
+        let mut least = f64::INFINITY;
+        for w in all.windows(2) {
+            for contour in shape {
+                for (a, b) in edges(contour) {
+                    least = least.min(segment_distance(w[0], w[1], a, b));
+                }
+            }
+        }
+        least
+    }
+
+    #[test]
+    fn hops_keep_clear_of_islands_they_pass() {
+        // Two pins with a wall between them whose top lies a hundredth of
+        // a millimetre below the line between the pins' top corners.
+        let region = vec![
+            vec![square(0.0, 0.0, 4.0, 4.0)],
+            vec![square(6.0, -3.0, 8.0, 3.99)],
+            vec![square(10.0, 0.0, 14.0, 4.0)],
+        ];
+        let (from, to) = ([2.0, 2.0], [12.0, 2.0]);
+        let (corners, inside) = route(&region, from, to, 0.5).unwrap();
+        assert!(!inside);
+        // Not straight from corner to corner, grazing the wall, but over it
+        // with half the clearance at least.
+        let least = closest(&region[1], from, &corners, to);
+        assert!(least >= 0.25 - 1e-9, "{least} {corners:?}");
+        assert_eq!(edges_crossed(&region, from, &corners, to), 2);
+    }
+
+    #[test]
+    fn hops_between_round_pins_in_tight_gaps_stay_clear() {
+        // A square tube with nine round pins in its hole, 1.6 mm apart.
+        let circle = |x: f64, y: f64| -> Contour {
+            (0..24)
+                .map(|k| {
+                    let angle = f64::from(k) * std::f64::consts::PI / 12.0;
+                    [x + 3.2 * angle.cos(), y + 3.2 * angle.sin()]
+                })
+                .collect()
+        };
+        let mut hole = square(4.0, 4.0, 36.0, 36.0);
+        hole.reverse();
+        let mut region = vec![vec![square(0.0, 0.0, 40.0, 40.0), hole]];
+        let mut centres = Vec::new();
+        for y in [12.0, 20.0, 28.0] {
+            for x in [12.0, 20.0, 28.0] {
+                region.push(vec![circle(x, y)]);
+                centres.push([x, y]);
+            }
+        }
+        // Every pin to every other one, and the tube to every pin.
+        let mut travels = Vec::new();
+        for (i, &p) in centres.iter().enumerate() {
+            travels.push(([2.0, 2.0 + 4.0 * i as f64], p, 0));
+            for (j, &q) in centres.iter().enumerate() {
+                if i != j {
+                    travels.push((p, q, i + 1));
+                }
+            }
+        }
+        let clearance = 0.45;
+        for (from, to, start) in travels {
+            let land = region.iter().position(|s| inside(s, to)).unwrap();
+            let corners = match route(&region, from, to, clearance) {
+                Some((corners, _)) => corners,
+                None => Vec::new(),
+            };
+            // No pin the travel does not start or end on comes nearer than
+            // half the clearance, so it stays off its outline.
+            for (s, shape) in region.iter().enumerate() {
+                if s != start && s != land {
+                    let least = closest(shape, from, &corners, to);
+                    assert!(
+                        least >= clearance / 2.0 - 1e-9,
+                        "{from:?} {to:?} {corners:?} passes {s} at {least}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
