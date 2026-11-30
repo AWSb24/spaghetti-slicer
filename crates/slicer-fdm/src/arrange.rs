@@ -1963,6 +1963,37 @@ mod tests {
     }
 
     #[test]
+    fn gears_nest_no_wider_than_their_hulls() {
+        // Six 12-tooth gears: arranged by their exact outlines they take no
+        // more room than by their hulls, keep the gap, and come out the
+        // same every time.
+        let gear = primitives::extrude(
+            &primitives::gear_contour(12, 20.0, 4.0),
+            [0.0, 0.0],
+            5.0,
+            1,
+            0.0,
+        );
+        let bed = |nonconvex: bool| Settings {
+            bed_size_x: 120.0,
+            bed_size_y: 220.0,
+            arrange_outlines: !nonconvex,
+            arrange_nonconvex: nonconvex,
+            ..Settings::default()
+        };
+        let objects = vec![gear; 6];
+        let mut hulls = objects.clone();
+        arrange_objects(&mut hulls, &bed(false), ARRANGE_GAP);
+        let mut nested = objects.clone();
+        arrange_objects(&mut nested, &bed(true), ARRANGE_GAP);
+        assert_nested(&nested, &bed(true), ARRANGE_GAP);
+        assert!(rectangle(&nested) <= rectangle(&hulls) + 1e-6);
+        let mut again = objects;
+        arrange_objects(&mut again, &bed(true), ARRANGE_GAP);
+        assert_eq!(nested, again);
+    }
+
+    #[test]
     fn a_small_part_stands_in_a_u() {
         let settings = Settings {
             arrange_nonconvex: true,
