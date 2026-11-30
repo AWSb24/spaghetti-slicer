@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use slicer_core::{Diagnose, Diagnostic};
 use slicer_profiles::{SETTINGS_INFO, SettingInfo, Settings, SettingsError};
 
-use crate::settings::{CommonSettings, parse_overrides};
+use crate::settings::CommonSettings;
 
 /// A tab of process settings: its name and its groups, each a name and
 /// the keys in it.
@@ -479,20 +479,9 @@ fn build(
     overrides: &str,
     edits: &BTreeMap<String, String>,
 ) -> Result<Settings, Diagnostic> {
-    let mut settings = base.clone();
-    common.apply(&mut settings);
-    let overrides = parse_overrides(overrides)?;
-    // A later value of the same key wins.
-    let values = overrides
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .chain(
-            edits
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        );
-    settings.set_all(values).map_err(|e| e.diagnostic())?;
-    Ok(settings)
+    // Shared with the command line tool and the server, which slice
+    // project files with these settings.
+    slicer_fdm::project::build_edited(base, common, overrides, edits)
 }
 
 #[cfg(test)]

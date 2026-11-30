@@ -4,11 +4,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use slicer_core::{Diagnose, Diagnostic, Diagnostics, Mesh};
-use slicer_fdm::{MAX_NEGATIVES, MAX_SUPPORT_VOLUMES, Modifier, SupportVolume, Toolpaths};
+use slicer_core::{Diagnostic, Diagnostics, Mesh};
+use slicer_fdm::project::PlacedObject;
+use slicer_fdm::{Modifier, SupportVolume, Toolpaths};
 use slicer_profiles::Settings;
 
 pub use slicer_fdm::HeightRange;
+// The parts of the plate that slicing a project needs live in
+// `slicer_fdm::project`, shared with the command line tool and the server.
+pub use slicer_fdm::project::{
+    Mat3, MeshTransform, Part, Placement, PlateOwnSettings, Volume, VolumeKind, bed_center,
+    bounds_2d, check_values,
+};
 
 /// Steps that can be undone.
 const UNDO_STEPS: usize = 100;
@@ -22,9 +29,6 @@ const EDGE_TOLERANCE: f64 = 1e-6;
 
 /// Smallest and largest scale factor the plate accepts.
 pub const SCALE_RANGE: (f64, f64) = (0.01, 100.0);
-
-/// A linear map of 3D points, by rows.
-pub type Mat3 = [[f64; 3]; 3];
 
 /// How far below the lowest point a vertex may lie and still touch the bed,
 /// in millimetres, when choosing an orientation.
@@ -51,10 +55,8 @@ pub struct Model {
 impl Model {
     /// Prepares a mesh for the plate. Fails if the mesh has no triangles.
     pub fn from_mesh(name: impl Into<String>, mut mesh: Mesh) -> Result<Self, Diagnostic> {
-        let (min, max) = mesh
-            .bounds()
+        let size = slicer_fdm::project::center_on_axis(&mut mesh)
             .ok_or_else(|| Diagnostic::error("ui.empty_model", "the model contains no geometry"))?;
-        mesh.translate([-(min[0] + max[0]) / 2.0, -(min[1] + max[1]) / 2.0, -min[2]]);
         let used = mesh
             .triangles
             .iter()
@@ -65,7 +67,7 @@ impl Model {
         Ok(Self {
             name: name.into(),
             hull,
-            size: [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
+            size,
             mesh,
         })
     }
@@ -215,16 +217,6 @@ fn det(m: Mat3) -> f64 {
     dot3(m[0], cross3(m[1], m[2]))
 }
 
-fn rotation_x(angle: f64) -> Mat3 {
-    let (sin, cos) = angle.sin_cos();
-    [[1.0, 0.0, 0.0], [0.0, cos, -sin], [0.0, sin, cos]]
-}
-
-fn rotation_y(angle: f64) -> Mat3 {
-    let (sin, cos) = angle.sin_cos();
-    [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]]
-}
-
 fn rotation_z(angle: f64) -> Mat3 {
     let (sin, cos) = angle.sin_cos();
     [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]]
@@ -306,158 +298,6 @@ pub fn load_volume(bytes: &[u8]) -> Result<(Mesh, Diagnostics), Diagnostic> {
     Ok((mesh, warnings))
 }
 
-/// Where and how the model sits on the plate.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Placement {
-    /// Centre of the model's bounding box seen from above, in bed
-    /// coordinates (millimetres).
-    pub center: [f64; 2],
-    /// Rotation around the Z axis in degrees, counterclockwise seen from
-    /// above.
-    pub rotation_deg: f64,
-    /// Uniform scale factor; 1 keeps the size from the file.
-    pub scale: f64,
-}
-
-/// How a part or a volume is moved, turned and scaled inside its object.
-///
-/// The mesh is transformed around the centre of its own bounding box, then
-/// moved by [`MeshTransform::offset`]. Offsets are in the object's
-/// coordinates (millimetres), before the object's placement on the bed is
-/// applied. The rotation is applied around X, then Y, then Z.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MeshTransform {
-    /// Movement after turning and scaling, in the object's coordinates.
-    pub offset: [f64; 3],
-    /// Rotation around X, Y and Z in degrees.
-    pub rotation_deg: [f64; 3],
-    /// Uniform scale factor; 1 keeps the size from the file.
-    pub scale: f64,
-}
-
-impl Default for MeshTransform {
-    fn default() -> Self {
-        Self {
-            offset: [0.0; 3],
-            rotation_deg: [0.0; 3],
-            scale: 1.0,
-        }
-    }
-}
-
-impl MeshTransform {
-    /// Whether the mesh is left as it is.
-    pub fn is_identity(&self) -> bool {
-        self.offset == [0.0; 3]
-            && self.rotation_deg == [0.0; 3]
-            && (self.scale - 1.0).abs() < f64::EPSILON
-    }
-
-    /// The rotation and scaling as a matrix, by rows.
-    pub fn rotation(&self) -> Mat3 {
-        let [x, y, z] = self.rotation_deg.map(f64::to_radians);
-        let m = mul(rotation_z(z), mul(rotation_y(y), rotation_x(x)));
-        m.map(|row| row.map(|value| value * self.scale))
-    }
-
-    /// Where the centre of the mesh's bounding box lands.
-    pub fn translation(&self, center: [f64; 3]) -> [f64; 3] {
-        let turned = apply(self.rotation(), center);
-        [0, 1, 2].map(|axis| center[axis] + self.offset[axis] - turned[axis])
-    }
-
-    /// The rotation and scaling that undo [`MeshTransform::rotation`], by
-    /// rows.
-    fn inverse_rotation(&self) -> Mat3 {
-        let [x, y, z] = self.rotation_deg.map(f64::to_radians);
-        let m = mul(rotation_x(-x), mul(rotation_y(-y), rotation_z(-z)));
-        let inverse = 1.0 / self.scale;
-        m.map(|row| row.map(|value| value * inverse))
-    }
-
-    /// `mesh` with this transform undone: the geometry before [`Self::applied`].
-    pub fn inverse_applied(&self, mesh: &Mesh) -> Mesh {
-        if self.is_identity() {
-            return mesh.clone();
-        }
-        let Some((lo, hi)) = mesh.bounds() else {
-            return mesh.clone();
-        };
-        // The centre of the transformed mesh is the old centre moved by the
-        // offset; turning and scaling keep the centre.
-        let center = [0, 1, 2].map(|axis| (lo[axis] + hi[axis]) / 2.0);
-        let origin = [0, 1, 2].map(|axis| center[axis] - self.offset[axis]);
-        let rotation = self.inverse_rotation();
-        let mut transformed = mesh.clone();
-        for vertex in &mut transformed.vertices {
-            let relative = [0, 1, 2].map(|axis| vertex[axis] - center[axis]);
-            let placed = apply(rotation, relative);
-            for (axis, value) in vertex.iter_mut().enumerate() {
-                *value = placed[axis] + origin[axis];
-            }
-        }
-        transformed
-    }
-
-    /// `mesh` turned and scaled around its centre and moved by the offset.
-    pub fn applied(&self, mesh: &Mesh) -> Mesh {
-        if self.is_identity() {
-            return mesh.clone();
-        }
-        let Some((lo, hi)) = mesh.bounds() else {
-            return mesh.clone();
-        };
-        let center = [0, 1, 2].map(|axis| (lo[axis] + hi[axis]) / 2.0);
-        let rotation = self.rotation();
-        let translation = self.translation(center);
-        let mut transformed = mesh.clone();
-        for vertex in &mut transformed.vertices {
-            let placed = apply(rotation, *vertex);
-            for (axis, value) in vertex.iter_mut().enumerate() {
-                *value = placed[axis] + translation[axis];
-            }
-        }
-        transformed
-    }
-}
-
-impl Placement {
-    /// The model in the middle of the bed, unrotated, at its original size.
-    pub fn centered(settings: &Settings) -> Self {
-        Self {
-            center: bed_center(settings),
-            rotation_deg: 0.0,
-            scale: 1.0,
-        }
-    }
-
-    /// Rotates and scales a point of the model around its centre.
-    fn turn(&self, p: [f64; 2]) -> [f64; 2] {
-        let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
-        [
-            (p[0] * cos - p[1] * sin) * self.scale,
-            (p[0] * sin + p[1] * cos) * self.scale,
-        ]
-    }
-}
-
-/// Middle of the bed in millimetres.
-pub fn bed_center(settings: &Settings) -> [f64; 2] {
-    [settings.bed_size_x / 2.0, settings.bed_size_y / 2.0]
-}
-
-/// Smallest and largest corner of a set of points.
-pub fn bounds_2d(points: impl IntoIterator<Item = [f64; 2]>) -> Option<([f64; 2], [f64; 2])> {
-    let mut points = points.into_iter();
-    let first = points.next()?;
-    Some(points.fold((first, first), |(lo, hi), p| {
-        (
-            [lo[0].min(p[0]), lo[1].min(p[1])],
-            [hi[0].max(p[0]), hi[1].max(p[1])],
-        )
-    }))
-}
-
 /// The outline of the model as placed, in bed coordinates: its convex hull
 /// seen from above.
 pub fn placed_outline(model: &Model, placement: &Placement) -> Vec<[f64; 2]> {
@@ -490,48 +330,13 @@ pub fn outline_contains(outline: &[[f64; 2]], point: [f64; 2]) -> bool {
 
 /// The mesh to slice: rotated, scaled and moved to its place on the bed.
 pub fn placed_mesh(model: &Model, placement: &Placement) -> Mesh {
-    let mut mesh = model.mesh.clone();
-    mesh.rotate_z(placement.rotation_deg.to_radians());
-    for v in &mut mesh.vertices {
-        for c in v.iter_mut() {
-            *c *= placement.scale;
-        }
-    }
-    if let Some((lo, hi)) = mesh.bounds() {
-        mesh.translate([
-            placement.center[0] - (lo[0] + hi[0]) / 2.0,
-            placement.center[1] - (lo[1] + hi[1]) / 2.0,
-            0.0,
-        ]);
-    }
-    mesh
+    slicer_fdm::project::placed_mesh(&model.mesh, placement)
 }
 
 /// A mesh that belongs to `model` (a part, modifier, negative volume or
 /// support volume), turned, scaled and moved with it onto the bed.
 pub fn placed_with(mesh: &Mesh, model: &Model, placement: &Placement) -> Mesh {
-    let mut placed = mesh.clone();
-    placed.rotate_z(placement.rotation_deg.to_radians());
-    for v in &mut placed.vertices {
-        for c in v.iter_mut() {
-            *c *= placement.scale;
-        }
-    }
-    let mut boxed = model.mesh.clone();
-    boxed.rotate_z(placement.rotation_deg.to_radians());
-    for v in &mut boxed.vertices {
-        for c in v.iter_mut() {
-            *c *= placement.scale;
-        }
-    }
-    if let Some((lo, hi)) = boxed.bounds() {
-        placed.translate([
-            placement.center[0] - (lo[0] + hi[0]) / 2.0,
-            placement.center[1] - (lo[1] + hi[1]) / 2.0,
-            0.0,
-        ]);
-    }
-    placed
+    slicer_fdm::project::placed_with(mesh, &model.mesh, placement)
 }
 
 /// Checks that the placed model can be sliced: a sensible scale, inside the
@@ -575,103 +380,6 @@ pub fn check_placement(
         }
     }
     Ok(())
-}
-
-/// What a [`Volume`] of an object does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VolumeKind {
-    /// The object prints with settings of its own inside it.
-    Modifier,
-    /// Its volume is cut out of the object.
-    Negative,
-    /// Overhangs inside it get no support.
-    SupportBlocker,
-    /// Overhangs inside it get support.
-    SupportEnforcer,
-}
-
-impl VolumeKind {
-    /// The name for people, as the object tree shows it.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Modifier => "Modifier",
-            Self::Negative => "Negative volume",
-            Self::SupportBlocker => "Support blocker",
-            Self::SupportEnforcer => "Support enforcer",
-        }
-    }
-
-    /// The settings it may set for its part of the object, in the form
-    /// [`Settings::set`] takes; none for kinds that change no setting.
-    pub fn settings(self) -> &'static [&'static str] {
-        match self {
-            Self::Modifier => slicer_fdm::MODIFIER_SETTINGS,
-            _ => &[],
-        }
-    }
-
-    /// Largest number of volumes of this kind one object may have; the
-    /// slicer takes no more.
-    pub fn limit(self) -> usize {
-        match self {
-            Self::Modifier => slicer_fdm::MAX_MODIFIERS,
-            Self::Negative => MAX_NEGATIVES,
-            Self::SupportBlocker | Self::SupportEnforcer => MAX_SUPPORT_VOLUMES,
-        }
-    }
-}
-
-/// A mesh of an object that is not printed: a modifier, a negative volume,
-/// a support blocker or enforcer (see [`VolumeKind`]). The mesh is in the
-/// same coordinates as the object's, so it moves and turns with it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Volume {
-    /// The name for people; unique among the volumes of its object.
-    pub name: String,
-    /// What it does.
-    pub kind: VolumeKind,
-    /// The geometry, in the object's coordinates.
-    pub mesh: Mesh,
-    /// How it is moved, turned and scaled inside the object.
-    pub transform: MeshTransform,
-    /// Settings by name with their values as text, in the form
-    /// [`Settings::set`] takes; only the keys of [`VolumeKind::settings`]
-    /// count. Empty for kinds that change no setting.
-    pub values: Vec<(String, String)>,
-}
-
-impl Volume {
-    /// A volume of `kind` that changes nothing yet.
-    pub fn new(name: impl Into<String>, kind: VolumeKind, mesh: Mesh) -> Self {
-        Self {
-            name: name.into(),
-            kind,
-            mesh,
-            transform: MeshTransform::default(),
-            values: Vec::new(),
-        }
-    }
-
-    /// The mesh as it sits in the object: turned, scaled and moved by its
-    /// transform.
-    pub fn transformed_mesh(&self) -> Mesh {
-        self.transform.applied(&self.mesh)
-    }
-}
-
-/// A part of an object: a mesh in the object's own coordinates. The object
-/// is printed as all its parts together.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Part {
-    /// The name for people; unique among the parts of its object.
-    pub name: String,
-    /// The geometry, in the object's coordinates.
-    pub mesh: Arc<Mesh>,
-    /// How it is moved, turned and scaled inside the object.
-    pub transform: MeshTransform,
-    /// The extruder that prints the whole part, counted from 0; `None`
-    /// keeps the extruders the mesh came with.
-    pub extruder: Option<u32>,
 }
 
 /// A model and where it sits.
@@ -895,43 +603,34 @@ impl Item {
         true
     }
 
+    /// The object as slicing takes it.
+    pub fn placed(&self) -> PlacedObject<'_> {
+        PlacedObject {
+            name: &self.model.name,
+            mesh: &self.model.mesh,
+            placement: self.placement,
+            overrides: &self.overrides,
+            ranges: &self.ranges,
+            volumes: &self.volumes,
+        }
+    }
+
     /// The modifiers of this object, as slicing takes them: their meshes
     /// turned, scaled and moved with the object.
     pub fn modifiers(&self) -> Vec<Modifier> {
-        self.volumes
-            .iter()
-            .filter(|v| v.kind == VolumeKind::Modifier)
-            .map(|v| Modifier {
-                mesh: placed_with(&v.transformed_mesh(), &self.model, &self.placement),
-                values: v.values.clone(),
-            })
-            .collect()
+        self.placed().modifiers()
     }
 
     /// The meshes cut out of this object, as slicing takes them: turned,
     /// scaled and moved with the object.
     pub fn negatives(&self) -> Vec<Mesh> {
-        self.volumes
-            .iter()
-            .filter(|v| v.kind == VolumeKind::Negative)
-            .map(|v| placed_with(&v.transformed_mesh(), &self.model, &self.placement))
-            .collect()
+        self.placed().negatives()
     }
 
     /// The support blockers and enforcers of this object, as slicing takes
     /// them: turned, scaled and moved with the object.
     pub fn support_volumes(&self) -> Vec<SupportVolume> {
-        self.volumes
-            .iter()
-            .filter_map(|v| {
-                let mesh = placed_with(&v.transformed_mesh(), &self.model, &self.placement);
-                match v.kind {
-                    VolumeKind::SupportBlocker => Some(SupportVolume::blocker(mesh)),
-                    VolumeKind::SupportEnforcer => Some(SupportVolume::enforcer(mesh)),
-                    _ => None,
-                }
-            })
-            .collect()
+        self.placed().support_volumes()
     }
 }
 
@@ -952,62 +651,6 @@ fn unique_name<'a>(taken: impl IntoIterator<Item = &'a str>, name: &str) -> Stri
         .map(|n| format!("{name} ({n})"))
         .find(|candidate| !taken.contains(&candidate.as_str()))
         .unwrap_or_else(|| name.to_owned())
-}
-
-/// The settings, ranges and volumes of every object of a plate, as slicing
-/// takes them (see [`slicer_fdm::OwnSettings`]).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PlateOwnSettings {
-    /// The settings of every object of its own, in the order of the
-    /// objects; `None` where it prints with the plate's.
-    pub object_settings: Vec<Option<Settings>>,
-    /// The height ranges of every object.
-    pub ranges: Vec<Vec<HeightRange>>,
-    /// The modifiers of every object.
-    pub modifiers: Vec<Vec<Modifier>>,
-    /// The negative volumes of every object.
-    pub negatives: Vec<Vec<Mesh>>,
-    /// The support blockers and enforcers of every object.
-    pub support_volumes: Vec<Vec<SupportVolume>>,
-}
-
-impl PlateOwnSettings {
-    /// These settings for [`slicer_fdm::generate_plate_with_own_settings`].
-    pub fn borrowed(&self) -> slicer_fdm::OwnSettings<'_> {
-        slicer_fdm::OwnSettings {
-            objects: &self.object_settings,
-            ranges: &self.ranges,
-            modifiers: &self.modifiers,
-            negatives: &self.negatives,
-            support_volumes: &self.support_volumes,
-        }
-    }
-}
-
-/// Checks that `values` only name settings of `allowed` and that each fits
-/// `settings`; `what` names the volume or range in the message.
-fn check_values(
-    settings: &Settings,
-    allowed: &[&str],
-    values: &[(String, String)],
-    what: &str,
-) -> Result<(), Diagnostic> {
-    for (key, value) in values {
-        if !allowed.contains(&key.as_str()) {
-            return Err(Diagnostic::error(
-                "ui.setting_not_allowed",
-                format!("{what}: '{key}' cannot be set there"),
-            )
-            .with("key", key)
-            .with("allowed", allowed.join(", ")));
-        }
-        settings.clone().set(key, value).map_err(|e| {
-            let mut error = e.diagnostic().with("where", what);
-            error.message = format!("{what}: {}", error.message);
-            error
-        })?;
-    }
-    Ok(())
 }
 
 /// The models on the build plate and which are selected.
@@ -1259,25 +902,8 @@ impl Plate {
         &self,
         settings: &Settings,
     ) -> Result<Vec<Option<Settings>>, Diagnostic> {
-        self.items
-            .iter()
-            .map(|item| {
-                if item.overrides.is_empty() {
-                    return Ok(None);
-                }
-                let mut own = settings.clone();
-                let values = item.overrides.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-                own.set_all(values).map_err(|e| {
-                    let mut error = e.diagnostic().with("object", &item.model.name);
-                    error.message = format!(
-                        "{} (settings of the object): {}",
-                        item.model.name, error.message
-                    );
-                    error
-                })?;
-                Ok(Some(own))
-            })
-            .collect()
+        let objects: Vec<PlacedObject> = self.items.iter().map(Item::placed).collect();
+        slicer_fdm::project::object_settings(&objects, settings)
     }
 
     /// Removes the selected model alone; nothing is selected afterwards.
@@ -1567,60 +1193,8 @@ impl Plate {
     /// The settings, ranges and volumes of every object, for slicing.
     /// Fails, naming the object, if a value there is not valid.
     pub fn own_settings(&self, settings: &Settings) -> Result<PlateOwnSettings, Diagnostic> {
-        let own = PlateOwnSettings {
-            object_settings: self.object_settings(settings)?,
-            ranges: self.items.iter().map(|item| item.ranges.clone()).collect(),
-            modifiers: self.items.iter().map(Item::modifiers).collect(),
-            negatives: self.items.iter().map(Item::negatives).collect(),
-            support_volumes: self.items.iter().map(Item::support_volumes).collect(),
-        };
-        for (item, ranges) in self.items.iter().zip(&own.ranges) {
-            for range in ranges {
-                if !(range.from.is_finite() && range.to.is_finite() && range.from < range.to) {
-                    return Err(Diagnostic::error(
-                        "ui.invalid_range",
-                        format!(
-                            "{}: the height range from {} to {} mm does not end above where it starts",
-                            item.model.name, range.from, range.to
-                        ),
-                    ));
-                }
-                check_values(
-                    settings,
-                    slicer_fdm::RANGE_SETTINGS,
-                    &range.values,
-                    "height range",
-                )
-                .map_err(|error| named(error, &item.model.name))?;
-            }
-            for volume in &item.volumes {
-                let count = item
-                    .volumes
-                    .iter()
-                    .filter(|v| v.kind == volume.kind)
-                    .count();
-                if count > volume.kind.limit() {
-                    return Err(Diagnostic::error(
-                        "ui.too_many_volumes",
-                        format!(
-                            "{}: {} {} volumes, but the slicer takes {}",
-                            item.model.name,
-                            count,
-                            volume.kind.label().to_lowercase(),
-                            volume.kind.limit()
-                        ),
-                    ));
-                }
-                check_values(
-                    settings,
-                    volume.kind.settings(),
-                    &volume.values,
-                    &volume.name,
-                )
-                .map_err(|error| named(error, &item.model.name))?;
-            }
-        }
-        Ok(own)
+        let objects: Vec<PlacedObject> = self.items.iter().map(Item::placed).collect();
+        slicer_fdm::project::own_settings(&objects, settings)
     }
 
     /// Checks every model with [`check_placement`], and its own settings;
@@ -1644,7 +1218,7 @@ impl Plate {
     pub fn meshes(&self) -> Vec<Mesh> {
         self.items
             .iter()
-            .map(|item| placed_mesh(&item.model, &item.placement))
+            .map(|item| item.placed().placed_mesh())
             .collect()
     }
 }
@@ -1669,12 +1243,6 @@ fn same_volumes(a: &Item, b: &Item) -> bool {
                 && x.transform == y.transform
                 && x.values == y.values
         })
-}
-
-/// `error` with the name of `object` in front of its message.
-fn named(mut error: Diagnostic, object: &str) -> Diagnostic {
-    error.message = format!("{object}: {}", error.message);
-    error
 }
 
 /// The states of the plate that can be undone and redone. Changes are

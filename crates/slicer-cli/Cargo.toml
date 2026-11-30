@@ -26,3 +26,6 @@ slicer-send.workspace = true
 
 [dev-dependencies]
 slicer-send = { workspace = true, features = ["mock"] }
+# Projects written by the desktop app's own save code, and the plate
+# sliced the way the app slices it, to compare with the command line.
+slicer-ui = { path = "../slicer-ui" }

@@ -2601,6 +2601,7 @@ dependencies = [
  "slicer-profiles",
  "slicer-send",
  "slicer-sla",
+ "slicer-ui",
 ]
 
 [[package]]
@@ -2617,9 +2618,11 @@ dependencies = [
 name = "slicer-fdm"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "slicer-core",
  "slicer-formats",
  "slicer-profiles",
+ "toml",
 ]
 
 [[package]]

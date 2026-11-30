@@ -29,9 +29,14 @@ enum Command {
     /// Slice STL or 3MF models into G-code
     ///
     /// One model is centred on the bed; several are arranged side by side
-    /// unless --keep-positions is given.
+    /// unless --keep-positions is given. A project saved by the desktop app
+    /// (3MF with Metadata/spaghetti-project.toml) is sliced as the app
+    /// slices it: its first plate (or --plate N) with its models where they
+    /// lie, its settings below the -c files and --set overrides, and the
+    /// settings, height ranges, modifiers and volumes of its objects.
     Slice {
-        /// Model files (STL or 3MF); each file is one object on the plate
+        /// Model files (STL or 3MF); each file is one object on the plate. A
+        /// project of the desktop app is given alone
         #[arg(required = true)]
         input: Vec<PathBuf>,
         /// G-code file to write [default: first input with .gcode extension];
@@ -103,7 +108,9 @@ enum Command {
         /// reported as warnings
         #[arg(long)]
         project_settings: bool,
-        /// Build plate to slice from a project file with several plates
+        /// Build plate to slice from a project file with several plates,
+        /// counted from 1 (projects of the desktop app, Orca Slicer and
+        /// Bambu Studio) [default: the first]
         #[arg(long, value_name = "NUMBER")]
         plate: Option<u32>,
         /// Write one SVG preview per layer into this directory
@@ -814,6 +821,56 @@ struct SettingsArgs<'a> {
     project: bool,
 }
 
+impl SettingsArgs<'_> {
+    /// Whether settings, height ranges or volumes are given for single
+    /// objects.
+    fn per_object(&self) -> bool {
+        [
+            self.objects,
+            self.ranges,
+            self.modifiers,
+            self.negatives,
+            self.blockers,
+            self.enforcers,
+        ]
+        .iter()
+        .any(|list| !list.is_empty())
+    }
+}
+
+/// Reads the model files `models` (not a project file of this program)
+/// with the settings of `args` onto one plate: the settings of the plate,
+/// the objects and how they are to be taken.
+fn read_models(
+    models: &[load::Model],
+    args: &SettingsArgs,
+    placing: load::Placing,
+    plate: Option<u32>,
+    warnings: &mut Diagnostics,
+) -> Result<(Settings, load::Objects, slicer_fdm::Placement), Diagnostic> {
+    let mut base = Settings::default();
+    let mut stored = Vec::new();
+    if args.project {
+        // The project files come first: their settings are the base.
+        for model in models {
+            stored.push(load::project_base(*model, &mut base, warnings)?);
+        }
+    }
+    let settings = read_settings(base, args.config, args.overrides)?;
+    let mut object_files = read_object_files(models.len(), args.objects, &settings)?;
+    read_range_files(&mut object_files, args.ranges, &settings)?;
+    read_modifier_files(&mut object_files, args.modifiers, &settings, warnings)?;
+    read_negative_files(&mut object_files, args.negatives, warnings)?;
+    let support_volumes =
+        read_support_volumes(models.len(), args.blockers, args.enforcers, warnings)?;
+    // --object and --range files go over every object of their model file.
+    let mut objects =
+        load::Objects::read(models, &stored, &settings, &object_files, plate, warnings)?;
+    objects.add_support_volumes(&support_volumes)?;
+    let placement = objects.place(models.len(), placing, &settings);
+    Ok((settings, objects, placement))
+}
+
 fn slice(
     inputs: &[PathBuf],
     output: Option<PathBuf>,
@@ -825,34 +882,10 @@ fn slice(
 ) -> Result<serde_json::Value, Diagnostic> {
     let mut warnings = Diagnostics::new();
     let names: Vec<load::Name> = inputs.iter().map(|input| file_name(input)).collect();
-    let mut files = Vec::new();
-    let mut base = Settings::default();
-    let mut stored = Vec::new();
-    if args.project {
-        // The project files come first: their settings are the base.
-        for (input, name) in inputs.iter().zip(&names) {
-            let bytes = fs::read(input).map_err(|e| io_error("io.read", input, &e))?;
-            let model = load::Model {
-                bytes: &bytes,
-                name: Some(name),
-            };
-            stored.push(load::project_base(model, &mut base, &mut warnings)?);
-            files.push(bytes);
-        }
-    }
-    let settings = read_settings(base, args.config, args.overrides)?;
-    let mut object_files = read_object_files(inputs.len(), args.objects, &settings)?;
-    read_range_files(&mut object_files, args.ranges, &settings)?;
-    read_modifier_files(&mut object_files, args.modifiers, &settings, &mut warnings)?;
-    read_negative_files(&mut object_files, args.negatives, &mut warnings)?;
-    let support_volumes =
-        read_support_volumes(inputs.len(), args.blockers, args.enforcers, &mut warnings)?;
-    if files.is_empty() {
-        for input in inputs {
-            files.push(fs::read(input).map_err(|e| io_error("io.read", input, &e))?);
-        }
-    }
-
+    let files = inputs
+        .iter()
+        .map(|input| fs::read(input).map_err(|e| io_error("io.read", input, &e)))
+        .collect::<Result<Vec<Vec<u8>>, Diagnostic>>()?;
     let models: Vec<load::Model> = files
         .iter()
         .zip(&names)
@@ -861,17 +894,20 @@ fn slice(
             name: Some(name),
         })
         .collect();
-    // --object and --range files go over every object of their model file.
-    let mut objects = load::Objects::read(
-        &models,
-        &stored,
-        &settings,
-        &object_files,
-        plate,
-        &mut warnings,
-    )?;
-    objects.add_support_volumes(&support_volumes)?;
-    let placement = objects.place(inputs.len(), placing, &settings);
+    // A project file of this program is sliced as the app slices it, with
+    // its own settings below the -c files and --set overrides.
+    let bytes: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let (settings, objects, placement) = if load::check_project(&bytes, args.per_object())? {
+        let plate = load::read_project_plate(
+            models[0],
+            plate,
+            |base| read_settings(base, args.config, args.overrides),
+            &mut warnings,
+        )?;
+        (plate.settings, plate.objects, plate.placement)
+    } else {
+        read_models(&models, args, placing, plate, &mut warnings)?
+    };
     let stop = std::sync::atomic::AtomicBool::new(false);
     let own = slicer_fdm::OwnSettings {
         objects: &objects.settings,

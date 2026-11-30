@@ -1,115 +1,25 @@
 //! Saving the session as a project file and opening it again.
 //!
-//! A project is a 3MF package (see [`slicer_formats::project`]): every model
-//! on the plate is an object, as it is in the session (after cutting,
-//! mirroring or laying it on a face), and every placement a build item with
-//! its transform, so other programs open the models where they lie. What
-//! 3MF has no place for is kept in the part [`PROJECT_PART`], a TOML text:
-//!
-//! ```toml
-//! version = 1
-//! application = "spaghetti-slicer 0.1.0"
-//!
-//! [settings]
-//! overrides = "brim_width = 5"       # the "More settings" text
-//!
-//! [settings.common]                  # the values of the side panel
-//! layer_height = 0.2
-//! infill_density = 15.0
-//! wall_loops = 2
-//! supports = false
-//!
-//! [settings.edits]                   # values set in the list of all settings
-//! nozzle_temp = "215"
-//!
-//! [[settings.files]]                 # the settings files in use, in order
-//! path = "builtin:printers/..."      # where it came from
-//! name = "Generic 220"               # name shown in the list
-//! text = "..."                       # its content when the project was saved
-//!
-//! [[objects]]                        # one per object of the package, in order
-//! extruders = [[120, 0], [40, 1]]    # runs of triangles: count, extruder
-//!
-//! [[items]]                          # one per build item, in order
-//! center = [110.0, 110.0]
-//! rotation = 0.0
-//! scale = 1.0
-//! extruder = 1                       # filament slot of the whole object
-//! overrides = { infill_density = "40" }
-//!
-//! [[items.parts]]                    # the parts, in triangle order
-//! name = "Cube"
-//! triangles = 12
-//! extruder = 1                       # only the part's own slot, if any
-//! offset = [0.0, 0.0, 2.0]           # moved inside the object, in mm
-//! rotation = [0.0, 0.0, 90.0]        # turned around X, Y and Z, in degrees
-//! scale = 1.0
-//!
-//! [[items.ranges]]                   # height ranges with settings
-//! from = 5.0
-//! to = 10.0
-//! values = { infill_density = "100" }
-//!
-//! [[items.volumes]]                  # meshes that are not printed
-//! name = "dense"
-//! kind = "modifier"                  # or "negative", "blocker", "enforcer"
-//! file = "Metadata/spaghetti-volumes/0-0.stl"
-//! offset = [0.0, 0.0, 2.0]
-//! rotation = [0.0, 0.0, 90.0]
-//! scale = 1.0
-//! values = { infill_density = "100" }
-//! ```
-//!
-//! The meshes of the volumes are binary STL files inside the package (see
-//! [`slicer_formats::ProjectPackage::files`]), so that other programs see
-//! only the printed objects; the project data names them. Parts are stored
-//! as triangle counts: the object's mesh holds all of them, in that order.
-//!
-//! Opening a project uses the stored text of the settings files, so it
-//! slices as it did when it was saved, even where the files are missing.
-//! Readers ignore keys they do not know and fill in missing ones (an item
-//! without placement takes it from its transform), so later versions can
-//! add fields, for example build plates or settings per object, without a
-//! new `version`; that only goes up when older readers would misread a
-//! file.
+//! The file format, a 3MF package with the part [`PROJECT_PART`], and
+//! reading it into models, placements and settings live in
+//! [`slicer_fdm::project`], so that the command line tool and the server
+//! slice a project as the window does. Here the plates of the window become
+//! a project and back, the picture of the first plate is drawn, and projects
+//! of Orca Slicer and Bambu Studio are opened.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use slicer_core::{Diagnose, Diagnostic, Diagnostics, Mesh};
 use slicer_fdm::HeightRange;
-use slicer_formats::{
-    ProjectItem, ProjectObject, ProjectPackage, SupportPart, parse_3mf_plate_parts,
-    read_project_settings,
-};
+use slicer_fdm::project as shared;
+use slicer_formats::{SupportPart, parse_3mf_plate_parts, read_project_settings};
 use slicer_profiles::{Settings, import_orca, import_orca_values};
 
-use crate::plate::{
-    Item, MeshTransform, Model, Part, Placement, Plate, Volume, VolumeKind, bounds_2d,
-};
-use crate::settings::{CommonSettings, SettingsFile, load_settings};
+use crate::plate::{Item, Model, Placement, Plate, Volume, VolumeKind};
+use crate::settings::CommonSettings;
 
-/// Name of the part with the session's own data inside the package.
-pub const PROJECT_PART: &str = "Metadata/spaghetti-project.toml";
-
-/// Version of the layout of [`PROJECT_PART`] written by this program.
-pub const PROJECT_VERSION: u32 = 1;
-
-/// The settings of a session, as the window keeps them.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProjectSettings {
-    /// The settings files in use, in order, with where they came from
-    /// (a path or a `builtin:` profile).
-    pub files: Vec<(PathBuf, SettingsFile)>,
-    /// The values of the side panel.
-    pub common: CommonSettings,
-    /// The values set in the list of all settings, by key.
-    pub edits: BTreeMap<String, String>,
-    /// Single `key = value` lines.
-    pub overrides: String,
-}
+pub use slicer_fdm::project::{PROJECT_PART, PROJECT_VERSION, ProjectSettings, is_project};
 
 /// An opened project.
 #[derive(Debug, Clone)]
@@ -118,145 +28,6 @@ pub struct Project {
     pub plates: Vec<Plate>,
     /// The settings to use.
     pub settings: ProjectSettings,
-}
-
-/// The content of [`PROJECT_PART`].
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct Document {
-    version: u32,
-    application: String,
-    settings: SettingsDoc,
-    objects: Vec<ObjectDoc>,
-    items: Vec<ItemDoc>,
-}
-
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct SettingsDoc {
-    overrides: String,
-    common: CommonDoc,
-    edits: BTreeMap<String, String>,
-    files: Vec<FileDoc>,
-}
-
-/// A missing value is taken from the settings files.
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct CommonDoc {
-    layer_height: Option<f64>,
-    infill_density: Option<f64>,
-    wall_loops: Option<u32>,
-    supports: Option<bool>,
-}
-
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct FileDoc {
-    path: String,
-    name: String,
-    text: String,
-}
-
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct ObjectDoc {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    extruders: Vec<[u32; 2]>,
-}
-
-/// A missing value is taken from the item's transform.
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct ItemDoc {
-    center: Option<[f64; 2]>,
-    rotation: Option<f64>,
-    scale: Option<f64>,
-    /// The plate the model is on, counted from 0.
-    #[serde(skip_serializing_if = "is_zero")]
-    plate: usize,
-    /// The filament slot that prints the whole object, counted from 0.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    extruder: Option<u32>,
-    /// The model's settings of its own (see `Item::overrides`).
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    overrides: BTreeMap<String, String>,
-    /// The parts the model is made of, in the model's triangle order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    parts: Vec<PartDoc>,
-    /// Ranges of height with settings of their own.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    ranges: Vec<RangeDoc>,
-    /// Modifiers, negative volumes and support volumes; their meshes are
-    /// files in the package.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    volumes: Vec<VolumeDoc>,
-}
-
-/// A part of an item: how many of the model's triangles belong to it, in
-/// order.
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct PartDoc {
-    name: String,
-    triangles: usize,
-    extruder: Option<u32>,
-    #[serde(default, skip_serializing_if = "is_zero_offset")]
-    offset: [f64; 3],
-    #[serde(default, skip_serializing_if = "is_zero_offset")]
-    rotation: [f64; 3],
-    #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
-    scale: f64,
-}
-
-/// A range of height that prints with settings of its own.
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct RangeDoc {
-    from: f64,
-    to: f64,
-    values: BTreeMap<String, String>,
-}
-
-/// A mesh of an item that is not printed.
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct VolumeDoc {
-    name: String,
-    /// `modifier`, `negative`, `blocker` or `enforcer`.
-    kind: String,
-    /// Name of the mesh's file in the package.
-    file: String,
-    #[serde(default, skip_serializing_if = "is_zero_offset")]
-    offset: [f64; 3],
-    #[serde(default, skip_serializing_if = "is_zero_offset")]
-    rotation: [f64; 3],
-    #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
-    scale: f64,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    values: BTreeMap<String, String>,
-}
-
-fn is_zero(n: &usize) -> bool {
-    *n == 0
-}
-
-fn is_zero_offset(offset: &[f64; 3]) -> bool {
-    *offset == [0.0; 3]
-}
-
-fn unit_scale() -> f64 {
-    1.0
-}
-
-fn is_unit_scale(scale: &f64) -> bool {
-    (*scale - 1.0).abs() < f64::EPSILON
-}
-
-/// Whether `bytes` are a project file of this program, not just a model.
-pub fn is_project(bytes: &[u8]) -> bool {
-    slicer_formats::looks_like_3mf(bytes)
-        && matches!(slicer_formats::read_part(bytes, PROJECT_PART), Ok(Some(_)))
 }
 
 /// Whether `bytes` are a project of Orca Slicer or Bambu Studio, which
@@ -275,136 +46,44 @@ pub fn save_project(
     settings: &ProjectSettings,
     current: &Settings,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let mut package = ProjectPackage::default();
-    let mut document = Document {
-        version: PROJECT_VERSION,
-        application: format!("spaghetti-slicer {}", env!("CARGO_PKG_VERSION")),
-        settings: SettingsDoc {
-            overrides: settings.overrides.clone(),
-            common: CommonDoc {
-                layer_height: Some(settings.common.layer_height),
-                infill_density: Some(settings.common.infill_density),
-                wall_loops: Some(settings.common.wall_loops),
-                supports: Some(settings.common.supports),
-            },
-            edits: settings.edits.clone(),
-            files: settings
-                .files
-                .iter()
-                .map(|(path, file)| FileDoc {
-                    path: path.to_string_lossy().into_owned(),
-                    name: file.name.clone(),
-                    text: file.text.clone(),
-                })
-                .collect(),
-        },
-        ..Document::default()
+    let mut project = shared::Project {
+        settings: settings.clone(),
+        models: Vec::new(),
+        plates: Vec::new(),
     };
     // Copies share their model, and in the file their object.
     let mut models: Vec<&Arc<Model>> = Vec::new();
-    let items = plates
-        .iter()
-        .enumerate()
-        .flat_map(|(index, plate)| plate.items.iter().map(move |item| (index, item)));
-    for (item_number, (on, item)) in items.enumerate() {
-        let object = match models.iter().position(|m| Arc::ptr_eq(m, &item.model)) {
-            Some(index) => index,
-            None => {
-                models.push(&item.model);
-                package.objects.push(ProjectObject {
-                    name: item.model.name.clone(),
-                    mesh: item.model.mesh.clone(),
-                });
-                document.objects.push(ObjectDoc {
-                    extruders: extruder_runs(&item.model.mesh),
-                });
-                models.len() - 1
-            }
-        };
-        let placement = item.placement;
-        package.items.push(ProjectItem {
-            object,
-            transform: transform(&item.model, &placement),
-        });
-        let parts: Vec<PartDoc> = (0..item.part_count())
-            .map(|index| PartDoc {
-                name: item.part_name(index).unwrap_or_default().to_owned(),
-                triangles: item
-                    .parts
-                    .get(index)
-                    .map_or(item.model.mesh.triangles.len(), |part| {
-                        part.mesh.triangles.len()
-                    }),
-                // Only an extruder of the part itself; the object's and
-                // the mesh's own are stored elsewhere.
-                extruder: item.parts.get(index).and_then(|part| part.extruder),
-                offset: item
-                    .parts
-                    .get(index)
-                    .map_or([0.0; 3], |part| part.transform.offset),
-                rotation: item
-                    .parts
-                    .get(index)
-                    .map_or([0.0; 3], |part| part.transform.rotation_deg),
-                scale: item
-                    .parts
-                    .get(index)
-                    .map_or(1.0, |part| part.transform.scale),
-            })
-            .collect();
-        let ranges: Vec<RangeDoc> = item
-            .ranges
-            .iter()
-            .map(|range| RangeDoc {
-                from: range.from,
-                to: range.to,
-                values: range.values.iter().cloned().collect(),
-            })
-            .collect();
-        let volumes: Vec<VolumeDoc> = item
-            .volumes
-            .iter()
-            .enumerate()
-            .map(|(index, volume)| {
-                let file = format!("Metadata/spaghetti-volumes/{item_number}-{index}.stl");
-                package
-                    .files
-                    .push((file.clone(), slicer_formats::write_stl_binary(&volume.mesh)));
-                VolumeDoc {
-                    name: volume.name.clone(),
-                    kind: volume_kind_code(volume.kind).to_owned(),
-                    file,
-                    offset: volume.transform.offset,
-                    rotation: volume.transform.rotation_deg,
-                    scale: volume.transform.scale,
-                    values: volume.values.iter().cloned().collect(),
+    for plate in plates {
+        let mut items = Vec::new();
+        for item in &plate.items {
+            let model = match models.iter().position(|m| Arc::ptr_eq(m, &item.model)) {
+                Some(index) => index,
+                None => {
+                    models.push(&item.model);
+                    project.models.push(shared::ProjectModel {
+                        name: item.model.name.clone(),
+                        mesh: item.model.mesh.clone(),
+                    });
+                    models.len() - 1
                 }
-            })
-            .collect();
-        document.items.push(ItemDoc {
-            center: Some(placement.center),
-            rotation: Some(placement.rotation_deg),
-            scale: Some(placement.scale),
-            plate: on,
-            extruder: item.extruder,
-            overrides: item.overrides.clone(),
-            parts,
-            ranges,
-            volumes,
-        });
+            };
+            items.push(shared::ProjectItem {
+                model,
+                placement: item.placement,
+                overrides: item.overrides.clone(),
+                extruder: item.extruder,
+                parts: item.parts.clone(),
+                ranges: item.ranges.clone(),
+                volumes: item.volumes.clone(),
+            });
+        }
+        project.plates.push(items);
     }
-    let text = toml::to_string(&document).map_err(|e| {
-        Diagnostic::error(
-            "project.write",
-            format!("the project cannot be written: {e}"),
-        )
-    })?;
-    package.parts.push((PROJECT_PART.to_owned(), text));
-    package.thumbnail = project_thumbnail(
+    let thumbnail = project_thumbnail(
         &plates.first().map(|p| p.meshes()).unwrap_or_default(),
         current,
     );
-    slicer_formats::write_project(&package).map_err(|e| e.diagnostic())
+    shared::write_project(&project, thumbnail)
 }
 
 /// Size in pixels of the picture of the first plate in a project file.
@@ -429,130 +108,49 @@ fn project_thumbnail(meshes: &[Mesh], settings: &Settings) -> Vec<u8> {
     .map_or(Vec::new(), |picture| picture.png)
 }
 
-/// Reads a project file. The warnings say what could not be taken over.
+/// Reads a project file (see [`shared::read_project`]) into plates. The
+/// warnings say what could not be taken over.
 pub fn load_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> {
-    let package =
-        slicer_formats::read_project(bytes, &[PROJECT_PART]).map_err(|e| e.diagnostic())?;
-    let Some((_, text)) = package.parts.iter().find(|(name, _)| name == PROJECT_PART) else {
-        return Err(Diagnostic::error(
-            "project.not_a_project",
-            "the file is a model, not a project",
-        ));
-    };
-    let document: Document = toml::from_str(text).map_err(|e| {
-        Diagnostic::error(
-            "project.invalid",
-            format!("the project data cannot be read: {}", e.message()),
-        )
-    })?;
-    let mut warnings = Diagnostics::new();
-    if document.version > PROJECT_VERSION {
-        warnings.push(
-            Diagnostic::warning(
-                "project.newer_version",
-                format!(
-                    "the project was saved by a newer version ({}); what this version does not know is left out",
-                    document.application
-                ),
-            )
-            .with("version", document.version),
-        );
-    }
-
-    let doc = document.settings;
-    let files: Vec<(PathBuf, SettingsFile)> = doc
-        .files
+    let (project, warnings) = shared::read_project(bytes)?;
+    // Copies share their model again.
+    let models: Vec<Option<Arc<Model>>> = project
+        .models
         .into_iter()
-        .map(|file| {
-            let name = if file.name.is_empty() {
-                file.path.clone()
-            } else {
-                file.name
-            };
-            let text = file.text;
-            (PathBuf::from(file.path), SettingsFile { name, text })
-        })
+        .map(|model| Model::from_mesh(model.name, model.mesh).ok().map(Arc::new))
         .collect();
-    let list: Vec<SettingsFile> = files.iter().map(|(_, file)| file.clone()).collect();
-    let mut common = CommonSettings::from_settings(&load_settings(&list).unwrap_or_default());
-    let saved = doc.common;
-    common.layer_height = saved.layer_height.unwrap_or(common.layer_height);
-    common.infill_density = saved.infill_density.unwrap_or(common.infill_density);
-    common.wall_loops = saved.wall_loops.unwrap_or(common.wall_loops);
-    common.supports = saved.supports.unwrap_or(common.supports);
-    let settings = ProjectSettings {
-        files,
-        common,
-        edits: doc.edits,
-        overrides: doc.overrides,
-    };
-
-    // Placements first: they need the objects as stored.
-    let placements: Vec<Placement> = package
-        .items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let derived = placement_from(&package.objects[item.object].mesh, &item.transform);
-            let saved = document.items.get(index);
-            Placement {
-                center: saved.and_then(|s| s.center).unwrap_or(derived.center),
-                rotation_deg: saved
-                    .and_then(|s| s.rotation)
-                    .unwrap_or(derived.rotation_deg),
-                scale: saved.and_then(|s| s.scale).unwrap_or(derived.scale),
-            }
-        })
-        .collect();
-    let models: Vec<Option<Arc<Model>>> = package
-        .objects
+    let plates = project
+        .plates
         .into_iter()
-        .enumerate()
-        .map(|(index, object)| {
-            let mut mesh = object.mesh;
-            if let Some(doc) = document.objects.get(index) {
-                set_extruder_runs(&mut mesh, &doc.extruders);
-            }
-            Model::from_mesh(object.name, mesh).ok().map(Arc::new)
+        .map(|items| Plate {
+            items: items
+                .into_iter()
+                .filter_map(|item| {
+                    Some(Item {
+                        model: models.get(item.model)?.clone()?,
+                        placement: item.placement,
+                        overrides: item.overrides,
+                        // The object's filament applies to the parts that
+                        // name none. The saved mesh already carries the
+                        // object's extruders, so rebuilding from the parts
+                        // is not needed (and would move transformed parts
+                        // twice).
+                        extruder: item.extruder,
+                        parts: item.parts,
+                        volumes: item.volumes,
+                        ranges: item.ranges,
+                    })
+                })
+                .collect(),
+            ..Plate::default()
         })
         .collect();
-    let mut plates: Vec<Plate> = vec![Plate::default()];
-    for (index, (item, placement)) in package.items.iter().zip(placements).enumerate() {
-        let Some(model) = models.get(item.object).cloned().flatten() else {
-            continue;
-        };
-        let doc = document.items.get(index);
-        // ponytail: a plate number from a broken file could ask for very
-        // many empty plates; 100 is more than anyone arranges by hand.
-        let on = doc.map_or(0, |d| d.plate).min(99);
-        while plates.len() <= on {
-            plates.push(Plate::default());
-        }
-        let (mut parts, mut ranges, mut volumes) = (Vec::new(), Vec::new(), Vec::new());
-        if let Some(doc) = doc {
-            parts = parts_from(&model.mesh, &doc.parts);
-            ranges = doc.ranges.iter().map(range_from).collect();
-            volumes = volumes_from(bytes, &model.name, &doc.volumes, &mut warnings);
-        }
-        let mut item = Item {
-            model,
-            placement,
-            overrides: doc.map(|d| d.overrides.clone()).unwrap_or_default(),
-            extruder: None,
-            parts,
-            volumes,
-            ranges,
-        };
-        // The object's filament applies to the parts that name none. The
-        // saved mesh already carries the object's extruders, so rebuilding
-        // from the parts is not needed (and would move transformed parts
-        // twice).
-        if let Some(extruder) = doc.and_then(|d| d.extruder) {
-            item.extruder = Some(extruder);
-        }
-        plates[on].items.push(item);
-    }
-    Ok((Project { plates, settings }, warnings))
+    Ok((
+        Project {
+            plates,
+            settings: project.settings,
+        },
+        warnings,
+    ))
 }
 
 /// Opens a project of Orca Slicer or Bambu Studio: the objects of its first
@@ -758,156 +356,6 @@ fn translated(mut mesh: Mesh, offset: [f64; 3]) -> Mesh {
     mesh
 }
 
-/// How a volume's kind is written in the project data.
-fn volume_kind_code(kind: VolumeKind) -> &'static str {
-    match kind {
-        VolumeKind::Modifier => "modifier",
-        VolumeKind::Negative => "negative",
-        VolumeKind::SupportBlocker => "blocker",
-        VolumeKind::SupportEnforcer => "enforcer",
-    }
-}
-
-/// The kind written as `code`; `None` for one this version does not know.
-fn volume_kind_from(code: &str) -> Option<VolumeKind> {
-    [
-        VolumeKind::Modifier,
-        VolumeKind::Negative,
-        VolumeKind::SupportBlocker,
-        VolumeKind::SupportEnforcer,
-    ]
-    .into_iter()
-    .find(|kind| volume_kind_code(*kind) == code)
-}
-
-/// The height range `doc` describes.
-fn range_from(doc: &RangeDoc) -> HeightRange {
-    HeightRange {
-        from: doc.from,
-        to: doc.to,
-        values: doc
-            .values
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-    }
-}
-
-/// The parts of `mesh` as `docs` split it, by triangle counts; empty if the
-/// counts do not cover the mesh or there is only one part.
-fn parts_from(mesh: &Mesh, docs: &[PartDoc]) -> Vec<Part> {
-    let total: usize = docs.iter().map(|doc| doc.triangles).sum();
-    if docs.len() < 2 || total != mesh.triangles.len() {
-        return Vec::new();
-    }
-    let mut parts = Vec::new();
-    let mut first = 0;
-    for doc in docs {
-        let end = first + doc.triangles;
-        let name = if doc.name.is_empty() {
-            format!("Part {}", parts.len() + 1)
-        } else {
-            doc.name.clone()
-        };
-        let transform = MeshTransform {
-            offset: doc.offset,
-            rotation_deg: doc.rotation,
-            scale: doc.scale,
-        };
-        // The package holds the object as it prints, after the parts'
-        // transforms; the parts are stored as they were before.
-        let part = transform.inverse_applied(&sub_mesh(mesh, first..end));
-        parts.push(Part {
-            name,
-            mesh: Arc::new(part),
-            transform,
-            extruder: doc.extruder,
-        });
-        first = end;
-    }
-    parts
-}
-
-/// The triangles from `first` to `last` of `mesh` as a mesh of their own,
-/// with their extruders and without unused vertices.
-fn sub_mesh(mesh: &Mesh, range: std::ops::Range<usize>) -> Mesh {
-    let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut part = Mesh::default();
-    for index in range {
-        let Some(triangle) = mesh.triangles.get(index) else {
-            continue;
-        };
-        let mut ids = [0u32; 3];
-        for (slot, &old) in ids.iter_mut().zip(triangle) {
-            *slot = *remap.entry(old).or_insert_with(|| {
-                part.vertices
-                    .push(mesh.vertices.get(old as usize).copied().unwrap_or_default());
-                (part.vertices.len() - 1) as u32
-            });
-        }
-        part.triangles.push(ids);
-        if !mesh.extruders.is_empty() {
-            part.extruders.push(mesh.extruder(index));
-        }
-    }
-    part
-}
-
-/// The volumes `docs` describe, their meshes read from the package of
-/// `bytes`; what cannot be read is reported in `warnings` and left out.
-fn volumes_from(
-    bytes: &[u8],
-    model: &str,
-    docs: &[VolumeDoc],
-    warnings: &mut Diagnostics,
-) -> Vec<Volume> {
-    let mut volumes = Vec::new();
-    for doc in docs {
-        let Some(kind) = volume_kind_from(&doc.kind) else {
-            warnings.push(Diagnostic::warning(
-                "project.volume_skipped",
-                format!(
-                    "{model}: '{0}' is not a kind of volume this version knows; left out",
-                    doc.kind
-                ),
-            ));
-            continue;
-        };
-        let mesh = slicer_formats::read_file(bytes, &doc.file)
-            .ok()
-            .flatten()
-            .and_then(|data| slicer_formats::parse_model(&data, None, warnings).ok());
-        let Some(mesh) = mesh else {
-            warnings.push(Diagnostic::warning(
-                "project.volume_skipped",
-                format!(
-                    "{model}: the mesh of '{}' cannot be read; left out",
-                    doc.name
-                ),
-            ));
-            continue;
-        };
-        let name = if doc.name.is_empty() {
-            kind.label().to_owned()
-        } else {
-            doc.name.clone()
-        };
-        let mut volume = Volume::new(name, kind, mesh);
-        volume.transform = MeshTransform {
-            offset: doc.offset,
-            rotation_deg: doc.rotation,
-            scale: doc.scale,
-        };
-        volume.values = doc
-            .values
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        volumes.push(volume);
-    }
-    volumes
-}
-
 /// The file name to suggest for a project of a model called `model_name`.
 pub fn project_file_name(model_name: &str) -> String {
     let lower = model_name.to_lowercase();
@@ -930,94 +378,16 @@ pub fn with_project_extension(name: &str) -> String {
     }
 }
 
-/// The 3MF transform that puts the model where [`crate::plate::placed_mesh`]
-/// puts it: turned and scaled around the origin, then moved so that the
-/// centre of its box lies at the placement's centre.
-fn transform(model: &Model, placement: &Placement) -> [f64; 12] {
-    let (sin, cos) = placement.rotation_deg.to_radians().sin_cos();
-    let s = placement.scale;
-    let (a, b) = (s * cos, s * sin);
-    let turned = used_vertices(&model.mesh).map(|v| [a * v[0] - b * v[1], b * v[0] + a * v[1]]);
-    let middle = bounds_2d(turned).map_or([0.0, 0.0], |(lo, hi)| {
-        [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]
-    });
-    [
-        a,
-        b,
-        0.0,
-        -b,
-        a,
-        0.0,
-        0.0,
-        0.0,
-        s,
-        placement.center[0] - middle[0],
-        placement.center[1] - middle[1],
-        0.0,
-    ]
-}
-
-/// The placement that comes closest to `m` for an object `mesh`: its turn
-/// around Z and its scale in X, and the centre of the placed box. Tilts
-/// and uneven scales are not kept.
-fn placement_from(mesh: &Mesh, m: &[f64; 12]) -> Placement {
-    let placed = used_vertices(mesh).map(|v| {
-        [
-            v[0] * m[0] + v[1] * m[3] + v[2] * m[6] + m[9],
-            v[0] * m[1] + v[1] * m[4] + v[2] * m[7] + m[10],
-        ]
-    });
-    let center = bounds_2d(placed).map_or([0.0, 0.0], |(lo, hi)| {
-        [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]
-    });
-    Placement {
-        center,
-        rotation_deg: m[1].atan2(m[0]).to_degrees(),
-        scale: m[0].hypot(m[1]),
-    }
-}
-
-/// The vertices that belong to a triangle.
-fn used_vertices(mesh: &Mesh) -> impl Iterator<Item = [f64; 3]> + '_ {
-    mesh.triangles
-        .iter()
-        .flatten()
-        .filter_map(|&i| mesh.vertices.get(i as usize).copied())
-}
-
-/// The extruders of the triangles as runs of `[count, extruder]`; empty if
-/// the mesh lists none.
-fn extruder_runs(mesh: &Mesh) -> Vec<[u32; 2]> {
-    let mut runs: Vec<[u32; 2]> = Vec::new();
-    for &extruder in &mesh.extruders {
-        match runs.last_mut() {
-            Some([count, last]) if *last == extruder => *count += 1,
-            _ => runs.push([1, extruder]),
-        }
-    }
-    runs
-}
-
-/// Gives the triangles the extruders of `runs`, if the runs cover exactly
-/// the triangles of the mesh.
-fn set_extruder_runs(mesh: &mut Mesh, runs: &[[u32; 2]]) {
-    let total: u64 = runs.iter().map(|&[count, _]| u64::from(count)).sum();
-    if runs.is_empty() || total != mesh.triangles.len() as u64 {
-        return;
-    }
-    mesh.extruders = runs
-        .iter()
-        .flat_map(|&[count, extruder]| std::iter::repeat_n(extruder, count as usize))
-        .collect();
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::plate::placed_mesh;
-    use slicer_profiles::Settings;
+    use crate::plate::{MeshTransform, Part, placed_mesh};
+    use crate::settings::SettingsFile;
+    use slicer_fdm::project::sub_mesh;
+    use slicer_formats::{ProjectItem, ProjectObject, ProjectPackage};
+    use std::path::PathBuf;
 
     /// A box with corners at whole millimetres, already standing as the
     /// plate keeps it.
