@@ -930,6 +930,17 @@ fn pieces(mesh: &Mesh) -> Vec<u32> {
 }
 
 impl Mesh {
+    /// For each triangle, a number shared by all triangles of its piece:
+    /// the triangles joined to it through shared corners. The number is
+    /// the smallest corner of the piece.
+    pub fn triangle_pieces(&self) -> Vec<u32> {
+        let corners = pieces(self);
+        self.triangles
+            .iter()
+            .map(|t| corners[t[0] as usize])
+            .collect()
+    }
+
     /// The corners of the bounding box of triangle `t`.
     fn bounds_of(&self, t: &[u32; 3]) -> ([f64; 3], [f64; 3]) {
         let [a, b, c] = t.map(|v| self.vertices[v as usize]);
@@ -1428,6 +1439,19 @@ mod tests {
         assert!(!cut([0, 1, 2], [1, 7, 2]));
         assert!(!cut([0, 1, 2], [0, 7, 1]));
         assert!(!cut([0, 1, 6], [6, 4, 2]));
+    }
+
+    #[test]
+    fn pieces_number_the_triangles_of_each_body() {
+        let mut mesh = Mesh::cuboid(1.0, 1.0, 1.0);
+        let mut other = Mesh::cuboid(1.0, 1.0, 1.0);
+        other.translate([5.0, 0.0, 0.0]);
+        mesh.merge(&other);
+        let pieces = mesh.triangle_pieces();
+        assert_eq!(pieces.len(), 24);
+        assert!(pieces[..12].iter().all(|&p| p == pieces[0]));
+        assert!(pieces[12..].iter().all(|&p| p == pieces[12]));
+        assert_ne!(pieces[0], pieces[12]);
     }
 
     #[test]

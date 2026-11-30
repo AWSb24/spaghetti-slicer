@@ -8,6 +8,7 @@ mod lightning;
 pub mod load;
 mod negatives;
 mod objects;
+mod painted;
 mod plate;
 pub mod preview;
 pub mod project;
@@ -1290,12 +1291,22 @@ fn generate_together(
             (true, [only]) => compensation_of(only, index),
             (true, _) => widest,
         };
-        let own: Vec<Vec<Shapes>> = used
-            .iter()
-            .map(|&e| {
-                let own = slice_mesh(&with_extruder(&mesh, e), &cut_heights);
-                compensated(negatives::apply(own, &cuts), extruder_compensation)
-            })
+        // A body whose triangles ask for several extruders (materials or
+        // colours per triangle) goes to the one with most of its surface;
+        // the others take the walls and shells under their triangles.
+        let depths = painted::Depths {
+            side: f64::from(settings.wall_loops) * settings.line_width,
+            top: f64::from(settings.top_layers.max(1)) * settings.layer_height,
+            bottom: f64::from(settings.bottom_layers.max(1)) * settings.layer_height,
+        };
+        let own = painted::regions(&mesh, &used, &cut_heights, &depths).unwrap_or_else(|| {
+            (used.iter())
+                .map(|&e| slice_mesh(&with_extruder(&mesh, e), &cut_heights))
+                .collect()
+        });
+        let own: Vec<Vec<Shapes>> = own
+            .into_iter()
+            .map(|own| compensated(negatives::apply(own, &cuts), extruder_compensation))
             .collect();
         let mut regions: Vec<(u32, Vec<Shapes>)> = (0..own.len())
             .map(|i| {
@@ -7030,6 +7041,52 @@ mod tests {
         let single = generate(&one, &settings).unwrap();
         let ratio = length(&toolpaths) / length(&single);
         assert!(ratio > 1.0 && ratio < 1.3, "{ratio}");
+    }
+
+    #[test]
+    fn one_body_with_two_extruders_gets_a_region_for_each() {
+        // A single closed cube whose side at the largest X asks for
+        // extruder 2. Before, neither extruder's triangles closed on their
+        // own and the cube was not printed at all.
+        let mut cube = Mesh::cuboid(10.0, 10.0, 4.0);
+        cube.extruders = (cube.triangles.iter())
+            .map(|t| u32::from(t.iter().all(|&v| cube.vertices[v as usize][0] == 10.0)))
+            .collect();
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 0.0;
+        let mut diagnostics = Diagnostics::new();
+        let toolpaths = generate_reporting(&cube, &settings, &mut diagnostics).unwrap();
+        assert!(diagnostics.is_empty(), "{:?}", diagnostics.codes());
+        let plain = generate(&Mesh::cuboid(10.0, 10.0, 4.0), &settings).unwrap();
+        assert_eq!(toolpaths.layers.len(), plain.layers.len());
+        let w = settings.line_width;
+        // Extruder 2 takes a band as deep as the walls under its side.
+        let depth = f64::from(settings.wall_loops) * w;
+        let length = |layer: &Layer| layer.paths.iter().map(Path::length).sum::<f64>();
+        for (index, layer) in toolpaths.layers.iter().enumerate() {
+            let model = || layer.paths.iter().filter(|p| p.kind != PathKind::Skirt);
+            let right = (model().flat_map(|p| &p.points)).fold(f64::MIN, |x, p| x.max(p[0]));
+            let border = right + 0.5 * w - depth;
+            for path in model() {
+                for p in &path.points {
+                    match path.extruder {
+                        1 => assert!(p[0] > border - 1e-6, "layer {index}: {p:?}"),
+                        _ => assert!(p[0] < border + 1e-6, "layer {index}: {p:?}"),
+                    }
+                }
+            }
+            // Both print on every layer; the first one its own walls.
+            assert!(model().any(|p| p.extruder == 1), "layer {index}");
+            assert!(
+                model().any(|p| p.extruder == 0 && p.kind == PathKind::OuterWall),
+                "layer {index}"
+            );
+            // About as much path as the cube on one extruder, plus the
+            // walls between the two regions.
+            let ratio = length(layer) / length(&plain.layers[index]);
+            assert!(ratio > 0.95 && ratio < 1.4, "layer {index}: {ratio}");
+        }
     }
 
     #[test]

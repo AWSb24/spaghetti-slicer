@@ -43,46 +43,7 @@ pub fn slice_mesh_reporting(
     heights: &[f64],
     diagnostics: &mut Diagnostics,
 ) -> Vec<Shapes> {
-    let mut segments: Vec<Vec<[End; 2]>> = vec![Vec::new(); heights.len()];
-
-    for tri in &mesh.triangles {
-        let v = tri.map(|i| mesh.vertices[i as usize]);
-        let z_min = v[0][2].min(v[1][2]).min(v[2][2]);
-        let z_max = v[0][2].max(v[1][2]).max(v[2][2]);
-        let first = heights.partition_point(|&z| z < z_min);
-        for (layer, &z) in heights.iter().enumerate().skip(first) {
-            if z >= z_max {
-                break;
-            }
-            let mut ends: [Option<End>; 2] = [None, None];
-            let mut count = 0;
-            for k in 0..3 {
-                let (i, j) = (tri[k], tri[(k + 1) % 3]);
-                // Always interpolate from the lower index so both triangles
-                // sharing this edge compute bit-identical points.
-                let (lo, hi) = (i.min(j), i.max(j));
-                let (p, q) = (mesh.vertices[lo as usize], mesh.vertices[hi as usize]);
-                if (p[2] > z) == (q[2] > z) {
-                    continue;
-                }
-                let t = (z - p[2]) / (q[2] - p[2]);
-                // With outward-facing triangles, walking from the edge that
-                // goes down through the plane to the one that comes up keeps
-                // the solid on the left.
-                let rises = mesh.vertices[i as usize][2] <= z;
-                if count < 2 {
-                    ends[usize::from(rises)] = Some(End {
-                        edge: edge_key(i, j),
-                        point: [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])],
-                    });
-                }
-                count += 1;
-            }
-            if let (2, [Some(a), Some(b)]) = (count, ends) {
-                segments[layer].push([a, b]);
-            }
-        }
-    }
+    let segments = cut_segments(mesh, heights);
 
     // A consistently oriented mesh tells inside from outside, so overlapping
     // shells can be united. Otherwise fall back to counting crossings, which
@@ -131,6 +92,64 @@ pub fn slice_mesh_reporting(
         );
     }
     slices
+}
+
+/// The line every triangle leaves on every plane, one list per height,
+/// without joining them into outlines. Each segment runs so that the solid
+/// lies on its left (for outward-facing triangles), and triangles sharing
+/// an edge give bit-identical points there. Works for any subset of the
+/// triangles of a closed mesh, whose cuts do not close by themselves.
+pub fn slice_segments(mesh: &Mesh, heights: &[f64]) -> Vec<Vec<[Point; 2]>> {
+    cut_segments(mesh, heights)
+        .into_iter()
+        .map(|layer| layer.iter().map(|[a, b]| [a.point, b.point]).collect())
+        .collect()
+}
+
+/// The cut segments of every triangle on every plane, with the mesh edges
+/// their ends lie on.
+fn cut_segments(mesh: &Mesh, heights: &[f64]) -> Vec<Vec<[End; 2]>> {
+    let mut segments: Vec<Vec<[End; 2]>> = vec![Vec::new(); heights.len()];
+
+    for tri in &mesh.triangles {
+        let v = tri.map(|i| mesh.vertices[i as usize]);
+        let z_min = v[0][2].min(v[1][2]).min(v[2][2]);
+        let z_max = v[0][2].max(v[1][2]).max(v[2][2]);
+        let first = heights.partition_point(|&z| z < z_min);
+        for (layer, &z) in heights.iter().enumerate().skip(first) {
+            if z >= z_max {
+                break;
+            }
+            let mut ends: [Option<End>; 2] = [None, None];
+            let mut count = 0;
+            for k in 0..3 {
+                let (i, j) = (tri[k], tri[(k + 1) % 3]);
+                // Always interpolate from the lower index so both triangles
+                // sharing this edge compute bit-identical points.
+                let (lo, hi) = (i.min(j), i.max(j));
+                let (p, q) = (mesh.vertices[lo as usize], mesh.vertices[hi as usize]);
+                if (p[2] > z) == (q[2] > z) {
+                    continue;
+                }
+                let t = (z - p[2]) / (q[2] - p[2]);
+                // With outward-facing triangles, walking from the edge that
+                // goes down through the plane to the one that comes up keeps
+                // the solid on the left.
+                let rises = mesh.vertices[i as usize][2] <= z;
+                if count < 2 {
+                    ends[usize::from(rises)] = Some(End {
+                        edge: edge_key(i, j),
+                        point: [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])],
+                    });
+                }
+                count += 1;
+            }
+            if let (2, [Some(a), Some(b)]) = (count, ends) {
+                segments[layer].push([a, b]);
+            }
+        }
+    }
+    segments
 }
 
 /// Joins segments that share mesh edges into closed loops. Also returns the
@@ -204,6 +223,28 @@ mod tests {
             assert_eq!(shapes[0].len(), 1);
             assert!((area(shapes) - 400.0).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn segments_keep_the_solid_on_their_left() {
+        let mesh = Mesh::cuboid(10.0, 10.0, 10.0);
+        let layers = slice_segments(&mesh, &[5.0, 20.0]);
+        // Four sides of two triangles each; nothing above the cube.
+        assert_eq!(layers[0].len(), 8);
+        assert!(layers[1].is_empty());
+        for [a, b] in &layers[0] {
+            let left = (b[0] - a[0]) * (5.0 - a[1]) - (b[1] - a[1]) * (5.0 - a[0]);
+            assert!(left > 0.0, "{a:?} {b:?}");
+        }
+        // Some of the triangles give just their segments, though they do
+        // not close.
+        let mut side = mesh.clone();
+        side.triangles
+            .retain(|t| t.iter().all(|&v| mesh.vertices[v as usize][0] == 10.0));
+        let layers = slice_segments(&side, &[5.0]);
+        assert_eq!(layers[0].len(), 2);
+        assert!(layers[0].iter().flatten().all(|p| p[0] == 10.0));
+        assert!(slice_mesh(&side, &[5.0])[0].is_empty());
     }
 
     #[test]
