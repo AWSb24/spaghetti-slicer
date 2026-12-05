@@ -639,3 +639,86 @@ fn drain_holes_go_where_the_user_wants_them() {
         auto_print.layers.iter().map(|l| &l.png).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn pwmx_holds_the_settings_and_every_layer_image() {
+    let settings = SlaSettings {
+        resolution_x: 400,
+        resolution_y: 250,
+        display_width: 20.0,
+        display_height: 12.5,
+        layer_height: 0.1,
+        exposure_time: 2.5,
+        bottom_exposure_time: 30.0,
+        bottom_layers: 3,
+        light_off_delay: 0.5,
+        ..SlaSettings::default()
+    };
+    let mesh = Mesh::cuboid(8.0, 5.0, 1.0);
+    let print = slice_ok(&mesh, &settings);
+    let file = write_pwmx(&print, &mesh).unwrap();
+    let u32_at = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let f32_at = |at: usize| f32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    assert_eq!(&file[..12], b"ANYCUBIC\0\0\0\0");
+    assert_eq!(&file[0x30..0x36], b"HEADER");
+    assert_eq!(&file[0x90..0x97], b"PREVIEW");
+    let layerdef = u32_at(0x24) as usize;
+    assert_eq!(&file[layerdef..layerdef + 8], b"LAYERDEF");
+    assert_eq!(u32_at(layerdef + 16) as usize, print.layers.len());
+    assert_eq!(f32_at(0x40), 50.0);
+    assert_eq!(f32_at(0x48), 2.5);
+    assert_eq!(f32_at(0x4c), 0.5);
+    assert_eq!(f32_at(0x54), 3.0);
+    assert_eq!((u32_at(0x6c), u32_at(0x70)), (400, 250));
+    // The images follow one another to the end of the file.
+    let last = layerdef + 20 + 32 * (print.layers.len() - 1);
+    assert_eq!((u32_at(last) + u32_at(last + 4)) as usize, file.len());
+    for (index, layer) in print.layers.iter().enumerate() {
+        let (_, _, pixels) = decode_png(&layer.png);
+        let (_, _, levels) = pwmx::tests::read_layer(&file, index);
+        let expected: Vec<u8> = pixels
+            .iter()
+            .map(|&p| ((u16::from(p) * 15 + 127) / 255) as u8)
+            .collect();
+        assert_eq!(levels, expected, "layer {index}");
+        let exposure = f32_at(layerdef + 20 + 32 * index + 16);
+        assert_eq!(f64::from(exposure), layer.exposure_time);
+    }
+    // The open archive is unchanged by the new setting.
+    let plain = slice_ok(
+        &mesh,
+        &SlaSettings {
+            light_off_delay: 1.0,
+            ..settings
+        },
+    );
+    assert_eq!(
+        write_archive(&plain).unwrap(),
+        write_archive(&print).unwrap()
+    );
+}
+
+/// The `.pwmx` files of the user's printer in `corpus/` (not in the
+/// repository) decode as this slicer writes them: every layer covers the
+/// whole screen.
+#[test]
+#[ignore = "needs the .pwmx files in corpus/"]
+fn pwmx_files_of_photon_workshop_decode() {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(corpus).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "pwmx") {
+            continue;
+        }
+        let file = std::fs::read(&path).unwrap();
+        let layerdef = u32::from_le_bytes(file[0x24..0x28].try_into().unwrap()) as usize;
+        let count = u32::from_le_bytes(file[layerdef + 16..layerdef + 20].try_into().unwrap());
+        for index in [0, count as usize / 2, count as usize - 1] {
+            let (width, height, levels) = pwmx::tests::read_layer(&file, index);
+            assert_eq!(levels.len(), (width * height) as usize, "{path:?} {index}");
+        }
+        seen += 1;
+    }
+    assert!(seen > 0);
+}

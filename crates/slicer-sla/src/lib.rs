@@ -1,14 +1,14 @@
 //! Resin (MSLA) pipeline: cuts a mesh into layers, renders every layer as a
 //! grey-scale image for the printer's screen and packs the images with a
-//! JSON manifest into a ZIP archive (described in `docs/sla-format.md`).
+//! JSON manifest into a ZIP archive (described in `docs/sla-format.md`), or
+//! into the print file of the Anycubic Photon Mono X ([`write_pwmx`],
+//! described in `docs/pwmx-format.md`).
 //!
 //! All lengths are millimetres, times seconds.
 
-// ponytail: vendor formats (.pwmx and similar) are not written, only the
-// open archive.
-
 mod hollow;
 mod orient;
+mod pwmx;
 pub mod raster;
 mod supports;
 
@@ -89,6 +89,9 @@ pub struct SlaSettings {
     /// Whether to turn the model before slicing into the orientation that
     /// needs the fewest supports for its height (see `docs/sla-format.md`).
     pub auto_orient: bool,
+    /// Seconds the screen stays dark after the build plate has come down,
+    /// before the next layer is exposed. Only the `.pwmx` file carries it.
+    pub light_off_delay: f64,
 }
 
 /// A drain hole at a position chosen by the user: a vertical hole through
@@ -164,6 +167,7 @@ impl Default for SlaSettings {
             drain_hole_diameter: 2.0,
             drain_holes: Vec::new(),
             auto_orient: false,
+            light_off_delay: 1.0,
         }
     }
 }
@@ -175,7 +179,7 @@ const DEGENERATE_HEIGHT: f64 = 1e-6;
 /// Allowed range of every number setting and whether it must be a whole
 /// number. Switches such as `supports` take 0 or 1. `drain_holes` is a list
 /// and checked on its own.
-const LIMITS: [(&str, f64, f64, bool); 26] = [
+const LIMITS: [(&str, f64, f64, bool); 27] = [
     ("resolution_x", 1.0, 20000.0, true),
     ("resolution_y", 1.0, 20000.0, true),
     ("display_width", 1.0, 1000.0, false),
@@ -202,6 +206,7 @@ const LIMITS: [(&str, f64, f64, bool); 26] = [
     ("hollow_wall", 0.0, 20.0, false),
     ("drain_hole_diameter", 0.0, 20.0, false),
     ("auto_orient", 0.0, 1.0, true),
+    ("light_off_delay", 0.0, 60.0, false),
 ];
 
 /// Settings that belong to a feature that is switched off. The manifest
@@ -214,6 +219,8 @@ fn unused(settings: &SlaSettings, key: &str) -> bool {
         "hollow_wall" | "drain_hole_diameter" => settings.hollow_wall == 0.0,
         "drain_holes" => settings.hollow_wall == 0.0 || settings.drain_holes.is_empty(),
         "auto_orient" => !settings.auto_orient,
+        // Only the `.pwmx` file carries it.
+        "light_off_delay" => true,
         _ => (key == "supports" || key.starts_with("support_")) && !settings.supports,
     }
 }
@@ -438,6 +445,7 @@ pub struct SlaPrint {
 }
 
 pub use orient::Orientation;
+pub use pwmx::write_pwmx;
 
 /// Cuts `mesh` into layers and renders each one. The model is centred on
 /// the screen and placed on the build plate.

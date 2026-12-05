@@ -13,6 +13,7 @@ Thumbs.db
 # Private test models, see corpus/README.md
 /corpus/*.stl
 /corpus/*.3mf
+/corpus/*.pwmx
 /fuzz/target
 /fuzz/corpus
 /fuzz/artifacts

@@ -101,3 +101,27 @@ pub fn rasterize(shapes: &[Shape], settings: &SlaSettings) -> Vec<u8> {
 pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> std::io::Result<Vec<u8>> {
     slicer_core::png::encode(width, height, slicer_core::png::ColorType::Grey, pixels)
 }
+
+/// The pixels of a layer image written by [`encode_png`], rows one after
+/// another; `None` for anything else.
+pub fn decode_png(png: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let (width, height, color) = slicer_core::png::header(png)?;
+    if color != slicer_core::png::ColorType::Grey || png.get(37..41)? != b"IDAT" {
+        return None;
+    }
+    let len = u32::from_be_bytes(png.get(33..37)?.try_into().ok()?) as usize;
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(png.get(41..41 + len)?)
+        .read_to_end(&mut raw)
+        .ok()?;
+    let row = width as usize + 1;
+    if raw.len() != row * height as usize || raw.chunks(row).any(|r| r[0] != 0) {
+        return None;
+    }
+    Some(
+        raw.chunks(row)
+            .flat_map(|r| r[1..].iter().copied())
+            .collect(),
+    )
+}

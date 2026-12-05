@@ -14,7 +14,7 @@ What works: STL and 3MF import (geometry, and 3MF materials as extruders; one pl
 - The time estimate has not been compared with a real print. Heating counts only when you give the heat rates of your printer (`nozzle_heat_rate`, `bed_heat_rate`).
 - Mesh repair does not fix parts that touch or overlap along an edge or a face (edges with more than two triangles); such models are sliced as they are and reported as `mesh.not_repairable`. A hole whose every patch would cut through its own part of the model stays open (`mesh.patch_crosses_mesh`). Objects with settings of their own are repaired without removing repeated triangles or turning inside-out shells.
 - The desktop app is a first version.
-- The resin output (`slice-sla`) is a first step: an open archive of layer images, not a file any printer reads, and not yet checked on a device.
+- The resin output (`slice-sla`) has not been checked on a device: neither the open archive nor the `.pwmx` print file of the Anycubic Photon Mono X.
 - Server jobs that are still queued or running are lost when the server stops; finished ones survive only with `SPAGHETTI_DATA_DIR`.
 
 ## Trying it on a printer
@@ -139,10 +139,11 @@ writes `calibration-temperature.gcode`: a tower with one 10 mm block per tempera
 
 ### Resin (MSLA) printers (experimental)
 
-`slice-sla` writes one PNG per layer and a JSON manifest into a ZIP archive, described in [docs/sla-format.md](docs/sla-format.md). The defaults follow the screen of the Anycubic Photon Mono X; exposure and lift values are typical starting points, not tested with a resin. No printer reads this archive directly yet.
+`slice-sla` writes one PNG per layer and a JSON manifest into a ZIP archive, described in [docs/sla-format.md](docs/sla-format.md). The defaults follow the screen of the Anycubic Photon Mono X; exposure and lift values are typical starting points, not tested with a resin. No printer reads this archive directly. An output name ending in `.pwmx` writes the print file of the Anycubic Photon Mono X instead, worked out from print files of Anycubic Photon Workshop and described in [docs/pwmx-format.md](docs/pwmx-format.md); it also carries `light_off_delay` (s, 1 by default), the pause before each exposure. Whether the printer shows the image mirrored is not yet checked on the device.
 
 ```bash
 cargo run --release -p slicer-cli -- slice-sla model.stl -o model.sla.zip --set exposure_time=2.5
+cargo run --release -p slicer-cli -- slice-sla model.stl -o model.pwmx
 ```
 
 Add `--set supports=1 --set elevation=5 --set raft_thickness=1` for supports on a raft, and `--set hollow_wall=2` to hollow the model with a 2 mm wall and drain holes.

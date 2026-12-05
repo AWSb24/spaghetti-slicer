@@ -150,7 +150,8 @@ enum Command {
     SliceSla {
         /// Model file (STL or 3MF)
         input: PathBuf,
-        /// Archive to write [default: input with .sla.zip extension]
+        /// File to write [default: input with .sla.zip extension]; a name
+        /// ending in .pwmx writes the print file of the Anycubic Photon Mono X
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Override a resin setting, e.g. --set exposure_time=2.5
@@ -1057,8 +1058,15 @@ fn slice_sla(
     let mut warnings = Diagnostics::new();
     let mesh = slicer_formats::parse_model(&bytes, None, &mut warnings).map_err(in_file(&input))?;
     let print = slicer_sla::slice(&mesh, &settings, &mut warnings).map_err(|e| e.diagnostic())?;
-    let archive = slicer_sla::write_archive(&print).map_err(|e| e.diagnostic())?;
     let output = output.unwrap_or_else(|| input.with_extension("sla.zip"));
+    let pwmx = output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pwmx"));
+    let archive = match pwmx {
+        true => slicer_sla::write_pwmx(&print, &mesh),
+        false => slicer_sla::write_archive(&print),
+    }
+    .map_err(|e| e.diagnostic())?;
     fs::write(&output, archive).map_err(|e| io_error("io.write", &output, &e))?;
     let mut result = json!({
         "output": output.display().to_string(),
