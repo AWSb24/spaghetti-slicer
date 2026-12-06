@@ -2402,10 +2402,6 @@ fn purge_fill(
     (pieces, held)
 }
 
-/// For every path of a layer: whether the move to its start stays inside
-/// the outline of the layer. Only asked for infill and inner walls; before
-/// an outer wall the nozzle always retracts, to keep the visible surface
-/// clean.
 /// For every path of a layer whose travel would leave the part, the way
 /// round inside it (see [`comb::route`]), if there is one, and whether it
 /// stays inside all the way (`false`: it hops once over open air to
