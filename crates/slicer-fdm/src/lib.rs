@@ -1497,16 +1497,15 @@ fn generate_together(
     };
     let raft_extruders = raft::extruders(raft_settings, raft_tools, raft_count);
     // The extruder that finished a layer starts the next one; the others
-    // follow in ascending order.
+    // follow by the least purge (see `printing_order`).
+    let flush = settings.flush_matrix().unwrap_or_default();
     let mut tool = extruder;
     let mut orders: Vec<Vec<u32>> = Vec::new();
     let listed = geometry
         .iter()
         .map(|(groups, _, _)| groups.iter().map(|(e, _)| *e).collect::<Vec<u32>>());
-    for mut order in raft_extruders.into_iter().chain(listed) {
-        if let Some(at) = order.iter().position(|&e| e == tool) {
-            order[..=at].rotate_right(1);
-        }
+    for order in raft_extruders.into_iter().chain(listed) {
+        let order = printing_order(order, tool, &flush);
         tool = order.last().copied().unwrap_or(tool);
         orders.push(order);
     }
@@ -3356,6 +3355,38 @@ fn retraction_travel(settings: &Settings) -> f64 {
     settings.travel_speed
         * settings.retraction_length
         * (1.0 / settings.retraction_speed + 1.0 / deretraction_speed)
+}
+
+/// The extruders `order` of a layer (ascending) in printing order after
+/// `tool`, the extruder in use: `tool` first if the layer uses it, then
+/// each time the extruder the least purge changes to (`flush`, see
+/// `Settings::flush_matrix`; the lower one on a tie, so with equal or no
+/// purge volumes the others follow in ascending order).
+// ponytail: greedy, one change at a time; with many extruders a whole
+// order with less purge may exist.
+fn printing_order(mut order: Vec<u32>, tool: u32, flush: &[Vec<f64>]) -> Vec<u32> {
+    let purge = |from: u32, to: u32| {
+        let row = flush.get(from as usize);
+        row.and_then(|row| row.get(to as usize))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let mut out = Vec::with_capacity(order.len());
+    let mut at = tool;
+    if let Some(i) = order.iter().position(|&e| e == tool) {
+        out.push(order.remove(i));
+    }
+    while !order.is_empty() {
+        let mut next = 0;
+        for (i, &e) in order.iter().enumerate() {
+            if purge(at, e) < purge(at, order[next]) {
+                next = i;
+            }
+        }
+        at = order.remove(next);
+        out.push(at);
+    }
+    out
 }
 
 /// Whether at most a tenth of `shape` lies outside `area`.
@@ -7834,6 +7865,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn extruders_follow_one_another_by_the_least_purge() {
+        let flush = vec![
+            vec![0.0, 300.0, 50.0, 200.0],
+            vec![300.0, 0.0, 300.0, 40.0],
+            vec![50.0, 300.0, 0.0, 100.0],
+            vec![200.0, 30.0, 100.0, 0.0],
+        ];
+        // From 0: 2 is cheapest, then 3 (100), then 1 (30).
+        assert_eq!(printing_order(vec![0, 1, 2, 3], 0, &flush), [0, 2, 3, 1]);
+        // The extruder in use goes first even when it is not the lowest.
+        assert_eq!(printing_order(vec![0, 1, 2, 3], 3, &flush), [3, 1, 0, 2]);
+        // Without purge volumes: the one in use, then ascending, as before.
+        assert_eq!(printing_order(vec![0, 1, 2, 3], 2, &[]), [2, 0, 1, 3]);
+        assert_eq!(printing_order(vec![1, 3], 0, &[]), [1, 3]);
     }
 
     #[test]
