@@ -368,12 +368,11 @@ impl Tile {
     }
 }
 
-/// A texture image (`<m:texture2d>`): the part holding it, whether it is
-/// a PNG image, and how it continues along u and v.
+/// A texture image (`<m:texture2d>`): the part holding it and how it
+/// continues along u and v.
 #[derive(Debug, Clone)]
 struct Texture {
     path: String,
-    png: bool,
     tile: [Tile; 2],
 }
 
@@ -548,14 +547,11 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
                         }
                     }
                     "texture2d" => {
-                        let [id, path, kind, u, v] = attributes(
-                            &element,
-                            ["id", "path", "contenttype", "tilestyleu", "tilestylev"],
-                        );
+                        let [id, path, u, v] =
+                            attributes(&element, ["id", "path", "tilestyleu", "tilestylev"]);
                         if let (Some(id), Some(path)) = (number(id), path) {
                             let texture = Texture {
                                 path,
-                                png: kind.is_some_and(|k| k.trim() == "image/png"),
                                 tile: [Tile::parse(u.as_deref()), Tile::parse(v.as_deref())],
                             };
                             part.textures.insert(id, texture);
@@ -908,18 +904,22 @@ impl<'a> Package<'a> {
         }
     }
 
-    /// Reads and decodes a texture image.
-    // ponytail: only PNG images are read. JPEG decoders round differently
-    // from one implementation (and processor) to the next, which could
-    // change the extruder of a triangle between platforms.
+    /// Reads and decodes a texture image, PNG or JPEG by its first bytes
+    /// (JPEG with the integer decoder of [`crate::jpeg`], which gives every
+    /// platform the same pixels).
     fn read_texture(&mut self, texture: &Texture) -> Result<Image, String> {
-        if !texture.png {
-            return Err("only PNG textures are read".to_string());
-        }
         let bytes = self
             .read_bytes(&texture.path, MAX_TEXTURE_BYTES)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "the package has no such part".to_string())?;
+        if bytes.starts_with(&[0xFF, 0xD8]) {
+            let (width, height, pixels) = crate::jpeg::decode(&bytes, MAX_TEXTURE_PIXELS)?;
+            return Ok(Image {
+                width,
+                height,
+                pixels,
+            });
+        }
         Image::decode_png(&bytes)
     }
 
@@ -1707,8 +1707,9 @@ fn project(text: &str) -> ProjectLayout {
 /// extruder of the material whose colour lies nearest (in red, green and
 /// blue), or with extruder 0 without any (`model.triangle_colours`).
 /// Textures that cannot be read are reported (`model.texture_unreadable`)
-/// and their triangles count as without a property; JPEG textures are not
-/// read. See [`parse_3mf_plate_with_filaments`] for matching the colours
+/// and their triangles count as without a property. PNG and baseline JPEG
+/// textures are read, JPEG in integers so that every platform gets the same
+/// pixels. See [`parse_3mf_plate_with_filaments`] for matching the colours
 /// with the filaments instead.
 pub fn parse_3mf(bytes: &[u8], diagnostics: &mut Diagnostics) -> Result<Mesh, ThreeMfError> {
     parse_3mf_plate(bytes, None, diagnostics)
@@ -2841,6 +2842,19 @@ mod tests {
         let (mesh, _) = read("mirror");
         assert_eq!(extruders(&mesh), [2, 1, 0, 3]);
 
+        // A JPEG texture with the same colours in 8 x 8 blocks.
+        let text = textured("wrap", "image/jpeg");
+        let parts = [
+            ("3D/3dmodel.model", text.as_bytes()),
+            (
+                "3D/Textures/t.png",
+                include_bytes!("testdata/quadrants.jpg").as_slice(),
+            ),
+        ];
+        let (mesh, diagnostics) = parse_with(&parts, &filaments);
+        assert_eq!(extruders(&mesh), [2, 1, 0, 2]);
+        assert_eq!(diagnostics.codes(), ["model.triangle_colours"]);
+
         // A coordinate that is not a number is no colour.
         let text = textured("wrap", "image/png").replace("p1=\"3\"", "p1=\"4\"");
         let parts = [
@@ -2861,7 +2875,7 @@ mod tests {
         let jpeg = textured("wrap", "image/jpeg");
         let text = textured("wrap", "image/png");
         let cases: [(&str, &[u8]); 4] = [
-            (&jpeg, &png),
+            (&jpeg, include_bytes!("testdata/progressive.jpg")),
             (&text, b"not a png"),
             (&text, &png[..png.len() / 2]),
             (

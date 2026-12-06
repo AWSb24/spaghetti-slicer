@@ -113,6 +113,7 @@ All three must pass. New behaviour needs a test.
 | Resin layer images (scanline fill with non-zero winding, supersampling) | Standard scanline fill, own design |
 | PNG writer for resin layers | PNG specification (ISO/IEC 15948); `flate2` and `crc32fast` crates (MIT OR Apache-2.0) |
 | Resin print archive (`.sla.zip`) | Own design, described in `docs/sla-format.md` |
+| JPEG texture decoder (Huffman, dequantisation, inverse DCT with a fixed table of cosines, linear chroma upsampling, YCbCr to RGB in fixed point) | ITU-T T.81 and the JFIF colour equations; own integer implementation. The test images were made with Pillow and compared with its (libjpeg) decoding; no decoder source code read |
 | Photon Mono X print file (`.pwmx`) | Worked out only from six print files Anycubic Photon Workshop wrote for the user's printer (`corpus/`, not in the repository), described in `docs/pwmx-format.md`; no description or source code of others used |
 | Extrusion rate smoothing on external walls only; machine limits not emitted for Klipper profiles; bottom interface layers counted from the top | Setting names and behaviour from Orca's user documentation; the walls that ramp, and the interface stacks standing on the model found by where they end without support below, own design |
 | Extruder order per layer by the least purge (greedy nearest neighbour over `flush_volumes`) | Own design |

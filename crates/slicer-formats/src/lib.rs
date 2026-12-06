@@ -1,6 +1,7 @@
 //! Reading and writing model and project formats (STL, 3MF).
 
 pub mod bambu;
+mod jpeg;
 pub mod project;
 pub mod project_settings;
 pub mod stl;
