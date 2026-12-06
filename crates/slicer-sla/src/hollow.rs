@@ -81,7 +81,7 @@ pub(crate) fn hollow(
             Diagnostic::warning(
                 "sla.drain_hole_missed",
                 format!(
-                    "drain hole {number} of `drain_holes` meets no cavity straight above or below it"
+                    "drain hole {number} of `drain_holes` meets no cavity straight above or below it, nor beside it within its radius of the model"
                 ),
             )
             .with("hole", number),
@@ -108,6 +108,21 @@ pub(crate) fn hollow(
         };
         // The nearest layer whose cavity the hole meets, looking up first.
         let k = ((at[2] / height).floor().max(0.0) as usize).min(count - 1);
+        // A point on the side of the model (the hole reaches out of it on
+        // its own layer) gets a hole sideways.
+        let on_side = !difference(&hole, &solid[k]).is_empty();
+        if on_side
+            && side_hole(
+                slices,
+                (&solid, &cavities),
+                (at, radius),
+                height,
+                &mut cavity_of,
+            )
+        {
+            drains.push(([at[0], at[1]], radius));
+            continue;
+        }
         let found = (0..count).find_map(|d| {
             [Some(k + d).filter(|&m| m < count), k.checked_sub(d)]
                 .into_iter()
@@ -240,6 +255,87 @@ impl Cavities {
     fn all_drained(&self) -> bool {
         (0..self.parent.len()).all(|n| self.parent[n] != n || self.drained[n])
     }
+}
+
+/// Drills a drain hole of `radius` sideways at `at`, a point on the side
+/// of the model (at most `radius` from it): straight towards the nearest
+/// point of a cavity on the layer of `at` (layers of `height`), a round
+/// hole across the layers it spans (`solid` and `cavities` per layer).
+/// Takes the cavity it reaches as drained and returns true; false, drilling
+/// nothing, if `at` lies farther from the model or the layer has no cavity.
+fn side_hole(
+    slices: &mut [Shapes],
+    (solid, cavities): (&[Shapes], &[Shapes]),
+    (at, radius): ([f64; 3], f64),
+    height: f64,
+    cavity_of: &mut Option<Cavities>,
+) -> bool {
+    let count = slices.len();
+    let k = ((at[2] / height).floor().max(0.0) as usize).min(count - 1);
+    let point = [at[0], at[1]];
+    let near = vec![vec![disc(&unit_circle(32), point, radius)]];
+    if intersection(&solid[k], &near).is_empty() {
+        return false;
+    }
+    // The nearest point of a cavity on the layer.
+    let mut nearest: Option<(f64, Point)> = None;
+    for contour in cavities[k].iter().flatten() {
+        for (i, &a) in contour.iter().enumerate() {
+            let b = contour[(i + 1) % contour.len()];
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let length = d[0] * d[0] + d[1] * d[1];
+            let t = match length > 0.0 {
+                true => {
+                    (((point[0] - a[0]) * d[0] + (point[1] - a[1]) * d[1]) / length).clamp(0.0, 1.0)
+                }
+                false => 0.0,
+            };
+            let q = [a[0] + d[0] * t, a[1] + d[1] * t];
+            let distance = ((q[0] - point[0]).powi(2) + (q[1] - point[1]).powi(2)).sqrt();
+            if nearest.is_none_or(|(best, _)| distance < best) {
+                nearest = Some((distance, q));
+            }
+        }
+    }
+    let Some((distance, target)) = nearest.filter(|(d, _)| *d > 1e-9) else {
+        return false;
+    };
+    let direction = [
+        (target[0] - point[0]) / distance,
+        (target[1] - point[1]) / distance,
+    ];
+    let across = [-direction[1], direction[0]];
+    // From a radius outside the surface to half a radius into the cavity.
+    let from = [
+        point[0] - direction[0] * radius,
+        point[1] - direction[1] * radius,
+    ];
+    let to = [
+        target[0] + direction[0] * radius / 2.0,
+        target[1] + direction[1] * radius / 2.0,
+    ];
+    for m in 0..count {
+        let dz = (m as f64 + 0.5) * height - at[2];
+        if dz.abs() >= radius {
+            continue;
+        }
+        let half = (radius * radius - dz * dz).sqrt();
+        let slot = vec![vec![vec![
+            [from[0] - across[0] * half, from[1] - across[1] * half],
+            [to[0] - across[0] * half, to[1] - across[1] * half],
+            [to[0] + across[0] * half, to[1] + across[1] * half],
+            [from[0] + across[0] * half, from[1] + across[1] * half],
+        ]]];
+        slices[m] = difference(&slices[m], &slot);
+        if let Some(cavity_of) = cavity_of.as_mut() {
+            for (a, region) in cavities[m].iter().enumerate() {
+                if !intersection(&vec![region.clone()], &slot).is_empty() {
+                    cavity_of.drain(m, a);
+                }
+            }
+        }
+    }
+    true
 }
 
 /// A point inside a shape: the middle of the widest stretch of the

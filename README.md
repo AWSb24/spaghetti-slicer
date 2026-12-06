@@ -149,7 +149,7 @@ cargo run --release -p slicer-cli -- slice-sla model.stl -o model.pwmx
 Add `--set supports=1 --set elevation=5 --set raft_thickness=1` for supports on a raft, and `--set hollow_wall=2` to hollow the model with a 2 mm wall and drain holes.
 
 - `support_on_build_plate_only = 0` lets supports stand on the model where it lies below an overhang, on a foot shaped like the tip; by default such overhangs get no supports. A 3DBenchy at 0.1 mm raised by 5 mm on a raft: 18.34 instead of 17.48 ml of resin.
-- `drain_holes = x,y,z[,diameter];...` drills vertical drain holes through points of the model (in the coordinates of the model file, usually on its bottom or top) from the nearest cavity above or below them; a cavity they reach gets no automatic hole. A point that meets no cavity gives warning `sla.drain_hole_missed`.
+- `drain_holes = x,y,z[,diameter];...` drills drain holes through points of the model (in the coordinates of the model file): through a point on its bottom or top a vertical hole from the nearest cavity above or below, through a point on its side (where the hole reaches out of the model on the point's own layer) a horizontal hole straight to the nearest cavity on that layer; a cavity they reach gets no automatic hole. A point that meets no cavity gives warning `sla.drain_hole_missed`.
 - `auto_orient = 1` turns the model before slicing: of 288 turns about Y and X in steps of 15°, the one that fits and has the lowest score `support_area + 10 · height` (area in mm² of the surfaces needing supports, seen from below; height in mm) wins, the smallest turn on a tie. A turn that does not fit the screen is also tried turned about the vertical axis by 15° to 165°, so a long flat part lies diagonally instead of standing up (`rotate_z`). The turn is reported as `orientation` in the `--json` output and as `model_orientation` in the manifest. A 3DBenchy is turned by −45° about Y and 165° about X (227 mm² of supported area, 57.9 mm high); slicing it took about 2 s longer.
 
 ### Several models on one plate
@@ -266,7 +266,7 @@ Errors go to stderr with exit code 1. With `--json`, errors and warnings are obj
 | `slicing.vase_islands` (warning) | In vase mode some layers have lines along parts too narrow for a wall loop besides the outer walls of their islands; they print flat. Context: `layers`, `first_layer`, `last_layer` |
 | `slicing.vase_holes` (warning) | In vase mode the outline of some layers has holes; only the outer outline of every island is printed. Context: `layers`, `first_layer`, `last_layer` |
 | `sla.floating_model`, `sla.sealed_cavity`, `sla.drain_on_plate` (warnings) | Resin: the model is raised without supports; a hollowed model has no drain holes; a drain hole opens onto the plate or raft |
-| `sla.drain_hole_missed` (warning) | Resin: a drain hole of `drain_holes` meets no cavity straight above or below it, or the model is not hollowed. Context: `hole` (counted from 1) when hollowed |
+| `sla.drain_hole_missed` (warning) | Resin: a drain hole of `drain_holes` meets no cavity straight above or below it nor beside it, or the model is not hollowed. Context: `hole` (counted from 1) when hollowed |
 
 ## Desktop app (preview)
 

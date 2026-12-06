@@ -739,3 +739,32 @@ fn auto_orient_turns_about_the_vertical_axis_to_fit_the_screen() {
     // Lying flat, it prints in 5 mm of layers instead of standing up.
     assert_eq!(print.layers.len(), 100);
 }
+
+#[test]
+fn drain_holes_on_the_side_go_in_sideways() {
+    let cube = Mesh::cuboid(20.0, 20.0, 20.0);
+    let settings = SlaSettings {
+        hollow_wall: 2.0,
+        elevation: 3.0,
+        raft_thickness: 1.0,
+        supports: true,
+        ..coarse(0.2)
+    };
+    let plain = slice_ok(&cube, &settings);
+    // A 3 mm hole in the middle of the side at x = 0.
+    let mut side = settings.clone();
+    side.set("drain_holes", "0,10,10,3").unwrap();
+    let mut warnings = Diagnostics::new();
+    let print = slice(&cube, &side, &mut warnings).unwrap();
+    assert!(warnings.as_slice().is_empty(), "{:?}", warnings.as_slice());
+    let around = (415, 545, 235, 365);
+    let trapped = enclosed_volume(&print, around);
+    assert!(trapped < 1.0, "{trapped} mm³ trapped");
+    // The layers through the middle of the hole lose the wall there; the
+    // top and bottom walls stay whole (no automatic hole either).
+    // Raft and elevation lift the model by 4 mm: its middle is layer 70.
+    let middle = 70;
+    assert!(print.layers[middle].lit_pixels < plain.layers[middle].lit_pixels);
+    let last = plain.layers.len() - 1;
+    assert!(print.layers[last].lit_pixels >= plain.layers[last].lit_pixels);
+}

@@ -178,8 +178,14 @@ the resin; they have not been verified on the device.
    layer to the next count as one cavity; a cavity reached by a chosen
    hole gets no automatic hole. A chosen hole that meets no cavity is
    skipped with warning `sla.drain_hole_missed` (also when the model is
-   not hollowed). Points on the sides of a model do not work, since the
-   holes are vertical.
+   not hollowed). A point on the side of the model, where the hole's
+   disc reaches out of the model on the point's own layer, gets a
+   horizontal hole instead: from one radius outside the point straight to
+   the nearest point of a cavity on that layer and half a radius into
+   it, cut from every layer the round hole spans with the width of the
+   hole at that height. Only when the point lies more than one radius
+   from the model or its layer has no cavity is the vertical hole
+   tried.
 4. Supports (`supports` = 1): support points are the points of a grid of
    `support_spacing` (anchored at the screen's corner) under every triangle
    facing down more than `support_overhang_angle` from the vertical, plus
