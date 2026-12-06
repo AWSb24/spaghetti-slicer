@@ -2128,6 +2128,60 @@ mod tests {
     }
 
     #[test]
+    fn brims_of_other_stacks_keep_off_an_object() {
+        // Two cubes 4 mm apart, each with an 8 mm brim; the second has
+        // layers of its own.
+        let settings = Settings {
+            brim_width: 8.0,
+            ..Settings::default()
+        };
+        let objects = [cube(20.0), cube(44.0)];
+        let thin = Settings {
+            layer_height: 0.1,
+            ..settings.clone()
+        };
+        let (two, warnings) = slice(&objects, &[None, Some(thin)], &settings);
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        // Points every 0.1 mm along the brim lines.
+        let mut brim: Vec<slicer_core::Point> = Vec::new();
+        for path in two.layers[0]
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::Brim)
+        {
+            let mut points = path.points.clone();
+            if path.closed {
+                points.push(points[0]);
+            }
+            for w in points.windows(2) {
+                let n = (slicer_core::polygon::distance(w[0], w[1]) / 0.1)
+                    .ceil()
+                    .max(1.0);
+                for k in 0..=n as usize {
+                    let t = k as f64 / n;
+                    brim.push([
+                        w[0][0] + (w[1][0] - w[0][0]) * t,
+                        w[0][1] + (w[1][1] - w[0][1]) * t,
+                    ]);
+                }
+            }
+        }
+        assert!(!brim.is_empty());
+        // No brim line runs through either cube.
+        let inside = |p: &slicer_core::Point, x: f64| {
+            p[0] > x + 0.01 && p[0] < x + 19.99 && p[1] > 50.01 && p[1] < 69.99
+        };
+        let bad: Vec<_> = brim
+            .iter()
+            .filter(|p| inside(p, 20.0) || inside(p, 44.0))
+            .take(5)
+            .collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        // Between them both brims still reach in.
+        assert!(brim.iter().any(|p| p[0] > 40.0 && p[0] < 44.0));
+    }
+
+    #[test]
     fn objects_with_their_own_layer_height_print_next_to_others() {
         let settings = Settings {
             skirt_loops: 1,

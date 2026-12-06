@@ -14,7 +14,9 @@ use slicer_profiles::Settings;
 use crate::objects::{self, Stack};
 use crate::plate::{self, Placement};
 use crate::sequential::{self, Placed};
-use crate::{FdmError, HeightRange, Layer, NO_OBJECT, OwnSettings, Progress, Toolpaths};
+use crate::{
+    FdmError, HeightRange, Layer, NO_OBJECT, OwnSettings, Path, PathKind, Progress, Toolpaths,
+};
 
 /// Layers of different stacks whose tops lie closer together than this, in
 /// millimetres, are printed as one.
@@ -65,13 +67,13 @@ pub(crate) fn obstacle(
 /// alone on the plate with the layer settings of their stack, and merges
 /// their layers by height (see [`merge`]). The skirt goes with the first
 /// stack, around the first layers of all objects; every object keeps its
-/// brim and its supports.
-// ponytail: the supports and brim of a stack do not know the objects of the
-// others, so objects of different stacks closer together than their brims
-// or supports reach get them on top of each other. The first layer of
-// another stack counts for the skirt as its objects cut there, without its
-// supports and brim. Diagnostics of the stacks come once for every stack
-// that reports them, and the progress starts over with every stack.
+/// brim and its supports, but where they would reach the objects of other
+/// stacks they are cut back (see [`keep_off`]).
+// ponytail: supports of one stack do not stand on the objects of another,
+// they are only cut where those stand. The first layer of another stack
+// counts for the skirt as its objects cut there, without its supports and
+// brim. Diagnostics of the stacks come once for every stack that reports
+// them, and the progress starts over with every stack.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate(
     objects: &[Mesh],
@@ -171,7 +173,24 @@ pub(crate) fn generate(
                 diagnostics.push(diagnostic.clone());
             }
         }
-        for mut layer in toolpaths?.layers {
+        let mut layers = toolpaths?.layers;
+        // The objects of the other stacks, cut in the middle of every layer
+        // of this one.
+        let others: Vec<Mesh> = (0..objects.len())
+            .filter(|i| !stack.objects.contains(i))
+            .map(|i| placed[i].clone())
+            .collect();
+        if !others.is_empty() {
+            let mesh = plate::merge(&others, Placement::AsGiven);
+            let middles: Vec<f64> = layers.iter().map(|l| l.z - l.height / 2.0).collect();
+            let half = settings.line_width / 2.0;
+            for (layer, taken) in layers.iter_mut().zip(slice_mesh(&mesh, &middles)) {
+                let brim = polygon::offset(&taken, settings.brim_object_gap.max(0.0) + half);
+                let support = polygon::offset(&taken, settings.support_xy_distance + half);
+                layer.paths = keep_off(std::mem::take(&mut layer.paths), &brim, &support);
+            }
+        }
+        for mut layer in layers {
             for path in &mut layer.paths {
                 if let Some(&object) = stack.objects.get(path.object as usize) {
                     path.object = object as u32;
@@ -187,6 +206,67 @@ pub(crate) fn generate(
         object_settings,
         range_settings,
     })
+}
+
+/// `paths` without the parts of brim lines that lie on `brim` and of
+/// support lines that lie on `support` (where objects of other stacks
+/// stand, grown by the gap kept to them): such a path is cut into open
+/// pieces outside; every other path stays as it is.
+fn keep_off(paths: Vec<Path>, brim: &Shapes, support: &Shapes) -> Vec<Path> {
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let taken = match path.kind {
+            PathKind::Brim => brim,
+            PathKind::Support | PathKind::SupportInterface => support,
+            _ => {
+                out.push(path);
+                continue;
+            }
+        };
+        let mut line = path.points.clone();
+        if path.closed
+            && let Some(&first) = line.first()
+        {
+            line.push(first);
+        }
+        if taken.is_empty() || polygon::clip_polylines(taken, &[line.clone()]).is_empty() {
+            out.push(path);
+            continue;
+        }
+        // Everything around the path but `taken`.
+        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in &line {
+            for a in 0..2 {
+                low[a] = low[a].min(p[a] - 1.0);
+                high[a] = high[a].max(p[a] + 1.0);
+            }
+        }
+        let around = vec![vec![vec![
+            [low[0], low[1]],
+            [high[0], low[1]],
+            [high[0], high[1]],
+            [low[0], high[1]],
+        ]]];
+        let free = polygon::difference(&around, taken);
+        for (index, points) in polygon::clip_polylines(&free, &[line])
+            .into_iter()
+            .filter(|p| p.len() >= 2)
+            .enumerate()
+        {
+            out.push(Path {
+                points,
+                closed: false,
+                travel_inside: path.travel_inside && index == 0,
+                travel: if index == 0 {
+                    path.travel.clone()
+                } else {
+                    Vec::new()
+                },
+                ..path.clone()
+            });
+        }
+    }
+    out
 }
 
 /// The layers of all stacks, each with the number of its stack and those
