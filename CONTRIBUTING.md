@@ -114,6 +114,7 @@ All three must pass. New behaviour needs a test.
 | PNG writer for resin layers | PNG specification (ISO/IEC 15948); `flate2` and `crc32fast` crates (MIT OR Apache-2.0) |
 | Resin print archive (`.sla.zip`) | Own design, described in `docs/sla-format.md` |
 | Photon Mono X print file (`.pwmx`) | Worked out only from six print files Anycubic Photon Workshop wrote for the user's printer (`corpus/`, not in the repository), described in `docs/pwmx-format.md`; no description or source code of others used |
+| Extrusion rate smoothing on external walls only; machine limits not emitted for Klipper profiles; bottom interface layers counted from the top | Setting names and behaviour from Orca's user documentation; the walls that ramp, and the interface stacks standing on the model found by where they end without support below, own design |
 | Anycubic Photon Mono X screen and build volume | Manufacturer's product page |
 | Resin supports, raft and hollowing (grid support points, cone tips, 45° braces, hollowing as erosion by a ball, drain holes at cavity minima) | Own design; erosion from textbook mathematical morphology |
 | Resin supports standing on the model (foot as an upside-down tip cone on the highest upward surface below) | Own design; the setting is named after "support on build plate only" in the PrusaSlicer and Orca Slicer user documentation |

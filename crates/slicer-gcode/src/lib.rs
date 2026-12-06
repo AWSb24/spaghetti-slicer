@@ -2082,7 +2082,10 @@ impl Ramp {
 /// at its end, going down to the paths after; in between the flow follows
 /// the lower of the two lines, capped by the path's own. A travel, a tool
 /// change or the end of the layer ends a chain: the printer stops
-/// extruding there, and the next path starts at its own speed.
+/// extruding there, and the next path starts at its own speed. With
+/// `extrusion_rate_smoothing_external_perimeter_only` only outer and
+/// overhang walls ramp; the other paths keep their speed and set the flow
+/// the walls next to them ramp from and to.
 // ponytail: scarf joints and the rising loops of vase mode end chains and
 // print without ramps; the preview colours by speed show paths at their
 // own speed.
@@ -2180,11 +2183,21 @@ fn ramps(
         end[i] = to.min(link.full);
         carried = (end[i] + link.rise * link.length).min(link.full);
     }
+    let external = |kind: PathKind| {
+        matches!(
+            kind,
+            PathKind::OuterWall | PathKind::OverhangWall | PathKind::OverhangWallFull
+        )
+    };
+    let only_external = settings.extrusion_rate_smoothing_external_perimeter_only;
     links
         .iter()
         .enumerate()
         .map(|(i, link)| {
             let link = link.as_ref()?;
+            if only_external && !external(layer.paths[i].kind) {
+                return None;
+            }
             (start[i] < link.full || end[i] < link.full).then_some(Ramp {
                 full: link.full,
                 ends: [start[i], end[i]],
@@ -3496,6 +3509,50 @@ mod tests {
             .filter(|&&(k, f)| k == "Outer wall" && f > 600.0 && f < 6000.0)
             .count();
         assert!(ramped > 10, "{ramped}");
+        // Only on external walls: the other lines keep their own speeds.
+        let external = Settings {
+            extrusion_rate_smoothing_external_perimeter_only: true,
+            ..smooth.clone()
+        };
+        let inner_feeds = |gcode: &str| {
+            let mut kind = String::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for line in gcode.lines() {
+                if let Some(name) = line.strip_prefix(";TYPE:") {
+                    kind = name.to_string();
+                } else if let Some(f) = word(line, 'F').filter(|_| {
+                    line.starts_with("G1 X") && word(line, 'E').is_some_and(|e| e > 0.0)
+                }) && !matches!(kind.as_str(), "Outer wall" | "Overhang wall")
+                {
+                    seen.insert((kind.clone(), f.to_bits()));
+                }
+            }
+            seen
+        };
+        let straight_plain = Settings {
+            arc_fitting: false,
+            ..plain.clone()
+        };
+        let only = slice(&mesh, &external).gcode;
+        assert_eq!(
+            inner_feeds(&only),
+            inner_feeds(&slice(&mesh, &straight_plain).gcode)
+        );
+        let mut kind = "";
+        let mut ramped_outer = 0;
+        for line in only.lines() {
+            if let Some(name) = line.strip_prefix(";TYPE:") {
+                kind = name;
+            } else if let Some(f) = word(line, 'F')
+                .filter(|_| line.starts_with("G1 X") && word(line, 'E').is_some_and(|e| e > 0.0))
+                && kind == "Outer wall"
+                && f > 600.0
+                && f < 6000.0
+            {
+                ramped_outer += 1;
+            }
+        }
+        assert!(ramped_outer > 10, "{ramped_outer}");
         // A steep slope changes nothing but the arcs.
         let steep = Settings {
             max_volumetric_extrusion_rate_slope: 100_000.0,

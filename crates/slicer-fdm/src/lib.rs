@@ -3367,22 +3367,33 @@ fn lies_in(shape: &polygon::Shape, area: &Shapes) -> bool {
 
 /// The part of the dense interface of layer `index` of `supports` that
 /// lies on an odd number of interface layers: there the interface lines
-/// run along the support lines (see [`interface_work`]). The lowest
-/// interface layer of every stack thus crosses the support lines below it,
-/// and every interface layer the one below it.
+/// run along the support lines (see [`interface_work`]). Interface under a
+/// carried surface counts its layers from the bottom, so its lowest layer
+/// crosses the support lines below it; interface standing on the model
+/// (`support_bottom_interface_layers`) counts from the top, so its highest
+/// layer crosses the support lines above it. Every interface layer crosses
+/// the one below it.
 fn crossing_interface(supports: &[(Shapes, Shapes)], index: usize) -> Shapes {
     let dense = |i: usize| supports.get(i).map(|(_, dense)| dense);
-    let mut odd: Shapes = Vec::new();
-    let Some(mut deeper) = dense(index).filter(|d| !d.is_empty()).cloned() else {
-        return odd;
+    let Some(here) = dense(index).filter(|d| !d.is_empty()) else {
+        return Vec::new();
     };
-    // `deeper` is where the interface is at least `depth` layers deep.
+    // From below: `odd` where the stack is an odd number of layers deep
+    // under this layer; `on_model` where the stack ends on a layer with no
+    // support under it.
+    let mut odd: Shapes = Vec::new();
+    let mut on_model: Shapes = Vec::new();
+    let mut deeper = here.clone();
     for depth in 1..=index {
-        let Some(below) = dense(index - depth).filter(|d| !d.is_empty()) else {
-            break;
-        };
-        let next = polygon::intersection(&deeper, below);
-        // At least an odd number of layers deep, but not one more.
+        let below = dense(index - depth).cloned().unwrap_or_default();
+        let next = polygon::intersection(&deeper, &below);
+        let ends = polygon::difference(&deeper, &next);
+        if !ends.is_empty() {
+            let support = supports
+                .get(index - depth)
+                .map_or(Vec::new(), |(area, _)| area.clone());
+            on_model = polygon::union(&on_model, &polygon::difference(&ends, &support));
+        }
         if depth % 2 == 1 {
             odd = polygon::union(&odd, &next);
         } else {
@@ -3393,7 +3404,31 @@ fn crossing_interface(supports: &[(Shapes, Shapes)], index: usize) -> Shapes {
         }
         deeper = next;
     }
-    odd
+    if on_model.is_empty() {
+        return odd;
+    }
+    // From above, for the stacks that stand on the model.
+    let mut odd_above: Shapes = Vec::new();
+    let mut higher = polygon::intersection(here, &on_model);
+    for depth in 1.. {
+        let Some(above) = dense(index + depth) else {
+            break;
+        };
+        let next = polygon::intersection(&higher, above);
+        if depth % 2 == 1 {
+            odd_above = polygon::union(&odd_above, &next);
+        } else {
+            odd_above = polygon::difference(&odd_above, &next);
+        }
+        if next.is_empty() {
+            break;
+        }
+        higher = next;
+    }
+    polygon::union(
+        &polygon::difference(&odd, &on_model),
+        &polygon::intersection(&odd_above, &on_model),
+    )
 }
 
 /// The dense interface of a support in `area` (where the middles of its
@@ -7798,6 +7833,52 @@ mod tests {
                     "{shrunk}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn interface_on_the_model_crosses_the_support_lines_above_it() {
+        // A slab on a column over a base slab: the supports under the ends
+        // of the top slab stand on the base.
+        let mut mesh = Mesh::cuboid(40.0, 10.0, 2.0);
+        let mut column = Mesh::cuboid(10.0, 10.0, 8.0);
+        column.translate([15.0, 0.0, 2.0]);
+        let mut top = Mesh::cuboid(40.0, 10.0, 2.0);
+        top.translate([0.0, 0.0, 10.0]);
+        mesh.merge(&column);
+        mesh.merge(&top);
+        for bottom in 1..=4 {
+            let settings = Settings {
+                supports: true,
+                support_bottom_interface_layers: bottom,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&mesh, &settings).unwrap();
+            // Whether the long segments of the lines of `kind` rise to the
+            // right.
+            let rising = |index: usize, kind: PathKind| -> Vec<bool> {
+                toolpaths.layers[index]
+                    .paths
+                    .iter()
+                    .filter(|p| p.kind == kind && !p.closed)
+                    .flat_map(|p| p.points.windows(2))
+                    .filter(|w| distance(w[0], w[1]) > 1.0)
+                    .map(|w| (w[1][0] - w[0][0]) * (w[1][1] - w[0][1]) > 0.0)
+                    .collect()
+            };
+            // The highest interface layer standing on the base.
+            let highest = (0..toolpaths.layers.len())
+                .filter(|&i| toolpaths.layers[i].z < 6.0)
+                .filter(|&i| !rising(i, PathKind::SupportInterface).is_empty())
+                .max()
+                .unwrap();
+            let support = rising(highest + 1, PathKind::Support);
+            let interface = rising(highest, PathKind::SupportInterface);
+            assert!(!support.is_empty(), "{bottom}");
+            assert!(
+                interface.iter().all(|&up| support.iter().all(|&s| s != up)),
+                "{bottom}: {interface:?} {support:?}"
+            );
         }
     }
 

@@ -40,6 +40,7 @@
     ("filament_max_external_volumetric_speed", "mm³/s"),
     ("max_volumetric_extrusion_rate_slope", "mm³/s²"),
     ("max_volumetric_extrusion_rate_slope_segment_length", "mm"),
+    ("extrusion_rate_smoothing_external_perimeter_only", ""),
     ("pressure_advance", ""),
     ("filament_colours", ""),
     ("filament_type", ""),

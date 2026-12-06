@@ -722,3 +722,20 @@ fn pwmx_files_of_photon_workshop_decode() {
     }
     assert!(seen > 0);
 }
+
+#[test]
+fn auto_orient_turns_about_the_vertical_axis_to_fit_the_screen() {
+    // A flat bar longer than the screen is wide fits only turned.
+    let bar = Mesh::cuboid(200.0, 10.0, 5.0);
+    let settings = SlaSettings {
+        auto_orient: true,
+        ..SlaSettings::default()
+    };
+    let print = slice_ok(&bar, &settings);
+    let turn = print.orientation.unwrap();
+    assert_eq!((turn.rotate_x, turn.rotate_y), (0.0, 0.0));
+    assert!(turn.rotate_z > 0.0, "{turn:?}");
+    assert!((turn.height - 5.0).abs() < 1e-9);
+    // Lying flat, it prints in 5 mm of layers instead of standing up.
+    assert_eq!(print.layers.len(), 100);
+}

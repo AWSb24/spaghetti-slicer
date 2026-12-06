@@ -146,6 +146,7 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                     "filament_max_external_volumetric_speed",
                     "max_volumetric_extrusion_rate_slope",
                     "max_volumetric_extrusion_rate_slope_segment_length",
+                    "extrusion_rate_smoothing_external_perimeter_only",
                 ],
             ),
             (

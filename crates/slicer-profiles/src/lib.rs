@@ -315,6 +315,10 @@ pub struct Settings {
     /// `max_volumetric_extrusion_rate_slope`: shorter pieces give smoother
     /// ramps and more G-code.
     pub max_volumetric_extrusion_rate_slope_segment_length: f64,
+    /// Whether `max_volumetric_extrusion_rate_slope` ramps only outer walls
+    /// and overhang walls; the other lines keep their speed but still set
+    /// the flow those ramp from and to.
+    pub extrusion_rate_smoothing_external_perimeter_only: bool,
     /// Pressure advance (linear advance) factor written at the start of the
     /// print: `M900 K` for Marlin, `SET_PRESSURE_ADVANCE` for Klipper. 0
     /// leaves the printer's own value.
@@ -991,6 +995,7 @@ impl Default for Settings {
             filament_max_external_volumetric_speed: String::new(),
             max_volumetric_extrusion_rate_slope: 0.0,
             max_volumetric_extrusion_rate_slope_segment_length: 3.0,
+            extrusion_rate_smoothing_external_perimeter_only: false,
             pressure_advance: 0.0,
             filament_colours: String::new(),
             filament_type: String::new(),

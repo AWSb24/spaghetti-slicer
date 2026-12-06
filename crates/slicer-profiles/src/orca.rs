@@ -384,6 +384,26 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("overhang_3_4_speed", "overhang_3_4_speed", Kind::Number),
     ("overhang_4_4_speed", "overhang_4_4_speed", Kind::Number),
     ("thick_bridges", "thick_bridges", Kind::Flag),
+    (
+        "emit_machine_limits_to_gcode",
+        "emit_machine_limits",
+        Kind::Flag,
+    ),
+    (
+        "max_volumetric_extrusion_rate_slope",
+        "max_volumetric_extrusion_rate_slope",
+        Kind::Number,
+    ),
+    (
+        "max_volumetric_extrusion_rate_slope_segment_length",
+        "max_volumetric_extrusion_rate_slope_segment_length",
+        Kind::Number,
+    ),
+    (
+        "extrusion_rate_smoothing_external_perimeter_only",
+        "extrusion_rate_smoothing_external_perimeter_only",
+        Kind::Flag,
+    ),
     ("top_surface_speed", "top_surface_speed", Kind::Number),
     ("gap_infill_speed", "gap_infill_speed", Kind::Number),
     ("support_speed", "support_speed", Kind::Number),
@@ -654,6 +674,15 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
         if METADATA.contains(&key.as_str()) || key == "enable_overhang_speed" {
             continue;
         }
+        // Orca writes no machine limits for Klipper; here they would
+        // become `SET_VELOCITY_LIMIT`, so a Klipper profile leaves them off.
+        let klipper = entries.get("gcode_flavor").and_then(text).as_deref() == Some("klipper");
+        if key == "emit_machine_limits_to_gcode" && klipper {
+            import
+                .skipped
+                .push((key.clone(), "ignored for Klipper, as in Orca".into()));
+            continue;
+        }
         let Some((_, ours, kind)) = MAPPING.iter().find(|(orca, ..)| orca == key) else {
             if text(value).is_some() {
                 import
@@ -735,6 +764,23 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::{InfillPattern, SeamPosition, SurfacePattern};
+
+    #[test]
+    fn machine_limits_are_emitted_except_for_klipper() {
+        let mut settings = Settings::default();
+        import_orca(r#"{"emit_machine_limits_to_gcode": "1"}"#, &mut settings).unwrap();
+        assert!(settings.emit_machine_limits);
+        let mut klipper = Settings::default();
+        let json = r#"{"emit_machine_limits_to_gcode": "1", "gcode_flavor": "klipper"}"#;
+        let import = import_orca(json, &mut klipper).unwrap();
+        assert!(!klipper.emit_machine_limits);
+        assert!(
+            import
+                .skipped
+                .iter()
+                .any(|(key, _)| key == "emit_machine_limits_to_gcode")
+        );
+    }
 
     #[test]
     fn volumetric_speeds_of_several_filaments_are_kept_per_extruder() {

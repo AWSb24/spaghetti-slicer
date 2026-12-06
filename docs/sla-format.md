@@ -75,7 +75,7 @@ the same program version gives a byte-identical archive.
 | `generator` | Program and version that wrote the archive. |
 | `image.pixel_size` | Width and height of one pixel in mm. |
 | `settings` | Every setting the print was sliced with (table below). Settings of a feature that is switched off are left out: `elevation` and `raft_thickness` when 0, `supports` and all `support_*` keys without supports, `hollow_wall`, `drain_hole_diameter` and `drain_holes` without hollowing (`drain_holes` also when empty), `auto_orient` when off. A reader should take the defaults for missing keys. |
-| `model_orientation` | Only with `auto_orient`: the turn applied to the model, `rotate_y` then `rotate_x` in degrees, and its `support_area` (mm²), `height` (mm) and `score`, see step 0 below. |
+| `model_orientation` | Only with `auto_orient`: the turn applied to the model, `rotate_y`, then `rotate_x`, then `rotate_z` (about the vertical axis) in degrees, and its `support_area` (mm²), `height` (mm) and `score`, see step 0 below. |
 | `stats.layers` | Number of layers, raft and elevation included. |
 | `stats.resin_volume_ml` | Cured resin of model, raft and supports together, after hollowing; partly lit pixels count in proportion. |
 | `stats.print_time_s` | Exposure of every layer plus lifting and lowering the plate after it. Acceleration, pauses and the light-off delay of the printer are not included. |
@@ -142,7 +142,10 @@ the resin; they have not been verified on the device.
    that face down more than `support_overhang_angle` from the vertical,
    leaving out those within one layer of the model's bottom when
    `elevation` is 0 (they rest on the plate or raft); `height` is the
-   height of the turned model in mm. The lowest score wins among the turns
+   height of the turned model in mm. A turn whose model does not fit the
+   screen is also turned about the vertical axis by 15° to 165° in steps
+   of 15°, and the first of these that fits is taken; this does not change
+   its score. The lowest score wins among the turns
    that fit the screen and the build height; on a tie the smaller turn
    (sum of both angles counted from 0 either way, then the angle about X)
    wins, so a model that is best as loaded stays as it is. If no turn

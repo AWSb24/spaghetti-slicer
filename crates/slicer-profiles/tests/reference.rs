@@ -90,6 +90,7 @@ fn settings_reference_is_current() {
                 | "fuzzy_skin"
                 | "only_one_wall_top"
                 | "thick_bridges"
+                | "extrusion_rate_smoothing_external_perimeter_only"
                 | "seam_slope_inner_walls"
                 | "seam_slope_entire_loop"
                 | "seam_slope_conditional"
