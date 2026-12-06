@@ -2086,9 +2086,11 @@ impl Ramp {
 /// `extrusion_rate_smoothing_external_perimeter_only` only outer and
 /// overhang walls ramp; the other paths keep their speed and set the flow
 /// the walls next to them ramp from and to.
-// ponytail: scarf joints and the rising loops of vase mode end chains and
-// print without ramps; the preview colours by speed show paths at their
-// own speed.
+// Scarf joints and the rising loops of vase mode take no part in chains:
+// both are whole closed loops, which the nozzle travels to, so no chain
+// runs into or out of them (Benchy with `overhang_speed = 15` and a slope
+// of 2 takes 56 s longer with scarf joints on all walls as without).
+// ponytail: the preview colours by speed show paths at their own speed.
 fn ramps(
     settings: &Settings,
     (layer, index): (&Layer, usize),
