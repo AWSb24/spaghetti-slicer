@@ -731,8 +731,8 @@ pub struct OwnSettings<'a> {
 /// on the layers of its own stack, with lines as thick as its own layers
 /// ([`Path::height`]); the first layer is the plate's for all. The skirt
 /// goes once around all objects; brim and supports are those of every
-/// stack. Where that cannot be done (a raft, several extruders, a draft
-/// shield, or objects of different stacks overlapping seen from above),
+/// stack, a raft and a prime tower serve all stacks. Where that cannot be
+/// done (a raft with several extruders, a draft shield, or objects of different stacks overlapping seen from above),
 /// all objects share the layers of the plate: the layer heights of ranges
 /// reach the other objects too (`slicing.range_layer_height_plate`) and
 /// the layer settings of objects are left out
@@ -790,7 +790,7 @@ pub fn generate_plate_with_own_settings(
             diagnostics,
             stop,
             progress,
-            &[],
+            &mut Shared::default(),
         );
     }
     let stacks = objects::stacks(objects.len(), own.objects, own.ranges, settings);
@@ -854,14 +854,29 @@ pub fn generate_plate_with_own_settings(
         diagnostics,
         stop,
         progress,
-        &[],
+        &mut Shared::default(),
     )
 }
 
+/// What objects printed with layers of their own (see [`stacks`]) share
+/// with the other stacks of the plate.
+#[derive(Debug, Default)]
+pub(crate) struct Shared {
+    /// Points the skirt goes around too: the first layers of the objects
+    /// of the other stacks.
+    pub(crate) around: Vec<Point>,
+    /// With a raft laid once under all stacks, how much higher the model
+    /// goes on it ([`raft::lift`] with the layers of the plate): the
+    /// layers of the model are then neither lifted nor given a raft here.
+    pub(crate) raft_lift: Option<f64>,
+    /// With `raft_lift`, where the raft would lie under these objects and
+    /// the extruders that would print it; `None` if nothing stands on it.
+    pub(crate) raft: Option<(Shapes, raft::Tools)>,
+}
+
 /// [`generate_plate_with_own_settings`] for objects that print together
-/// layer by layer, all with the layers of `settings`; with a skirt around
-/// the points `around` too (the first layers of objects printed with layers
-/// of their own, see [`stacks`]).
+/// layer by layer, all with the layers of `settings`, sharing skirt and
+/// raft with other stacks as `shared` says.
 #[allow(clippy::too_many_arguments)]
 fn generate_together(
     objects: &[Mesh],
@@ -871,7 +886,7 @@ fn generate_together(
     diagnostics: &mut Diagnostics,
     stop: &AtomicBool,
     progress: &Progress,
-    around: &[Point],
+    shared: &mut Shared,
 ) -> Result<Toolpaths, FdmError> {
     let stopped = || stop.load(Ordering::Relaxed);
     let negative_list = own.negatives;
@@ -1041,7 +1056,7 @@ fn generate_together(
         settings.bed_size_y,
         settings.max_print_height,
     ];
-    let lift = raft::lift(settings);
+    let lift = shared.raft_lift.unwrap_or_else(|| raft::lift(settings));
     if (0..3).any(|a| size[a] + if a == 2 { lift } else { 0.0 } > volume[a] + 1e-6) {
         return Err(FdmError::TooLarge {
             model: [size[0], size[1], size[2] + lift],
@@ -1396,7 +1411,7 @@ fn generate_together(
     let first_width = (settings.first_layer_line_width > 0.0 && settings.raft_layers == 0)
         .then_some(settings.first_layer_line_width);
     let mut skirt = Skirt::plan(&slices, &supports, settings);
-    skirt.around.extend_from_slice(around);
+    skirt.around.extend_from_slice(&shared.around);
     let mut geometry = parallel_map(slices.len(), |index| {
         if stopped() {
             return (Vec::new(), false, 0);
@@ -1561,38 +1576,12 @@ fn generate_together(
             work.splice(..*adhesion, laid);
         }
     }
-    if let Some(tower) = &tower
-        && slices
+    if let Some(tower) = &tower {
+        let overlap = slices
             .iter()
             .take(tower.layers.saturating_sub(raft_count))
-            .any(|slice| !polygon::intersection(slice, &tower.footprint).is_empty())
-    {
-        diagnostics.push(
-            Diagnostic::warning(
-                "slicing.prime_tower_overlap",
-                format!(
-                    "the prime tower at X {} Y {} overlaps the model; move it with prime_tower_x and prime_tower_y",
-                    settings.prime_tower_x, settings.prime_tower_y
-                ),
-            )
-            .with("x", settings.prime_tower_x)
-            .with("y", settings.prime_tower_y),
-        );
-    }
-    if let Some(short) = tower.as_ref().and_then(|t| t.short) {
-        diagnostics.push(
-            Diagnostic::warning(
-                "slicing.flush_too_large",
-                format!(
-                    "the purges of {} layer(s) with tool changes do not fit into the prime tower (up to {:.0} mm³ where a layer holds {:.0} mm³) and are cut short; widen prime_tower_width to about {} mm or lower flush_volumes",
-                    short.layers, short.wanted, short.held, short.width
-                ),
-            )
-            .with("layers", short.layers)
-            .with("wanted", format!("{:.1}", short.wanted))
-            .with("held", format!("{:.1}", short.held))
-            .with("width", short.width),
-        );
+            .any(|slice| !polygon::intersection(slice, &tower.footprint).is_empty());
+        tower.report(overlap, settings, diagnostics);
     }
     // Every layer is counted twice: once in order, once for the travels.
     progress.start(Step::Ordering, 2 * slices.len());
@@ -1806,15 +1795,19 @@ fn generate_together(
     }
     // The raft goes under everything the first layer prints; the layers of
     // the model and their supports move up onto it.
-    let raft = raft::build(
+    if shared.raft_lift.is_some() {
+        shared.raft = (raft_count > 0 && !raft_footprint.is_empty())
+            .then(|| (raft_footprint.clone(), raft_tools));
+    } else if let Some(raft) = raft::build(
         &raft_footprint,
         &skirt.around,
         raft_settings,
         raft_tools,
         &raft_orders,
         tower.as_ref(),
-    );
-    if let Some(raft) = raft.filter(|_| raft_count > 0) {
+    )
+    .filter(|_| raft_count > 0)
+    {
         for layer in &mut layers {
             layer.z += lift;
         }
@@ -2238,6 +2231,39 @@ impl PrimeTower {
             start,
             width,
         })
+    }
+
+    /// Warns where the tower stands on the model (`overlap`) and where its
+    /// purges do not fit.
+    fn report(&self, overlap: bool, settings: &Settings, diagnostics: &mut Diagnostics) {
+        if overlap {
+            diagnostics.push(
+                Diagnostic::warning(
+                    "slicing.prime_tower_overlap",
+                    format!(
+                        "the prime tower at X {} Y {} overlaps the model; move it with prime_tower_x and prime_tower_y",
+                        settings.prime_tower_x, settings.prime_tower_y
+                    ),
+                )
+                .with("x", settings.prime_tower_x)
+                .with("y", settings.prime_tower_y),
+            );
+        }
+        if let Some(short) = self.short {
+            diagnostics.push(
+                Diagnostic::warning(
+                    "slicing.flush_too_large",
+                    format!(
+                        "the purges of {} layer(s) with tool changes do not fit into the prime tower (up to {:.0} mm³ where a layer holds {:.0} mm³) and are cut short; widen prime_tower_width to about {} mm or lower flush_volumes",
+                        short.layers, short.wanted, short.held, short.width
+                    ),
+                )
+                .with("layers", short.layers)
+                .with("wanted", format!("{:.1}", short.wanted))
+                .with("held", format!("{:.1}", short.held))
+                .with("width", short.width),
+            );
+        }
     }
 
     /// Whether the tower stands on layer `index`.

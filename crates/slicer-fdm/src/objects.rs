@@ -2008,18 +2008,41 @@ mod tests {
             }
         }
         assert_eq!(left_layers, plain.layers.len());
-        // With a raft under both they share the layers, and the range of
-        // one reaches the other, which is reported.
+        // On a raft they keep their layers: one raft goes under both, with
+        // the skirt around it, and both stand on it.
         let raft = Settings {
             raft_layers: 2,
+            skirt_loops: 1,
             ..settings.clone()
         };
-        let (_, warnings) = slice_ranges(&objects, &[vec![], vec![thin.clone()]], &raft);
-        assert!(
-            warnings
-                .codes()
-                .contains(&"slicing.range_layer_height_plate")
-        );
+        let (rafted, warnings) = slice_ranges(&objects, &[vec![], vec![thin.clone()]], &raft);
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        let lift = crate::raft::lift(&raft);
+        assert_eq!(rafted.layers.len(), two.layers.len() + 2);
+        for layer in &rafted.layers[..2] {
+            let kinds = |left: bool| {
+                layer
+                    .paths
+                    .iter()
+                    .filter(move |p| (p.points[0][0] < 100.0) == left)
+                    .filter(|p| matches!(p.kind, PathKind::Support | PathKind::SupportInterface))
+                    .count()
+            };
+            assert!(kinds(true) > 0 && kinds(false) > 0);
+        }
+        let skirts = |layer: &Layer| {
+            layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::Skirt)
+                .count()
+        };
+        assert!(skirts(&rafted.layers[0]) > 0);
+        assert!(rafted.layers[2..].iter().all(|l| skirts(l) == 0));
+        for (layer, alone) in rafted.layers[2..].iter().zip(&two.layers) {
+            assert!((layer.z - alone.z - lift).abs() < 1e-9);
+            assert!((layer.height - alone.height).abs() < 1e-9);
+        }
         // The same range on both is one stack of layers.
         let both = [vec![thin.clone()], vec![thin.clone()]];
         let (_, warnings) = slice_ranges(&objects, &both, &settings);
@@ -2237,18 +2260,46 @@ mod tests {
             (a.min(x), b.max(x))
         });
         assert!(low < 20.0 && high > 160.0, "{low} {high}");
-        // With several extruders they share the layers of the plate.
+        // With several extruders, the second object printed by the second
+        // one, they keep their layers and share one prime tower, which the
+        // skirt goes around too; every layer changes tools once at most.
         let several = Settings {
             extruder_count: 2,
             ..settings.clone()
         };
-        let (shared, warnings) = slice(&objects, &[None, Some(thin.clone())], &several);
+        let mut coloured = objects.clone();
+        coloured[1].extruders = vec![1; coloured[1].triangles.len()];
+        let (shared, warnings) = slice(&coloured, &[None, Some(thin.clone())], &several);
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        assert_eq!(shared.layers.len(), two.layers.len());
+        let mut changes = 0;
+        for layer in &shared.layers {
+            let mut runs: Vec<u32> = layer.paths.iter().map(|p| p.extruder).collect();
+            runs.dedup();
+            assert!(runs.len() <= 2, "{runs:?}");
+            changes += runs.len() - 1;
+            let tower = layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::PrimeTower);
+            assert!(
+                tower
+                    .flat_map(|p| &p.points)
+                    .all(|p| p[0] > 180.0 && p[1] > 180.0)
+            );
+        }
+        assert_eq!(changes, 100);
         assert!(
-            warnings
-                .codes()
-                .contains(&"slicing.object_layer_height_plate")
+            shared.layers[1]
+                .paths
+                .iter()
+                .any(|p| p.kind == PathKind::PrimeTower)
         );
-        assert_eq!(shared.layers.len(), plain.layers.len());
+        let skirt = shared.layers[0]
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::Skirt);
+        assert!(skirt.flat_map(|p| &p.points).any(|p| p[1] > 190.0));
         // Printed one after the other, the second has its own layers.
         let sequential = Settings {
             sequential_print: true,

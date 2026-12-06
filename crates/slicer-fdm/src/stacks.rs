@@ -13,9 +13,11 @@ use slicer_profiles::Settings;
 
 use crate::objects::{self, Stack};
 use crate::plate::{self, Placement};
+use crate::raft;
 use crate::sequential::{self, Placed};
 use crate::{
-    FdmError, HeightRange, Layer, NO_OBJECT, OwnSettings, Path, PathKind, Progress, Toolpaths,
+    FdmError, HeightRange, Layer, NO_OBJECT, OwnSettings, Path, PathKind, PrimeTower, Progress,
+    Shared, Toolpaths,
 };
 
 /// Layers of different stacks whose tops lie closer together than this, in
@@ -27,21 +29,17 @@ const SAME_Z: f64 = 1e-4;
 const MIN_OVERLAP: f64 = 0.01;
 
 /// Why the objects of `stacks` cannot print with layers of their own on a
-/// plate with `settings`, if they cannot: a raft (laid once under all
-/// objects), several extruders (whose prime tower and tool changes follow
-/// the layers of the whole plate), a draft shield (which goes up around
-/// all objects) or objects of different stacks whose outlines overlap seen
-/// from above (which print as one).
+/// plate with `settings`, if they cannot: a raft with several extruders
+/// (whose prime tower would go through it), a draft shield (which goes up around all objects) or objects of different
+/// stacks whose outlines overlap seen from above (which print as one).
 pub(crate) fn obstacle(
     objects: &[Mesh],
     stacks: &[Stack],
     settings: &Settings,
 ) -> Option<&'static str> {
-    if settings.raft_layers > 0 {
+    // ponytail: a raft with tool changes needs the prime tower through it.
+    if settings.extruder_count > 1 && settings.raft_layers > 0 {
         return Some("raft_layers");
-    }
-    if settings.extruder_count > 1 {
-        return Some("extruder_count");
     }
     if settings.draft_shield && settings.skirt_loops > 0 {
         return Some("draft_shield");
@@ -68,12 +66,18 @@ pub(crate) fn obstacle(
 /// their layers by height (see [`merge`]). The skirt goes with the first
 /// stack, around the first layers of all objects; every object keeps its
 /// brim and its supports, but where they would reach the objects of other
-/// stacks they are cut back (see [`keep_off`]).
+/// stacks they are cut back (see [`keep_off`]). A raft is laid once under
+/// all of them, with the layers of the plate, and the skirt goes around it;
+/// every stack prints on it as it would on a raft of its own. With several
+/// extruders one prime tower serves the merged layers (see
+/// [`change_tools`]), and the skirt goes around it too.
 // ponytail: supports of one stack do not stand on the objects of another,
 // they are only cut where those stand. The first layer of another stack
 // counts for the skirt as its objects cut there, without its supports and
 // brim. Diagnostics of the stacks come once for every stack that reports
-// them, and the progress starts over with every stack.
+// them, and the progress starts over with every stack. Where the plate
+// gets a prime tower and a skirt, the first stack is generated twice, the
+// second time with the skirt around the tower.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate(
     objects: &[Mesh],
@@ -86,21 +90,18 @@ pub(crate) fn generate(
     progress: &Progress,
 ) -> Result<Toolpaths, FdmError> {
     plate::check(objects, placement, settings, diagnostics)?;
-    let Placed {
-        objects: placed,
-        modifiers,
-        negatives,
-        support_volumes,
-    } = sequential::place(objects, own, placement, settings)?;
+    let placed = sequential::place(objects, own, placement, settings)?;
     let (object_settings, range_settings) =
         objects::speed_table(objects.len(), own.objects, own.ranges, settings);
     // The G-code writer finds the settings of the objects by their paths.
     let label = settings.label_objects || !object_settings.is_empty() || !range_settings.is_empty();
-    let around: Vec<Point> = if settings.skirt_loops > 0 {
+    let rafted = settings.raft_layers > 0;
+    let lift = raft::lift(settings);
+    let mut around: Vec<Point> = if settings.skirt_loops > 0 && !rafted {
         let others: Vec<Mesh> = stacks[1..]
             .iter()
             .flat_map(|stack| &stack.objects)
-            .map(|&i| placed[i].clone())
+            .map(|&i| placed.objects[i].clone())
             .collect();
         let mesh = plate::merge(&others, Placement::AsGiven);
         slice_mesh(&mesh, &[settings.first_layer_height / 2.0])
@@ -113,11 +114,113 @@ pub(crate) fn generate(
     } else {
         Vec::new()
     };
+    let plate = Plate {
+        objects,
+        own,
+        placed: &placed,
+        settings,
+        label,
+        raft_lift: rafted.then_some(lift),
+        stop,
+        progress,
+    };
     let mut parts: Vec<(usize, Layer)> = Vec::new();
+    let mut raft_under: Option<RaftUnder> = None;
     for (number, stack) in stacks.iter().enumerate() {
+        let start = if number == 0 { &around[..] } else { &[] };
+        let (layers, raft) = plate.stack(number, stack, start, diagnostics)?;
+        if let Some((footprint, tools)) = raft {
+            raft_under = Some(match raft_under {
+                Some((under, first)) => (polygon::union(&under, &footprint), first),
+                None => (footprint, tools),
+            });
+        }
+        parts.extend(layers.into_iter().map(|layer| (number, layer)));
+    }
+    let tools = settings.extruder_count > 1;
+    let again = tools && settings.skirt_loops > 0;
+    let mut layers = merge(match again {
+        true => parts.clone(),
+        false => std::mem::take(&mut parts),
+    });
+    let mut tower = tools.then(|| change_tools(&mut layers, settings)).flatten();
+    // The skirt goes around the tower too, as it would on a plate printed
+    // as one.
+    if let Some(found) = &tower
+        && settings.skirt_loops > 0
+    {
+        around.extend(found.footprint.iter().flatten().flatten());
+        let (first, _) = plate.stack(0, &stacks[0], &around, &mut Diagnostics::new())?;
+        parts.retain(|(number, _)| *number != 0);
+        parts.extend(first.into_iter().map(|layer| (0, layer)));
+        layers = merge(parts);
+        tower = change_tools(&mut layers, settings);
+    }
+    if let Some(tower) = &tower {
+        let overlap = objects.iter().any(|object| {
+            let outline = vec![vec![plate::footprint(object)]];
+            !polygon::intersection(&outline, &tower.footprint).is_empty()
+        });
+        tower.report(overlap, settings, diagnostics);
+    }
+    // The raft goes under all stacks, which move up onto it.
+    let raft = raft_under
+        .and_then(|(footprint, tools)| raft::build(&footprint, &[], settings, tools, &[], None));
+    if let Some(raft) = raft {
+        for layer in &mut layers {
+            layer.z += lift;
+        }
+        layers.splice(0..0, raft);
+    }
+    Ok(Toolpaths {
+        layers,
+        object_settings,
+        range_settings,
+    })
+}
+
+/// Where a raft lies under a stack, and the extruders that print it.
+type RaftUnder = (Shapes, raft::Tools);
+
+/// What every stack of a plate is generated with.
+struct Plate<'a> {
+    objects: &'a [Mesh],
+    own: OwnSettings<'a>,
+    placed: &'a Placed,
+    settings: &'a Settings,
+    /// Whether the paths name their objects.
+    label: bool,
+    /// With a raft, how much higher the model goes on it.
+    raft_lift: Option<f64>,
+    stop: &'a AtomicBool,
+    progress: &'a Progress,
+}
+
+impl Plate<'_> {
+    /// The layers of stack `number` as if its objects stood alone on the
+    /// plate, with the skirt (on the first stack only) around the points
+    /// `around` too, its paths cut back where objects of other stacks stand
+    /// and numbered like the objects of the plate; with a raft, not lifted
+    /// onto it, and where the raft lies under it.
+    fn stack(
+        &self,
+        number: usize,
+        stack: &Stack,
+        around: &[Point],
+        diagnostics: &mut Diagnostics,
+    ) -> Result<(Vec<Layer>, Option<RaftUnder>), FdmError> {
+        let (settings, own) = (self.settings, self.own);
+        let Placed {
+            objects: placed,
+            modifiers,
+            negatives,
+            support_volumes,
+        } = self.placed;
         let alone = Settings {
             skirt_loops: if number == 0 { settings.skirt_loops } else { 0 },
-            label_objects: label,
+            label_objects: self.label,
+            // The tower is planned for the layers of the whole plate.
+            prime_tower_width: 0.0,
             ..stack.settings.clone()
         };
         let meshes: Vec<Mesh> = stack.objects.iter().map(|&i| placed[i].clone()).collect();
@@ -155,15 +258,20 @@ pub(crate) fn generate(
             support_volumes: &volumes_of,
         };
         let mut found = Diagnostics::new();
+        let mut shared = Shared {
+            around: around.to_vec(),
+            raft_lift: self.raft_lift,
+            raft: None,
+        };
         let toolpaths = crate::generate_together(
             &meshes,
             one,
             Placement::AsGiven,
             &alone,
             &mut found,
-            stop,
-            progress,
-            if number == 0 { &around } else { &[] },
+            self.stop,
+            self.progress,
+            &mut shared,
         );
         // Overlaps were reported for the whole plate, with its numbers.
         for diagnostic in found.as_slice() {
@@ -176,7 +284,7 @@ pub(crate) fn generate(
         let mut layers = toolpaths?.layers;
         // The objects of the other stacks, cut in the middle of every layer
         // of this one.
-        let others: Vec<Mesh> = (0..objects.len())
+        let others: Vec<Mesh> = (0..self.objects.len())
             .filter(|i| !stack.objects.contains(i))
             .map(|i| placed[i].clone())
             .collect();
@@ -190,7 +298,7 @@ pub(crate) fn generate(
                 layer.paths = keep_off(std::mem::take(&mut layer.paths), &brim, &support);
             }
         }
-        for mut layer in layers {
+        for layer in &mut layers {
             for path in &mut layer.paths {
                 if let Some(&object) = stack.objects.get(path.object as usize) {
                     path.object = object as u32;
@@ -198,14 +306,78 @@ pub(crate) fn generate(
                     path.object = NO_OBJECT;
                 }
             }
-            parts.push((number, layer));
+        }
+        Ok((layers, shared.raft))
+    }
+}
+
+/// With several extruders: every layer of the plate prints its extruders
+/// one after the other, in the order with the least purge from the one
+/// before (see [`crate::printing_order`]), each after its share of the
+/// prime tower planned for all layers, and every extruder its paths in
+/// their order. A path that no longer follows the one it followed before
+/// is travelled to straight, with a retraction. The tower, if any.
+fn change_tools(layers: &mut [Layer], settings: &Settings) -> Option<PrimeTower> {
+    let flush = settings.flush_matrix().unwrap_or_default();
+    let mut tool = layers.iter().flat_map(|l| &l.paths).next()?.extruder;
+    let mut orders = Vec::with_capacity(layers.len());
+    for layer in layers.iter() {
+        let mut used: Vec<u32> = layer.paths.iter().map(|p| p.extruder).collect();
+        used.sort_unstable();
+        used.dedup();
+        let order = crate::printing_order(used, tool, &flush);
+        tool = order.last().copied().unwrap_or(tool);
+        orders.push(order);
+    }
+    let heights: Vec<f64> = layers.iter().map(|l| l.height).collect();
+    let tower = PrimeTower::plan(&orders, &heights, settings, settings.flow_ratio, 0);
+    let mut position: Point = [0.0, 0.0];
+    for (index, (layer, order)) in layers.iter_mut().zip(&orders).enumerate() {
+        let mut old: Vec<Option<Path>> = std::mem::take(&mut layer.paths)
+            .into_iter()
+            .map(Some)
+            .collect();
+        // The path printed last, by its place before; `None` at the start
+        // of the layer or after the tower.
+        let mut previous: Option<usize> = None;
+        let mut fresh = true;
+        for &e in order {
+            let start = layer.paths.len();
+            if let Some(tower) = &tower {
+                tower.push(index, e, &mut position, &mut layer.paths);
+            }
+            if layer.paths.len() > start {
+                fresh = false;
+                previous = None;
+            }
+            for path in &mut layer.paths[start..] {
+                path.extruder = e;
+            }
+            for (i, slot) in old.iter_mut().enumerate() {
+                let Some(mut path) = slot.take_if(|p| p.extruder == e) else {
+                    continue;
+                };
+                let follows = match previous {
+                    Some(p) => p + 1 == i,
+                    None => fresh && i == 0,
+                };
+                if !follows {
+                    path.travel_inside = false;
+                    path.travel.clear();
+                }
+                position = match path.closed {
+                    true => path.points.first(),
+                    false => path.points.last(),
+                }
+                .copied()
+                .unwrap_or(position);
+                previous = Some(i);
+                fresh = false;
+                layer.paths.push(path);
+            }
         }
     }
-    Ok(Toolpaths {
-        layers: merge(parts),
-        object_settings,
-        range_settings,
-    })
+    tower
 }
 
 /// `paths` without the parts of brim lines that lie on `brim` and of
