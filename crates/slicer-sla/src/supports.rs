@@ -10,12 +10,15 @@
 //! point and `support_on_build_plate_only` is off, the support stands on the
 //! model instead, on a foot that is the same cone upside down. Neighbouring
 //! pillars that are tall enough are tied together by crossed diagonal braces
-//! at 45 degrees. Own design along the lines of the usual resin supports.
+//! at 45 degrees. Inside a hollowed model, whose cavities are cut from the
+//! layers and not from the mesh, the ceilings of the cavities are found
+//! from the layers (see [`Structures::cavity_pillars`]) and get supports
+//! standing on the cavity's floor. Own design along the lines of the usual
+//! resin supports.
 
 // ponytail: with `support_on_build_plate_only` (the default) a support whose
 // way down is blocked by the model is dropped, so overhangs above other
-// parts of the model stay unsupported. The ceilings of hollowed cavities
-// never get supports, since cavities are cut from the layers, not the mesh. Small
+// parts of the model stay unsupported. Small
 // overhang islands between grid points are only caught when they contain a
 // local minimum. Pillars are not checked against walls next to them except
 // at four points around their edge.
@@ -23,7 +26,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use slicer_core::polygon::{
-    convex_hull, distance, from_oriented_loops, offset, sin_cos_degrees, union,
+    convex_hull, difference, distance, from_oriented_loops, intersection, offset, sin_cos_degrees,
+    union,
 };
 use slicer_core::{Contour, Mesh, Point, Shapes};
 
@@ -71,7 +75,7 @@ impl Structures {
     /// which supports keep clear of.
     pub(crate) fn build(
         mesh: &Mesh,
-        slices: &[Shapes],
+        (slices, solid): (&[Shapes], Option<&[Shapes]>),
         settings: &SlaSettings,
         drains: &[(Point, f64)],
     ) -> Self {
@@ -90,6 +94,10 @@ impl Structures {
             let surface = Surface::new(mesh, settings.support_spacing);
             structures.pillars = structures.pillars(&surface, settings, drains);
             structures.braces = structures.braces(&surface, settings);
+            if let Some(solid) = solid {
+                let inside = structures.cavity_pillars(slices, solid, settings, drains);
+                structures.pillars.extend(inside);
+            }
         }
         if settings.raft_thickness > 0.0 {
             // Under every pillar and under the model's lowest layer.
@@ -306,6 +314,75 @@ impl Structures {
         braces
     }
 
+    /// Supports under the ceilings of the cavities of a hollowed model:
+    /// `slices` are its hollowed layers, `solid` the layers before
+    /// hollowing. Where a layer covers more of a cavity than the one below
+    /// reaches out at `support_overhang_angle` (a layer height times its
+    /// cotangent), a pillar stands at every point of a `support_spacing`
+    /// grid in that part, from the cavity's floor up to the ceiling, with a
+    /// foot on the floor. Points closer than a pillar radius to a drain
+    /// hole and ceilings less than two layers above the floor get none.
+    fn cavity_pillars(
+        &self,
+        slices: &[Shapes],
+        solid: &[Shapes],
+        settings: &SlaSettings,
+        drains: &[(Point, f64)],
+    ) -> Vec<Pillar> {
+        let layer = self.layer_height;
+        let spacing = settings.support_spacing;
+        let (sin, cos) = sin_cos_degrees(settings.support_overhang_angle);
+        let reach = if sin > 0.0 { layer * cos / sin } else { 0.0 };
+        let mut pillars = Vec::new();
+        for i in 0..slices.len().saturating_sub(1) {
+            let cavity = difference(&solid[i], &slices[i]);
+            if cavity.is_empty() {
+                continue;
+            }
+            let hanging = intersection(
+                &difference(&slices[i + 1], &offset(&slices[i], reach)),
+                &cavity,
+            );
+            let Some((low, high)) = extent(&hanging) else {
+                continue;
+            };
+            let first = [
+                (low[0] / spacing).floor() as i64,
+                (low[1] / spacing).floor() as i64,
+            ];
+            let last = [
+                (high[0] / spacing).ceil() as i64,
+                (high[1] / spacing).ceil() as i64,
+            ];
+            for cx in first[0]..=last[0] {
+                for cy in first[1]..=last[1] {
+                    let at = [(cx as f64 + 0.5) * spacing, (cy as f64 + 0.5) * spacing];
+                    if !inside(&hanging, at)
+                        || drains
+                            .iter()
+                            .any(|&(c, r)| distance(c, at) < r + self.pillar_radius)
+                    {
+                        continue;
+                    }
+                    // Down through the cavity to the first layer that holds
+                    // the point.
+                    let Some(floor) = (0..i).rev().find(|&j| inside(&slices[j], at)) else {
+                        continue;
+                    };
+                    let (top, foot) = ((i + 1) as f64 * layer, (floor + 1) as f64 * layer);
+                    if top - foot >= 2.0 * layer {
+                        pillars.push(Pillar {
+                            at,
+                            top,
+                            foot: Some(foot),
+                        });
+                    }
+                }
+            }
+        }
+        pillars
+    }
+
     /// The model's layer `index` with raft, supports and braces added.
     pub(crate) fn add_to(&self, slice: &Shapes, index: usize) -> Shapes {
         let z = (index as f64 + 0.5) * self.layer_height;
@@ -360,6 +437,36 @@ impl Structures {
             Some(self.pillar_radius)
         }
     }
+}
+
+/// The smallest and largest X and Y of `shapes`; `None` when empty.
+fn extent(shapes: &Shapes) -> Option<(Point, Point)> {
+    let mut points = shapes.iter().flatten().flatten().peekable();
+    points.peek()?;
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in points {
+        for a in 0..2 {
+            low[a] = low[a].min(p[a]);
+            high[a] = high[a].max(p[a]);
+        }
+    }
+    Some((low, high))
+}
+
+/// Whether `point` lies inside `shapes` (even-odd over all contours).
+fn inside(shapes: &Shapes, point: Point) -> bool {
+    let mut odd = false;
+    for contour in shapes.iter().flatten() {
+        for (k, &a) in contour.iter().enumerate() {
+            let b = contour[(k + 1) % contour.len()];
+            if (a[1] > point[1]) != (b[1] > point[1])
+                && point[0] < a[0] + (point[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+            {
+                odd = !odd;
+            }
+        }
+    }
+    odd
 }
 
 /// The mesh's triangles sorted into square cells by their extent in XY, to

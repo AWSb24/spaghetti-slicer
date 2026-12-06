@@ -387,6 +387,12 @@ fn hollow_cube_has_walls_and_an_open_cavity() {
     let around = (415, 545, 235, 365);
     let trapped = enclosed_volume(&print, around);
     assert!(trapped < 1.0, "{trapped} mm³ trapped");
+    // The cavity's flat ceiling stands on pillars on its floor: half way up
+    // (raft and elevation lift the model by 20 layers) the layer holds more
+    // than the 2 mm ring.
+    let ring = 100 * 100 - 80 * 80;
+    let pillars = print.layers[70].lit_pixels - ring;
+    assert!(pillars > 500, "{pillars}");
     // Without the drain hole the whole cavity is closed.
     let sealed = SlaSettings {
         drain_hole_diameter: 0.0,
@@ -394,9 +400,10 @@ fn hollow_cube_has_walls_and_an_open_cavity() {
     };
     let mut warnings = Diagnostics::new();
     let print = slice(&cube, &sealed, &mut warnings).unwrap();
+    // The cavity, less what its pillars take.
     let trapped = enclosed_volume(&print, around);
     assert!(
-        (trapped - 4096.0).abs() < 0.02 * 4096.0,
+        trapped > 0.8 * 4096.0 && trapped < 1.01 * 4096.0,
         "{trapped} mm³ trapped"
     );
     assert!(
@@ -615,8 +622,12 @@ fn drain_holes_go_where_the_user_wants_them() {
     let top = auto_print.layers[119].lit_pixels - print.layers[119].lit_pixels;
     assert!((140..220).contains(&top), "{top}");
     assert!(print.layers[20].lit_pixels > auto_print.layers[20].lit_pixels + 40);
-    // Only the cavity's upper part is opened, nothing below the top wall.
-    assert_eq!(print.layers[100].png, auto_print.layers[100].png);
+    // Only the cavity's upper part is opened, nothing below the top wall:
+    // inside, only the pillars that keep clear of a drain hole differ.
+    let inside = print.layers[100]
+        .lit_pixels
+        .abs_diff(auto_print.layers[100].lit_pixels);
+    assert!(inside < 200, "{inside}");
     assert_eq!(
         manifest(&print)["settings"]["drain_holes"][0]["diameter"],
         3.0

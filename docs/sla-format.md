@@ -212,6 +212,14 @@ the resin; they have not been verified on the device.
    at least `support_brace_height` tall and the model is not in between.
    Braces start at the raft, or above the foot of the higher-standing of
    two pillars when one of them stands on the model.
+   In a hollowed model the ceilings of the cavities, which the mesh does
+   not have, are found from the layers: where a layer covers more of a
+   cavity than the layer below reaches out at `support_overhang_angle`
+   (one layer height times the angle's cotangent), a pillar stands at
+   every grid point of that part, from the cavity's floor (with a foot)
+   up to the ceiling, unless it comes within a pillar radius of a drain
+   hole or the ceiling lies less than two layers above the floor. These
+   pillars get no braces.
    Circles are 16-sided polygons (32 for drain holes).
 5. Raft (`raft_thickness` > 0): the convex hull of the feet of the pillars
    standing on it and the

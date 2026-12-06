@@ -512,6 +512,8 @@ pub fn slice(
         return Err(SlaError::NothingToPrint);
     }
 
+    // The layers before hollowing, to find the ceilings of the cavities.
+    let solid = (settings.hollow_wall > 0.0 && settings.supports).then(|| slices.clone());
     let drains = if settings.hollow_wall > 0.0 {
         hollow::hollow(&mut slices, settings, &holes, diagnostics)
     } else {
@@ -530,8 +532,9 @@ pub fn slice(
             "the model is raised by `elevation` but has no supports to stand on".to_owned(),
         ));
     }
-    let structures = (settings.supports || settings.raft_thickness > 0.0)
-        .then(|| supports::Structures::build(&mesh, &slices, settings, &drains));
+    let structures = (settings.supports || settings.raft_thickness > 0.0).then(|| {
+        supports::Structures::build(&mesh, (&slices, solid.as_deref()), settings, &drains)
+    });
 
     let [pixel_x, pixel_y] = settings.pixel_size();
     let layers = parallel_map(slices.len(), |index| {
