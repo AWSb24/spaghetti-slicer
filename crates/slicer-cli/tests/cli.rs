@@ -1039,7 +1039,7 @@ fn modifiers_change_the_settings_inside_them() {
     let same = dir.join("same.toml");
     fs::write(&same, "infill_density = 15\n").unwrap();
     let walls = dir.join("walls.toml");
-    fs::write(&walls, "wall_loops = 4\n").unwrap();
+    fs::write(&walls, "outer_wall_speed = 40.0\n").unwrap();
     let slice = |name: &str, modifiers: &[String]| {
         let output = dir.join(name);
         let mut command = bin();
@@ -1077,7 +1077,7 @@ fn modifiers_change_the_settings_inside_them() {
     };
     let wrong = error(&[modifier("1:", &walls)]);
     assert_eq!(wrong["code"], "settings.not_per_modifier");
-    assert_eq!(wrong["context"]["key"], "wall_loops");
+    assert_eq!(wrong["context"]["key"], "outer_wall_speed");
     for prefix in ["2:", "0:", "x:", ""] {
         let wrong = error(&[modifier(prefix, &dense)]);
         assert_eq!(wrong["code"], "cli.invalid_modifier", "{prefix}");
@@ -1240,7 +1240,7 @@ fn orca_project_on(object_settings: bool, right: u32) -> Vec<u8> {
     "made_up_setting": "7"
 }"#;
     let own = if object_settings {
-        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"brim_width\" value=\"3\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"wall_loops\" value=\"6\"/></part>"
+        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"brim_width\" value=\"3\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"outer_wall_speed\" value=\"40\"/></part>"
     } else {
         ""
     };

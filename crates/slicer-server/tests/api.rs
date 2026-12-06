@@ -486,7 +486,7 @@ async fn modifiers_get_settings_of_their_own() {
         &[
             ("model", &stl),
             ("modifier_1", &core),
-            ("modifier_settings_1", b"wall_loops = 4"),
+            ("modifier_settings_1", b"outer_wall_speed = 40.0"),
         ],
     )
     .await;
@@ -605,7 +605,7 @@ fn orca_project(object_settings: bool) -> Vec<u8> {
     "made_up_setting": "7"
 }"#;
     let own = if object_settings {
-        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"brim_width\" value=\"3\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"wall_loops\" value=\"6\"/></part>"
+        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"brim_width\" value=\"3\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"outer_wall_speed\" value=\"40\"/></part>"
     } else {
         ""
     };

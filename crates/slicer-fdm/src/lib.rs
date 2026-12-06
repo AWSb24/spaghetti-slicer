@@ -3550,27 +3550,60 @@ fn interface_work(
     work.push(Work::Lines(lines, kind, 0.0));
 }
 
-/// Generates the walls and infill of one layer of a region, in the order
-/// they are printed. `slices` is the region on every layer, `model` the
-/// whole model, which carries the region where it bridges. `lightning` are
-/// the lines of lightning infill planned for the layer (see
-/// [`lightning_infill`]). `modifiers` are the parts of the region inside
-/// modifiers on this layer, with their settings (see
-/// [`objects::modifiers_at`]). `layers` gives the settings of the other
-/// layers of the region. The flag tells whether a noticeable part of the
-/// layer is too narrow to be covered by a wall.
-#[allow(clippy::too_many_arguments)]
-fn region_work(
-    slices: &[Shapes],
+/// The walls of `slice`, where modifiers ask for walls of their own
+/// (`wall_loops`, `wall_order`, `seam_position`, `only_one_wall_top`): the
+/// part inside each of them and the rest each get their walls with their
+/// settings, along the borders between them too, as in [`walls`]. The
+/// fill areas of all parts together are the fill area of the layer.
+fn modifier_walls(
+    slice: &Shapes,
     model: &[Shapes],
-    heights: &[f64],
     index: usize,
-    lightning: &[[Point; 2]],
     settings: &Settings,
     modifiers: &[(Shapes, Settings)],
-    layers: &LayerSettings,
-) -> (Vec<Work>, bool) {
-    let slice = &*printed_slice(slices, index, settings);
+) -> (Vec<Work>, Shapes, bool) {
+    let own_walls = |inside: &Settings| {
+        inside.wall_loops != settings.wall_loops
+            || inside.wall_order != settings.wall_order
+            || inside.seam_position != settings.seam_position
+            || inside.only_one_wall_top != settings.only_one_wall_top
+    };
+    let own: Vec<&(Shapes, Settings)> = modifiers.iter().filter(|(_, s)| own_walls(s)).collect();
+    if own.is_empty() {
+        return walls(slice, model, index, settings);
+    }
+    let taken = own
+        .iter()
+        .fold(Shapes::new(), |all, (area, _)| polygon::union(&all, area));
+    let mut parts = vec![(polygon::difference(slice, &taken), settings)];
+    parts.extend(
+        own.iter()
+            .map(|(area, inside)| (polygon::intersection(slice, area), inside)),
+    );
+    let (mut work, mut fill_area, mut thin) = (Vec::new(), Shapes::new(), false);
+    for (part, part_settings) in parts {
+        if part.is_empty() {
+            continue;
+        }
+        let (part_work, part_fill, part_thin) = walls(&part, model, index, part_settings);
+        work.extend(part_work);
+        fill_area = polygon::union(&fill_area, &part_fill);
+        thin |= part_thin;
+    }
+    (work, fill_area, thin)
+}
+
+/// The walls of one layer `slice` of a region with `settings`, in the
+/// order they are printed, with the lines in narrow parts and gaps; the
+/// area left inside them for infill; and whether a noticeable part of the
+/// slice is too narrow to be covered by a wall. `model` is the whole model
+/// on every layer.
+fn walls(
+    slice: &Shapes,
+    model: &[Shapes],
+    index: usize,
+    settings: &Settings,
+) -> (Vec<Work>, Shapes, bool) {
     let width = settings.line_width;
     let walls = settings.wall_loops as usize;
     let mut work = Vec::new();
@@ -3796,6 +3829,33 @@ fn region_work(
     if !gap_lines.is_empty() {
         work.push(Work::Centred(gap_lines, PathKind::GapFill));
     }
+    (work, fill_area, thin)
+}
+
+/// Generates the walls and infill of one layer of a region, in the order
+/// they are printed. `slices` is the region on every layer, `model` the
+/// whole model, which carries the region where it bridges. `lightning` are
+/// the lines of lightning infill planned for the layer (see
+/// [`lightning_infill`]). `modifiers` are the parts of the region inside
+/// modifiers on this layer, with their settings (see
+/// [`objects::modifiers_at`]). `layers` gives the settings of the other
+/// layers of the region. The flag tells whether a noticeable part of the
+/// layer is too narrow to be covered by a wall.
+#[allow(clippy::too_many_arguments)]
+fn region_work(
+    slices: &[Shapes],
+    model: &[Shapes],
+    heights: &[f64],
+    index: usize,
+    lightning: &[[Point; 2]],
+    settings: &Settings,
+    modifiers: &[(Shapes, Settings)],
+    layers: &LayerSettings,
+) -> (Vec<Work>, bool) {
+    let slice = &*printed_slice(slices, index, settings);
+    let width = settings.line_width;
+    let solid_width = width_of(settings, PathKind::SolidInfill);
+    let (mut work, fill_area, thin) = modifier_walls(slice, model, index, settings, modifiers);
 
     if fill_area.is_empty() {
         return (work, thin);

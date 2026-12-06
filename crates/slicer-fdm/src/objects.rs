@@ -301,13 +301,16 @@ pub fn apply_range_orca(
 }
 
 /// Settings of [`RANGE_SETTINGS`] that a modifier (see [`Modifier`]) may
-/// set for the part of its object inside it: the thickness of the top and
-/// bottom shells, the sparse infill (density, pattern, angle, connecting
-/// its lines) and whether it gets supports.
+/// set for the part of its object inside it: its walls (count, order, seam
+/// and one wall on top surfaces), the thickness of the top and bottom
+/// shells, the sparse infill (density, pattern, angle, connecting its
+/// lines) and whether it gets supports.
 ///
-/// The object keeps one region on every layer, which gets the walls and in
-/// which the top and bottom surfaces are found, exactly as without the
-/// modifier. Only the fill area inside the walls is split: the sparse
+/// A modifier with walls of its own splits the layers of its object at
+/// its border: the part inside and the rest each get their walls, along
+/// that border too. The top and bottom surfaces are found in the whole
+/// object, exactly as without the modifier. Otherwise only the fill area
+/// inside the walls is split: the sparse
 /// infill inside the modifier gets its pattern, density and angle (at
 /// 100 % it is solid infill), the shells inside it are as thick as its
 /// `top_layers` and `bottom_layers` ask for, measured against the
@@ -315,12 +318,14 @@ pub fn apply_range_orca(
 /// start or end no surface: a modifier with 100 % infill inside an object
 /// with 15 % fills its part of each layer with solid infill, without
 /// extra shells above or below it.
-// ponytail: walls, their order and seam and the infill overlap stay those
-// of the object, since walls inside an object along the borders of a
-// modifier would need the region split at the walls. Lightning infill
+// ponytail: the infill overlap stays that of the object. Lightning infill
 // cannot be asked for, because it is planned for a whole region across its
 // layers; a modifier of an object with lightning infill keeps that.
 pub const MODIFIER_SETTINGS: &[&str] = &[
+    "wall_loops",
+    "only_one_wall_top",
+    "wall_order",
+    "seam_position",
     "top_layers",
     "bottom_layers",
     "infill_density",
@@ -2577,6 +2582,41 @@ layer_height = 0.1";
     }
 
     #[test]
+    fn modifiers_with_walls_of_their_own_split_their_object() {
+        let settings = Settings {
+            skirt_loops: 0,
+            ..Settings::default()
+        };
+        let objects = [cube(20.0)];
+        let (plain, _) = slice(&objects, &[], &settings);
+        // The right half of the 20 mm cube, from 5 mm up, with four walls.
+        let inside = modifier([30.0, 45.0, 5.0], 30.0, &settings, "wall_loops = 4");
+        let (toolpaths, warnings) =
+            slice_modifiers(&objects, &[vec![inside]], Placement::AsGiven, &settings);
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        assert_eq!(toolpaths.layers.len(), plain.layers.len());
+        let width = settings.line_width;
+        for (layer, before) in toolpaths.layers.iter().zip(&plain.layers) {
+            let z = middle(layer);
+            if z < 5.0 {
+                assert_eq!(layer, before, "at {z}");
+                continue;
+            }
+            let loops = |lo: f64, hi: f64| {
+                let walls = layer.paths.iter().filter(|p| {
+                    matches!(p.kind, PathKind::OuterWall | PathKind::InnerWall) && p.closed
+                });
+                walls
+                    .filter(|p| within(p, [lo, 50.0], [hi, 70.0], width))
+                    .count()
+            };
+            // Each half gets its walls, along the border between them too.
+            assert_eq!(loops(30.0, 40.0), 4, "at {z}");
+            assert_eq!(loops(20.0, 30.0), settings.wall_loops as usize, "at {z}");
+        }
+    }
+
+    #[test]
     fn modifier_infill_on_a_wider_first_layer_is_laid_for_its_width() {
         // Without bottom layers the first layer has sparse infill; inside a
         // modifier around the whole cube it has the modifier's density and
@@ -2722,7 +2762,7 @@ layer_height = 0.1";
         let settings = modifier_settings(&object, &inside);
         assert_eq!((settings.infill_density, settings.supports), (50.0, true));
         for text in [
-            "wall_loops = 4",
+            "outer_wall_speed = 40.0",
             "infill_speed = 20.0",
             "infill_pattern = \"lightning\"",
         ] {
@@ -2738,7 +2778,7 @@ layer_height = 0.1";
         let values: Vec<(String, String)> = [
             ("sparse_infill_density", "100%"),
             ("sparse_infill_pattern", "lightning"),
-            ("wall_loops", "4"),
+            ("outer_wall_speed", "40"),
             ("top_shell_layers", "6"),
         ]
         .iter()
@@ -2751,7 +2791,7 @@ layer_height = 0.1";
         assert_eq!(settings.infill_pattern, object.infill_pattern);
         let mut keys: Vec<&str> = skipped.iter().map(|(key, _)| key.as_str()).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["sparse_infill_pattern", "wall_loops"]);
+        assert_eq!(keys, ["outer_wall_speed", "sparse_infill_pattern"]);
     }
 
     /// For every layer with sparse infill combined over several layers,

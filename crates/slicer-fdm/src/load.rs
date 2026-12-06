@@ -1376,7 +1376,7 @@ mod tests {
             "<part id=\"1\" subtype=\"normal_part\"/>",
             "<part id=\"2\" subtype=\"modifier_part\"><metadata key=\"name\" value=\"Core\"/>",
             "<metadata key=\"sparse_infill_density\" value=\"100%\"/>",
-            "<metadata key=\"wall_loops\" value=\"4\"/></part>",
+            "<metadata key=\"outer_wall_speed\" value=\"40\"/></part>",
             "</object></config>"
         );
         slicer_formats::write_package(&[
@@ -1540,7 +1540,7 @@ mod tests {
             slicer_profiles::InfillPattern::Gyroid
         );
         assert_eq!(warnings.codes(), ["project.modifier_settings_skipped"]);
-        assert_eq!(warnings.as_slice()[0].context["keys"], "wall_loops");
+        assert_eq!(warnings.as_slice()[0].context["keys"], "outer_wall_speed");
 
         // Without the project's settings the modifier is not printed
         // either.
@@ -1569,7 +1569,7 @@ mod tests {
 
         // Settings a modifier cannot have fail, naming their file.
         let layers = vec![vec![ObjectLayer {
-            text: "wall_loops = 3".into(),
+            text: "fan_speed = 30.0".into(),
             name: Name::new("m.toml", "path", "m.toml"),
             range: None,
             modifier: Some(volume),
