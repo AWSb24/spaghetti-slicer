@@ -109,6 +109,22 @@ impl Model {
         self.transformed(mul(back, mul(flip, turn)))
     }
 
+    /// The model tipped by `degrees` around axis 0 (X) or 1 (Y) of the bed
+    /// (counterclockwise looking from the positive end of the axis), while
+    /// it stands turned by `rotation_deg` around Z.
+    pub fn tilted(&self, axis: usize, degrees: f64, rotation_deg: f64) -> Model {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let tilt = if axis == 0 {
+            [[1.0, 0.0, 0.0], [0.0, cos, -sin], [0.0, sin, cos]]
+        } else {
+            [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]]
+        };
+        let turn = rotation_z(rotation_deg.to_radians());
+        let back = rotation_z(-rotation_deg.to_radians());
+        // Into bed directions, tip there, and back.
+        self.transformed(mul(back, mul(tilt, turn)))
+    }
+
     /// The model turned so that the direction `down` (in its own
     /// coordinates) points straight down, onto the bed.
     pub fn laid_on(&self, down: [f64; 3]) -> Model {
@@ -1371,6 +1387,21 @@ mod tests {
         // Somewhere off the origin, as models in files often are.
         mesh.translate([37.0, -12.0, 5.0]);
         Model::from_mesh("cube", mesh).unwrap()
+    }
+
+    #[test]
+    fn models_tip_around_the_axes_of_the_bed() {
+        let model = cube_model(20.0, 10.0, 5.0);
+        assert_eq!(model.tilted(0, 90.0, 0.0).size, [20.0, 5.0, 10.0]);
+        assert_eq!(model.tilted(1, -90.0, 0.0).size, [5.0, 10.0, 20.0]);
+        // Turned a quarter around Z, its length lies along Y of the bed,
+        // and tipping around X stands it up.
+        assert_eq!(model.tilted(0, 90.0, 90.0).size, [5.0, 10.0, 20.0]);
+        // Tipped a little, it still stands on the bed.
+        let tipped = model.tilted(1, 30.0, 0.0);
+        let (lo, _) = tipped.mesh.bounds().unwrap();
+        assert!(lo[2].abs() < 1e-9);
+        assert!(tipped.size[2] > 5.0);
     }
 
     #[test]

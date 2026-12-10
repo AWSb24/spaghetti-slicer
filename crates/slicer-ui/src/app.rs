@@ -2982,6 +2982,14 @@ impl App {
             Some(TreeChoice::Volume { object, volume }) => Some((object, volume)),
             _ => None,
         };
+        // The object and volume of every entry of `volumes`.
+        let owners: Vec<(usize, usize)> = self
+            .plate
+            .items
+            .iter()
+            .enumerate()
+            .flat_map(|(index, item)| (0..item.volumes.len()).map(move |v| (index, v)))
+            .collect();
         let volumes = self
             .plate
             .items
@@ -3009,6 +3017,7 @@ impl App {
             moves: self.moves,
             face_mode: self.face_mode && self.tab == Tab::Plate,
             handles: self.tab == Tab::Plate && self.cut.is_none(),
+            lift: chosen.and_then(|chosen| owners.iter().position(|&o| o == chosen)),
             cut: self
                 .cut
                 .filter(|_| self.tab == Tab::Plate)
@@ -3038,6 +3047,26 @@ impl App {
                 self.reset_drafts(None);
             }
             Event::Face(index, triangle) => self.lay_on_face(index, triangle),
+            Event::Lift(entry, mm) => {
+                if let Some(&(object, volume)) = owners.get(entry)
+                    && let Some(item) = self.plate.items.get(object)
+                    && let Some(entry) = item.volumes.get(volume)
+                {
+                    let mut transform = entry.transform;
+                    transform.offset[2] += mm / item.placement.scale.max(1e-6);
+                    self.plate.set_volume_transform(object, volume, transform);
+                }
+            }
+            Event::Tilt(index, axis, degrees) => {
+                self.plate.select_only(index);
+                if let Some(item) = self.plate.items.get(index) {
+                    let model = item
+                        .model
+                        .tilted(axis, degrees, item.placement.rotation_deg);
+                    self.note_shape_change(index);
+                    self.plate.set_model(index, model);
+                }
+            }
             Event::Turn(index, degrees) => {
                 self.plate.select_only(index);
                 if let Some(item) = self.plate.items.get_mut(index) {

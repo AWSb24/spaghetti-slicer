@@ -59,6 +59,9 @@ pub struct Scene<'a> {
     pub face_mode: bool,
     /// Show the handles to turn and scale the selected model.
     pub handles: bool,
+    /// The volume (an index into `volumes`) to show the arrow for that
+    /// moves it up and down.
+    pub lift: Option<usize>,
     /// Draw the plane a model is about to be cut with: model index and
     /// height above the bed in millimetres.
     pub cut: Option<(usize, f64)>,
@@ -77,6 +80,24 @@ enum Grip {
         angle: f64,
         rotation: f64,
     },
+    /// An upright ring: tips the model around axis 0 (X) or 1 (Y) of the
+    /// bed through its middle. Angle of the pointer in the ring's plane
+    /// when the drag started, and the tilt so far in whole degrees.
+    Tilt {
+        index: usize,
+        axis: usize,
+        angle: f64,
+        degrees: f64,
+    },
+    /// The arrow of a volume: moves it up and down. Where the drag
+    /// started on screen, the direction and length on screen of one
+    /// millimetre up, and the millimetres sent so far.
+    Lift {
+        volume: usize,
+        start: Pos2,
+        up: Vec2,
+        sent: f64,
+    },
     /// The corner box: scales it. Distance of the pointer from the
     /// model's middle on screen and scale when the drag started.
     Scale {
@@ -94,9 +115,71 @@ struct Handles {
     rotation: f64,
     scale: f64,
     ring: Vec<Pos2>,
+    /// The upright rings around X and Y, and the point they turn around.
+    tilt: [Vec<Pos2>; 2],
+    pivot: [f64; 3],
     knob: Option<Pos2>,
     corner: Option<Pos2>,
     middle: Option<Pos2>,
+}
+
+/// Length in millimetres of the arrow that moves a volume up and down.
+const ARROW: f32 = 12.0;
+
+/// `p` mapped by `m`, without dividing by w.
+fn apply_point(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
+}
+
+/// The middle of the bounding box of a placed model, which its upright
+/// rings turn around.
+fn pivot_of(model: &Model, placement: &Placement) -> [f64; 3] {
+    let height = model.size[2] * placement.scale;
+    [placement.center[0], placement.center[1], height / 2.0]
+}
+
+/// The rotation by `degrees` around axis 0 (X) or 1 (Y) through `pivot`.
+fn tilt_matrix(axis: usize, degrees: f64, pivot: [f64; 3]) -> Mat4 {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    // Columns of the rotation.
+    let r = if axis == 0 {
+        [[1.0, 0.0, 0.0], [0.0, cos, sin], [0.0, -sin, cos]]
+    } else {
+        [[cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos]]
+    };
+    // Translation: pivot - R pivot.
+    let t =
+        [0, 1, 2].map(|row| pivot[row] - (0..3).map(|col| r[col][row] * pivot[col]).sum::<f64>());
+    let mut m = [0.0f32; 16];
+    for col in 0..3 {
+        for row in 0..3 {
+            m[col * 4 + row] = r[col][row] as f32;
+        }
+    }
+    m[12] = t[0] as f32;
+    m[13] = t[1] as f32;
+    m[14] = t[2] as f32;
+    m[15] = 1.0;
+    m
+}
+
+/// The angle of the point where `ray` meets the upright plane of the ring
+/// around `axis` (0 X, 1 Y) through `pivot`, counterclockwise looking from
+/// the positive end of the axis; `None` if the ray misses the plane.
+fn upright_angle((origin, dir): ([f32; 3], [f32; 3]), axis: usize, pivot: [f64; 3]) -> Option<f64> {
+    if dir[axis].abs() < 1e-6 {
+        return None;
+    }
+    let t = (pivot[axis] as f32 - origin[axis]) / dir[axis];
+    if t <= 0.0 {
+        return None;
+    }
+    let p = [0, 1, 2].map(|k| f64::from(origin[k] + dir[k] * t) - pivot[k]);
+    Some(match axis {
+        // Around X, Y turns towards Z; around Y, Z turns towards X.
+        0 => p[2].atan2(p[1]),
+        _ => p[0].atan2(p[2]),
+    })
 }
 
 /// Distance from `p` to the polyline through `points`.
@@ -125,6 +208,12 @@ pub enum Event {
     Turn(usize, f64),
     /// Scaled a model with its corner box to this factor.
     Scale(usize, f64),
+    /// Moved volume `.0` (an index into [`Scene::volumes`]) up by `.1`
+    /// millimetres with its arrow.
+    Lift(usize, f64),
+    /// Tipped a model with an upright ring around axis `.1` (0 X, 1 Y) of
+    /// the bed by `.2` degrees; sent when the ring is let go.
+    Tilt(usize, usize, f64),
     /// Clicked triangle `.1` of model `.0` to lay the model on.
     Face(usize, usize),
 }
@@ -196,11 +285,24 @@ impl View3d {
             camera.ray(ndc, aspect)
         };
         let pickable = scene.layer.is_none();
-        let matrices: Vec<Mat4> = scene
+        let mut matrices: Vec<Mat4> = scene
             .models
             .iter()
             .map(|(model, placement, ..)| model_matrix(model, placement))
             .collect();
+        // A model being tipped is drawn tipped until the ring is let go.
+        if let Some(Grip::Tilt {
+            index,
+            axis,
+            degrees,
+            ..
+        }) = self.grip
+            && let Some((model, placement, ..)) = scene.models.get(index)
+            && let Some(matrix) = matrices.get_mut(index)
+        {
+            let pivot = pivot_of(model, placement);
+            *matrix = multiply(&tilt_matrix(axis, degrees, pivot), matrix);
+        }
         let hit = |camera: &OrbitCamera, pos: Pos2| {
             let (origin, dir) = ray_at(camera, pos);
             let models: Vec<(Mat4, &slicer_core::Mesh)> = matrices
@@ -246,16 +348,47 @@ impl View3d {
                     .collect();
                 let height = model.size[2] * placement.scale;
                 let corner = bounds_2d(outline).and_then(|(_, hi)| project([hi[0], hi[1], height]));
+                let pivot = pivot_of(model, placement);
+                let upright = radius.max(height / 2.0 + 4.0);
+                let tilt = [0, 1].map(|axis| {
+                    (0..=72)
+                        .filter_map(|i| {
+                            let a = f64::from(i) / 72.0 * std::f64::consts::TAU;
+                            let (along, up) = (upright * a.cos(), upright * a.sin());
+                            project(match axis {
+                                0 => [pivot[0], pivot[1] + along, pivot[2] + up],
+                                _ => [pivot[0] + up, pivot[1], pivot[2] + along],
+                            })
+                        })
+                        .collect()
+                });
                 Handles {
                     index,
                     center: c,
                     rotation: placement.rotation_deg,
                     scale: placement.scale,
                     ring,
+                    tilt,
+                    pivot,
                     knob: project(on_ring(placement.rotation_deg.to_radians())),
                     corner,
                     middle: project([c[0], c[1], height / 2.0]),
                 }
+            });
+        // The arrow of the chosen volume: from the top of its bounding box,
+        // 12 mm up.
+        let arrow = scene
+            .lift
+            .filter(|_| scene.handles && pickable)
+            .and_then(|v| {
+                let (item, mesh, transform, _) = scene.volumes.get(v)?;
+                let world = multiply(matrices.get(*item)?, transform);
+                let (lo, hi) = mesh.bounds()?;
+                let middle = [0, 1].map(|a| ((lo[a] + hi[a]) / 2.0) as f32);
+                let top = apply_point(&world, [middle[0], middle[1], hi[2] as f32]);
+                let tip = [top[0], top[1], top[2] + ARROW];
+                let (base, tip) = (project(top.map(f64::from))?, project(tip.map(f64::from))?);
+                Some((v, base, tip))
             });
         let bed_angle = |camera: &OrbitCamera, pos: Pos2, center: [f64; 2]| {
             let (origin, dir) = ray_at(camera, pos);
@@ -266,6 +399,19 @@ impl View3d {
         let mut event = Event::None;
         let shift = ui.input(|i| i.modifiers.shift);
         if response.drag_started_by(PointerButton::Primary)
+            && let Some((volume, base, tip)) = arrow
+            && let Some(press) = ui.input(|i| i.pointer.press_origin())
+            && polyline_distance(&[base, tip], press) < GRAB
+        {
+            self.grip = Some(Grip::Lift {
+                volume,
+                start: press,
+                up: (tip - base) / ARROW,
+                sent: 0.0,
+            });
+        }
+        if response.drag_started_by(PointerButton::Primary)
+            && self.grip.is_none()
             && let Some(handles) = &handles
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
@@ -286,6 +432,16 @@ impl View3d {
                     index: handles.index,
                     angle,
                     rotation: handles.rotation,
+                });
+            } else if let Some(axis) =
+                (0..2).find(|&a| polyline_distance(&handles.tilt[a], press) < GRAB)
+                && let Some(angle) = upright_angle(ray_at(camera, press), axis, handles.pivot)
+            {
+                self.grip = Some(Grip::Tilt {
+                    index: handles.index,
+                    axis,
+                    angle,
+                    degrees: 0.0,
                 });
             }
         }
@@ -314,9 +470,57 @@ impl View3d {
                         let factor = f64::from(middle.distance(pos) / distance);
                         Event::Scale(index, (scale * factor * 1000.0).round() / 1000.0)
                     }
+                    Grip::Lift {
+                        volume,
+                        start,
+                        up,
+                        sent,
+                    } => {
+                        // Along the arrow on screen, in tenths of a millimetre.
+                        let mm = f64::from((pos - start).dot(up) / up.length_sq().max(1e-6));
+                        let mm = (mm * 10.0).round() / 10.0;
+                        self.grip = Some(Grip::Lift {
+                            volume,
+                            start,
+                            up,
+                            sent: mm,
+                        });
+                        if mm == sent {
+                            Event::None
+                        } else {
+                            Event::Lift(volume, mm - sent)
+                        }
+                    }
+                    Grip::Tilt {
+                        index, axis, angle, ..
+                    } => {
+                        let pivot = handles.as_ref().map_or([0.0; 3], |h| h.pivot);
+                        if let Some(now) = upright_angle(ray_at(camera, pos), axis, pivot) {
+                            // Whole degrees, between -180 and 180.
+                            let turned = (now - angle).to_degrees();
+                            let turned = ((turned + 180.0).rem_euclid(360.0) - 180.0).round();
+                            self.grip = Some(Grip::Tilt {
+                                index,
+                                axis,
+                                angle,
+                                degrees: turned,
+                            });
+                        }
+                        Event::None
+                    }
                 };
             }
             if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                if let Some(Grip::Tilt {
+                    index,
+                    axis,
+                    degrees,
+                    ..
+                }) = self.grip
+                    && degrees != 0.0
+                {
+                    event = Event::Tilt(index, axis, degrees);
+                }
                 self.grip = None;
             }
         } else if response.drag_started_by(PointerButton::Primary)
@@ -467,8 +671,62 @@ impl View3d {
                     egui::StrokeKind::Outside,
                 );
             }
-            if hover.is_some_and(|p| polyline_distance(&handles.ring, p) < GRAB) {
+            // The upright rings in the colours of their axes, brighter when
+            // the pointer is on them.
+            for (axis, (dim, bright)) in [
+                (
+                    Color32::from_rgb(150, 60, 60),
+                    Color32::from_rgb(235, 90, 90),
+                ),
+                (
+                    Color32::from_rgb(60, 130, 60),
+                    Color32::from_rgb(100, 210, 100),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let held = matches!(self.grip, Some(Grip::Tilt { axis: a, .. }) if a == axis);
+                let near =
+                    held || hover.is_some_and(|p| polyline_distance(&handles.tilt[axis], p) < GRAB);
+                let color = if near { bright } else { dim };
+                painter.add(Shape::line(
+                    handles.tilt[axis].clone(),
+                    Stroke::new(2.0, color),
+                ));
+            }
+            if let Some(Grip::Tilt { axis, degrees, .. }) = self.grip
+                && let Some(pos) = hover.or_else(|| response.interact_pointer_pos())
+            {
+                painter.text(
+                    pos + Vec2::new(14.0, -14.0),
+                    Align2::LEFT_BOTTOM,
+                    format!("{} {degrees:+.0}°", ["X", "Y"][axis]),
+                    FontId::proportional(13.0),
+                    Color32::WHITE,
+                );
+            }
+            let on_any = hover.is_some_and(|p| {
+                polyline_distance(&handles.ring, p) < GRAB
+                    || handles.tilt.iter().any(|t| polyline_distance(t, p) < GRAB)
+            });
+            if on_any {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+        }
+        if let Some((_, base, tip)) = arrow {
+            let near = matches!(self.grip, Some(Grip::Lift { .. }))
+                || response
+                    .hover_pos()
+                    .is_some_and(|p| polyline_distance(&[base, tip], p) < GRAB);
+            let color = if near {
+                Color32::from_rgb(110, 150, 255)
+            } else {
+                Color32::from_rgb(70, 100, 200)
+            };
+            painter.arrow(base, tip - base, Stroke::new(3.0, color));
+            if near {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
         }
         if let Some((index, height)) = scene.cut
