@@ -1,40 +1,31 @@
 # Contributing
 
-## Clean-room rule
+## License and sources
 
-Spaghetti Slicer is licensed under MIT or Apache-2.0. Most existing slicers are licensed under AGPL-3.0 or GPL. Code derived from them cannot be distributed under our license, so this project is written without reference to their source code.
-
-**Do not read, copy, translate or paraphrase source code from these projects while working on Spaghetti Slicer:**
-
-- Orca Slicer, Bambu Studio, PrusaSlicer, SuperSlicer, Slic3r (including `libslic3r`)
-- Cura and CuraEngine
-- Any other slicer or tool under a copyleft license (GPL, AGPL, LGPL)
-
-This includes their bundled printer, filament and process profiles, their start and end G-code, and their test data.
-
-If you have worked on one of these code bases, do not implement the same feature here from memory. Pick a different area or describe the behaviour for someone else to implement.
+Spaghetti Slicer is licensed under the GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later); see [docs/decisions/0003-license-agpl.md](docs/decisions/0003-license-agpl.md). Until December 2026 it was licensed under MIT or Apache-2.0 and written under a clean-room rule; everything up to then was written without reference to other slicers' source code.
 
 ### What you may use
 
 - Published papers, textbooks and articles on computational geometry and toolpath planning
-- User-facing documentation of other slicers that describes behaviour, not implementation
-- Firmware documentation for G-code commands (Marlin, Klipper, RepRap)
-- Observing the output of other slicers as a user, for example comparing G-code or print results
+- Documentation of other slicers, firmware (Marlin, Klipper, RepRap) and printer makers
+- Observing the output of other slicers, for example comparing G-code or print results
 - File format specifications (STL, 3MF)
 - Your own experiments and measurements on a printer
-- Code under MIT, Apache-2.0, BSD, ISC, Zlib, BSL-1.0 or a similarly permissive license, with attribution where required
+- Code, profiles, start and end G-code and test data under a license that can be combined with AGPL-3.0: permissive licenses (MIT, Apache-2.0, BSD, ISC, Zlib, BSL-1.0), GPL-3.0, LGPL-3.0 and AGPL-3.0, each "or later" where the source says so. This includes Orca Slicer, Bambu Studio, PrusaSlicer, SuperSlicer and Slic3r (AGPL-3.0) and Cura (LGPL-3.0 and AGPL-3.0).
 
-### Record where algorithms come from
+Not allowed: code under GPL-2.0 only or LGPL-2.1 only (they cannot be combined with AGPL-3.0), code without a license, and proprietary code such as Bambu Lab's network plugin or firmware.
 
-When you add a non-trivial algorithm, say where it comes from in the pull request description: a paper, a specification, a permissively licensed project, or "own design". Put a short note in the code if the source helps the reader.
+### Record where things come from
+
+When you add a non-trivial algorithm, profile values or printer G-code, say where they come from in the pull request description: a paper, a specification, a project and file with its license, or "own design". Code taken or translated from another project keeps its copyright notice; name the project, file and license in a comment above it and in the table below.
 
 ### Printer-specific G-code and profiles
 
-Start sequences, end sequences and profile values must come from firmware documentation, manufacturer documentation or your own tests on the device. State the source. Do not copy them from another slicer's profiles.
+Start sequences, end sequences and profile values may come from firmware documentation, manufacturer documentation, your own tests on the device or another slicer's profiles under a compatible license. State the source.
 
 ## Dependencies
 
-New dependencies must be under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, BSL-1.0, Unicode). No GPL, AGPL or LGPL dependencies. `slicer-core` must not gain dependencies on the file system, network or UI.
+New dependencies must be under a license that can be combined with AGPL-3.0 (MIT, Apache-2.0, BSD, ISC, Zlib, BSL-1.0, Unicode, GPL-3.0, LGPL-3.0, AGPL-3.0). No GPL-2.0-only or LGPL-2.1-only dependencies. `slicer-core` must not gain dependencies on the file system, network or UI.
 
 ## Before you open a pull request
 
@@ -135,4 +126,4 @@ The initial implementation was written with an AI coding assistant, without cons
 
 ## License of contributions
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed under MIT and Apache-2.0, without any additional terms or conditions.
+Contributions are licensed under AGPL-3.0-or-later, the license of the project.

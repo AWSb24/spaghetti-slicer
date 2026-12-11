@@ -466,11 +466,12 @@ cargo fmt --all --check
 
 ## License
 
-Licensed under either of
+Copyright (C) 2026 the Spaghetti Slicer contributors.
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
 
-at your option.
+Whoever runs a changed version as a service for others (the HTTP server, the Docker image, the browser app) must offer its users the source code of that version (section 13 of the license).
+
+Until December 2026 the project was licensed under MIT or Apache-2.0 and written without reference to other slicers' source code; see [docs/decisions/0003-license-agpl.md](docs/decisions/0003-license-agpl.md).
 
 The project is written without reference to the source code of other slicers. See [CONTRIBUTING.md](CONTRIBUTING.md) before contributing.

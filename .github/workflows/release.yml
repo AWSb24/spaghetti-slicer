@@ -42,7 +42,7 @@ jobs:
           # Command line, server and desktop app; the app finds `profiles`
           # next to itself.
           cp target/release/spaghetti-slicer{,-server,-ui}${{ runner.os == 'Windows' && '.exe' || '' }} "$dir/"
-          cp -r README.md LICENSE-MIT LICENSE-APACHE profiles "$dir/"
+          cp -r README.md LICENSE profiles "$dir/"
           "$dir/spaghetti-slicer${{ runner.os == 'Windows' && '.exe' || '' }}" --version
           if [ "${{ runner.os }}" = Windows ]; then
             7z a "$dir.zip" "$dir"
@@ -65,7 +65,7 @@ jobs:
           mkdir -p "$root/usr/share/spaghetti-slicer"
           cp -r profiles "$root/usr/share/spaghetti-slicer/"
           install -Dm644 packaging/linux/spaghetti-slicer.desktop "$root/usr/share/applications/spaghetti-slicer.desktop"
-          install -Dm644 -t "$root/usr/share/doc/spaghetti-slicer" README.md LICENSE-MIT LICENSE-APACHE
+          install -Dm644 -t "$root/usr/share/doc/spaghetti-slicer" README.md LICENSE
           mkdir "$root/DEBIAN"
           cat > "$root/DEBIAN/control" <<CONTROL
           Package: spaghetti-slicer
@@ -96,7 +96,7 @@ jobs:
           plutil -lint "$app/Contents/Info.plist"
           # Signed for this machine only, which Apple silicon requires.
           codesign --force --deep --sign - "$app"
-          cp README.md LICENSE-MIT LICENSE-APACHE dmg/
+          cp README.md LICENSE dmg/
           ln -s /Applications dmg/Applications
           hdiutil create -volname "Spaghetti Slicer" -srcfolder dmg -ov -format UDZO spaghetti-slicer-macos-arm64.dmg
           hdiutil attach -nobrowse -mountpoint /tmp/slicer spaghetti-slicer-macos-arm64.dmg

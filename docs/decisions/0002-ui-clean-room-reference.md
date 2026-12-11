@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Entschieden |
+| Status | Ersetzt durch [0003](0003-license-agpl.md) (Dezember 2026) |
 | Datum | 2026-11-22 |
 | Ticket | – (betrifft alle Arbeiten an `slicer-ui`) |
 

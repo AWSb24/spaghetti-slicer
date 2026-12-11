@@ -96,7 +96,7 @@ Ein Cargo-Workspace; der Kern kennt weder UI noch Netzwerk noch Dateisystem.
 | `slicer-ui` | Eine UI-Codebasis für Desktop (nativ) und Browser (WASM) |
 
 - **UI-Technik (Empfehlung):** egui + wgpu. Baut nativ für alle drei Betriebssysteme und nach WebAssembly, sodass Desktop-App und Web-UI derselbe Code sind und alles Rust bleibt. Bestätigung in Q5.
-- **Lizenz (entschieden):** MIT/Apache-2.0 dual. Bedingung: Clean-Room. Kein Code aus AGPL-Slicern; Algorithmen werden aus Veröffentlichungen, Dokumentation und eigenem Entwurf abgeleitet.
+- **Lizenz (entschieden):** AGPL-3.0-or-later seit Dezember 2026 (siehe `docs/decisions/0003-license-agpl.md`). Bis dahin MIT/Apache-2.0 dual unter einer Clean-Room-Regel ohne Code aus AGPL-Slicern.
 
 ### P0 – Must-Have (Phase 0 und 1: Headless-FDM-MVP)
 
