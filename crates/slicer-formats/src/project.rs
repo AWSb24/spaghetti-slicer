@@ -55,6 +55,10 @@ pub struct ProjectPackage {
     /// file managers and other programs show; empty for none. Not read
     /// back.
     pub thumbnail: Vec<u8>,
+    /// Metadata of the model by name, such as `Title` or `Designer` (names
+    /// of the 3MF core specification), written as `<metadata>` elements.
+    /// Not read back.
+    pub metadata: Vec<(String, String)>,
 }
 
 /// Content type of an extra part, by its extension.
@@ -76,6 +80,13 @@ pub fn write_project(project: &ProjectPackage) -> Result<Vec<u8>, ThreeMfError> 
         "{XML}<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"{CORE_NS}\">\n <metadata name=\"Application\">spaghetti-slicer-{}</metadata>\n <resources>\n",
         env!("CARGO_PKG_VERSION")
     );
+    for (name, value) in &project.metadata {
+        model.push_str(&format!(
+            " <metadata name=\"{}\">{}</metadata>\n",
+            quick_xml::escape::escape(name.as_str()),
+            quick_xml::escape::escape(value.as_str())
+        ));
+    }
     for (index, object) in project.objects.iter().enumerate() {
         model.push_str(&format!(
             "  <object id=\"{}\" name=\"{}\" type=\"model\">\n",
@@ -297,7 +308,21 @@ mod tests {
             )],
             files: Vec::new(),
             thumbnail: Vec::new(),
+            metadata: Vec::new(),
         }
+    }
+
+    #[test]
+    fn metadata_is_written_into_the_model() {
+        let project = ProjectPackage {
+            metadata: vec![("Title".into(), "Cube & <co>".into())],
+            ..sample()
+        };
+        let bytes = write_project(&project).unwrap();
+        let model = read_part(&bytes, "3D/3dmodel.model").unwrap().unwrap();
+        assert!(model.contains("<metadata name=\"Title\">Cube &amp; &lt;co&gt;</metadata>"));
+        // Other readers still see the objects.
+        assert!(parse_3mf(&bytes, &mut Diagnostics::new()).is_ok());
     }
 
     #[test]

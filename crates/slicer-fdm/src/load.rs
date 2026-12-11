@@ -1782,6 +1782,7 @@ mod tests {
             CommonSettings, Project, ProjectItem, ProjectModel, ProjectSettings, write_project,
         };
         let project = Project {
+            info: Default::default(),
             settings: ProjectSettings {
                 files: Vec::new(),
                 common: CommonSettings::from_settings(&Settings::default()),

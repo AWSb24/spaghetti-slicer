@@ -1206,6 +1206,7 @@ fn app_project() -> Vec<u8> {
         volumes: Vec::new(),
     };
     let project = Project {
+        info: Default::default(),
         settings: ProjectSettings {
             files: Vec::new(),
             common: CommonSettings::from_settings(&slicer_profiles::Settings::default()),

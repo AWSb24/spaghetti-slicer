@@ -57,6 +57,8 @@ pub enum Icon {
     Mirror,
     /// Cut the model: a box with a plane through it.
     Cut,
+    /// The Project tab: a page with lines of text.
+    Project,
 }
 
 /// Draws `icon` into `rect` in `color`.
@@ -156,6 +158,19 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.5, 0.65), (0.5, 0.95)]);
             line(&[(0.05, 0.5), (0.35, 0.5)]);
             line(&[(0.65, 0.5), (0.95, 0.5)]);
+        }
+        Icon::Project => {
+            closed(&[
+                (0.2, 0.08),
+                (0.62, 0.08),
+                (0.82, 0.28),
+                (0.82, 0.92),
+                (0.2, 0.92),
+            ]);
+            line(&[(0.62, 0.08), (0.62, 0.28), (0.82, 0.28)]);
+            for y in [0.45, 0.6, 0.75] {
+                line(&[(0.34, y), (0.68, y)]);
+            }
         }
         Icon::Delete => {
             line(&[(0.1, 0.22), (0.9, 0.22)]);

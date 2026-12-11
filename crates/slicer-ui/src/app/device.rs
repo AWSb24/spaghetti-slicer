@@ -1,8 +1,8 @@
 //! The Device tab: sending the slice of the shown plate to a printer that
-//! runs Moonraker (Klipper) or OctoPrint.
+//! runs Moonraker (Klipper) or OctoPrint, and what that printer is doing.
 //!
-//! The upload runs on a thread of its own, so the window stays responsive
-//! while a large file goes over the network. The browser build has no
+//! The upload and the status requests run on threads of their own, so the
+//! window stays responsive while a large file goes over the network. The browser build has no
 //! threads or raw sockets for this and explains that instead.
 
 use eframe::egui::{self, RichText};
@@ -38,6 +38,25 @@ pub struct Device {
     job: Option<Job>,
     /// The outcome of the last upload, shown below the button.
     last: Option<(bool, String)>,
+    /// The printer's state.
+    #[cfg(not(target_arch = "wasm32"))]
+    watch: Watch,
+}
+
+/// How often the printer's state is asked for once it answered.
+#[cfg(not(target_arch = "wasm32"))]
+const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The printer's state: the last answer, the request on its way, and the
+/// address it is for. It is asked for again every [`STATUS_EVERY`] while
+/// the tab is shown and the last answer was not an error.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Watch {
+    answer: Option<Result<slicer_send::Status, String>>,
+    asked: Option<Instant>,
+    address: String,
+    request: Option<std::sync::mpsc::Receiver<Result<slicer_send::Status, String>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -58,6 +77,8 @@ impl Device {
             #[cfg(not(target_arch = "wasm32"))]
             job: None,
             last: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            watch: Watch::default(),
         }
     }
 
@@ -126,6 +147,8 @@ impl Device {
                     .small()
                     .color(theme::TEXT_WEAK),
                 );
+                #[cfg(not(target_arch = "wasm32"))]
+                self.status(ui);
             });
         });
         messages
@@ -240,6 +263,79 @@ impl Device {
         Ok(())
     }
 
+    /// The printer's state, with a button that asks for it; after an
+    /// answer it is asked for again every [`STATUS_EVERY`].
+    fn status(&mut self, ui: &mut egui::Ui) {
+        use slicer_send::Target;
+
+        let watch = &mut self.watch;
+        if let Some(request) = &watch.request
+            && let Ok(answer) = request.try_recv()
+        {
+            watch.answer = Some(answer);
+            watch.request = None;
+        }
+        // An answer for another address is not shown.
+        if watch.address != self.address {
+            *watch = Watch {
+                address: self.address.clone(),
+                ..Watch::default()
+            };
+        }
+        ui.add_space(22.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Printer status").strong());
+            let busy = watch.request.is_some();
+            let ask = ui
+                .add_enabled(
+                    !busy && !self.address.trim().is_empty(),
+                    egui::Button::new("Refresh"),
+                )
+                .clicked();
+            if busy {
+                ui.spinner();
+            }
+            let due = matches!(watch.answer, Some(Ok(_)))
+                && watch.asked.is_some_and(|at| at.elapsed() >= STATUS_EVERY);
+            if !busy && (ask || due) {
+                match Target::parse(&self.address) {
+                    Ok(target) => {
+                        let target = target.with_api_key(Some(self.api_key.clone()));
+                        let (sender, receiver) = std::sync::mpsc::channel();
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let _ = sender
+                                .send(slicer_send::status(&target).map_err(|error| error.message));
+                            ctx.request_repaint();
+                        });
+                        watch.request = Some(receiver);
+                        watch.asked = Some(Instant::now());
+                    }
+                    Err(error) => watch.answer = Some(Err(error.message)),
+                }
+            }
+        });
+        if matches!(watch.answer, Some(Ok(_))) {
+            ui.ctx().request_repaint_after(STATUS_EVERY);
+        }
+        ui.add_space(6.0);
+        match &watch.answer {
+            None => {
+                ui.label(
+                    RichText::new("Not asked yet.")
+                        .small()
+                        .color(theme::TEXT_WEAK),
+                );
+            }
+            Some(Err(message)) => {
+                ui.label(RichText::new(message).color(ui.visuals().error_fg_color));
+            }
+            Some(Ok(status)) => status_grid(ui, status),
+        }
+    }
+
     /// Takes the outcome of a finished upload, if there is one.
     fn poll(&mut self, messages: &mut Vec<Message>) {
         use std::sync::mpsc::TryRecvError;
@@ -279,6 +375,56 @@ impl Device {
             }
         }
     }
+}
+
+/// The printer's state as a table; what it does not report is left out.
+#[cfg(not(target_arch = "wasm32"))]
+fn status_grid(ui: &mut egui::Ui, status: &slicer_send::Status) {
+    let heater = |[actual, target]: [f64; 2]| {
+        if target > 0.0 {
+            format!("{actual:.1} °C → {target:.0} °C")
+        } else {
+            format!("{actual:.1} °C (off)")
+        }
+    };
+    egui::Grid::new("device_status")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("State");
+            ui.label(&status.state);
+            ui.end_row();
+            if let Some(file) = &status.file {
+                ui.label("File");
+                ui.label(file);
+                ui.end_row();
+            }
+            if let Some(progress) = status.progress {
+                ui.label("Progress");
+                ui.add(
+                    egui::ProgressBar::new(progress as f32)
+                        .desired_width(300.0)
+                        .show_percentage(),
+                );
+                ui.end_row();
+            }
+            if let Some(elapsed) = status.elapsed {
+                let minutes = (elapsed / 60.0).round() as u64;
+                ui.label("Printing for");
+                ui.label(format!("{} h {:02} min", minutes / 60, minutes % 60));
+                ui.end_row();
+            }
+            if let Some(nozzle) = status.nozzle {
+                ui.label("Nozzle");
+                ui.label(heater(nozzle));
+                ui.end_row();
+            }
+            if let Some(bed) = status.bed {
+                ui.label("Bed");
+                ui.label(heater(bed));
+                ui.end_row();
+            }
+        });
 }
 
 #[cfg(target_arch = "wasm32")]

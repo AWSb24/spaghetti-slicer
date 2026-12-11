@@ -19,7 +19,9 @@ use slicer_profiles::{Settings, import_orca, import_orca_values};
 use crate::plate::{Item, Model, Placement, Plate, Volume, VolumeKind};
 use crate::settings::CommonSettings;
 
-pub use slicer_fdm::project::{PROJECT_PART, PROJECT_VERSION, ProjectSettings, is_project};
+pub use slicer_fdm::project::{
+    PROJECT_PART, PROJECT_VERSION, ProjectInfo, ProjectSettings, is_project,
+};
 
 /// An opened project.
 #[derive(Debug, Clone)]
@@ -28,6 +30,9 @@ pub struct Project {
     pub plates: Vec<Plate>,
     /// The settings to use.
     pub settings: ProjectSettings,
+    /// What the project says about itself; empty for a project of Orca
+    /// Slicer or Bambu Studio.
+    pub info: ProjectInfo,
 }
 
 /// Whether `bytes` are a project of Orca Slicer or Bambu Studio, which
@@ -37,17 +42,20 @@ pub fn is_orca_project(bytes: &[u8]) -> bool {
         && read_project_settings(bytes).is_ok_and(|settings| !settings.is_empty())
 }
 
-/// Writes the plates and the settings as a project file. Programs that
-/// know no plates see the models of all plates where they lie. `current` are
+/// Writes the plates, the settings and what the project says about itself
+/// as a project file. Programs that know no plates see the models of all
+/// plates where they lie. `current` are
 /// the settings the project is sliced with; its filament colours paint the
 /// picture of the first plate.
 pub fn save_project(
     plates: &[&Plate],
     settings: &ProjectSettings,
+    info: &ProjectInfo,
     current: &Settings,
 ) -> Result<Vec<u8>, Diagnostic> {
     let mut project = shared::Project {
         settings: settings.clone(),
+        info: info.clone(),
         models: Vec::new(),
         plates: Vec::new(),
     };
@@ -148,6 +156,7 @@ pub fn load_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
         Project {
             plates,
             settings: project.settings,
+            info: project.info,
         },
         warnings,
     ))
@@ -275,6 +284,7 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
         Project {
             plates: vec![plate],
             settings,
+            info: ProjectInfo::default(),
         },
         warnings,
     ))
@@ -586,7 +596,13 @@ mod tests {
     #[test]
     fn a_project_opens_as_it_was_saved() {
         let (plate, settings) = sample();
-        let bytes = save_project(&[&plate], &settings, &Settings::default()).unwrap();
+        let bytes = save_project(
+            &[&plate],
+            &settings,
+            &ProjectInfo::default(),
+            &Settings::default(),
+        )
+        .unwrap();
         assert!(is_project(&bytes));
         let (project, warnings) = load_project(&bytes).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -681,7 +697,8 @@ mod tests {
                 filament_colours: colour.to_owned(),
                 ..Settings::default()
             };
-            let bytes = save_project(&[&plate], &settings, &slice).unwrap();
+            let bytes =
+                save_project(&[&plate], &settings, &ProjectInfo::default(), &slice).unwrap();
             slicer_formats::read_file(&bytes, "Metadata/thumbnail.png")
                 .unwrap()
                 .unwrap()
@@ -695,7 +712,13 @@ mod tests {
     #[test]
     fn other_programs_see_the_models_where_they_lie() {
         let (plate, settings) = sample();
-        let bytes = save_project(&[&plate], &settings, &Settings::default()).unwrap();
+        let bytes = save_project(
+            &[&plate],
+            &settings,
+            &ProjectInfo::default(),
+            &Settings::default(),
+        )
+        .unwrap();
         let mut warnings = Diagnostics::new();
         let read = slicer_formats::parse_3mf(&bytes, &mut warnings).unwrap();
         let mut expected = Mesh::default();
@@ -743,6 +766,7 @@ mod tests {
                 transform: quarter,
             }],
             parts: vec![(PROJECT_PART.into(), text.into())],
+            metadata: Vec::new(),
             files: Vec::new(),
             thumbnail: Vec::new(),
         };
@@ -792,7 +816,13 @@ mod tests {
     #[test]
     fn an_opened_project_restores_the_edits_and_starts_a_new_history() {
         let (plate, settings) = sample();
-        let bytes = save_project(&[&plate], &settings, &Settings::default()).unwrap();
+        let bytes = save_project(
+            &[&plate],
+            &settings,
+            &ProjectInfo::default(),
+            &Settings::default(),
+        )
+        .unwrap();
         let (project, _) = load_project(&bytes).unwrap();
 
         let mut editor = crate::settings_list::SettingsEditor::default();
@@ -813,8 +843,13 @@ mod tests {
         let mut second = Plate::default();
         second.items.push(plate.items[1].clone());
         let empty = Plate::default();
-        let bytes =
-            save_project(&[&plate, &empty, &second], &settings, &Settings::default()).unwrap();
+        let bytes = save_project(
+            &[&plate, &empty, &second],
+            &settings,
+            &ProjectInfo::default(),
+            &Settings::default(),
+        )
+        .unwrap();
         let (project, _) = load_project(&bytes).unwrap();
         // The empty plate in the middle stays.
         assert_eq!(project.plates.len(), 3);

@@ -28,7 +28,7 @@ use slicer_ui::profiles::{
     replace_profiles, standard_process,
 };
 use slicer_ui::project::{
-    ProjectSettings, is_orca_project, is_project, load_orca_project, load_project,
+    ProjectInfo, ProjectSettings, is_orca_project, is_project, load_orca_project, load_project,
     project_file_name, save_project, with_project_extension,
 };
 use slicer_ui::scene::mesh_matrix;
@@ -50,6 +50,7 @@ use crate::wizard::{Wizard, WizardEnd};
 
 mod calibrate;
 mod device;
+mod project_page;
 
 /// How serious a message in the side panel is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,7 @@ enum Tab {
     Plate,
     Preview,
     Device,
+    Project,
 }
 
 /// A finished slice and what it was made from.
@@ -302,6 +304,8 @@ pub struct App {
     tree_error: Option<String>,
     /// The Device tab: printer address, key and the upload in progress.
     device: device::Device,
+    /// What the project says about itself, shown on the Project tab.
+    info: ProjectInfo,
 }
 
 impl App {
@@ -362,6 +366,7 @@ impl App {
                 stored("device_key").unwrap_or_default(),
                 stored("device_start").is_none_or(|start| start == "true"),
             ),
+            info: ProjectInfo::default(),
             setup,
         };
         app.refresh_builtin();
@@ -549,6 +554,7 @@ impl App {
             Err(error) => return self.note(Level::Error, format!("{name}: {}", error.message)),
         };
         let settings = project.settings;
+        self.info = project.info;
         self.use_settings_files(settings.files.clone());
         if self.files == settings.files {
             self.common = settings.common;
@@ -629,9 +635,14 @@ impl App {
         let settings = self.project_settings();
         let current = self.thumbnail_settings();
         let name = path.to_string_lossy().into_owned();
-        let written = save_project(&self.plates.all(&self.plate), &settings, &current)
-            .map_err(|e| e.message)
-            .and_then(|bytes| platform::write(path, &bytes).map_err(|e| format!("{name}: {e}")));
+        let written = save_project(
+            &self.plates.all(&self.plate),
+            &settings,
+            &self.info,
+            &current,
+        )
+        .map_err(|e| e.message)
+        .and_then(|bytes| platform::write(path, &bytes).map_err(|e| format!("{name}: {e}")));
         match written {
             Ok(()) => {
                 self.project_path = Some(path.to_path_buf());
@@ -2186,6 +2197,7 @@ impl App {
                 (Tab::Plate, Icon::Prepare, "Prepare"),
                 (Tab::Preview, Icon::Preview, "Preview"),
                 (Tab::Device, Icon::Printer, "Device"),
+                (Tab::Project, Icon::Project, "Project"),
             ] {
                 if main_tab(ui, icon, name, self.tab == tab).clicked() {
                     self.tab = tab;
@@ -3044,8 +3056,8 @@ impl App {
             }
             return;
         }
-        // The Device tab has no plate to edit.
-        if self.tab == Tab::Device {
+        // The Device and Project tabs have no plate to edit.
+        if matches!(self.tab, Tab::Device | Tab::Project) {
             return;
         }
         // Copy and paste arrive as events; Ctrl+C and Ctrl+V are not keys.
@@ -3540,6 +3552,13 @@ impl eframe::App for App {
                 if self.tab == Tab::Device {
                     let canvas = ui.available_rect_before_wrap();
                     self.device_page(ui);
+                    self.notifications(&ctx, canvas, 0.0);
+                    return;
+                }
+                if self.tab == Tab::Project {
+                    let canvas = ui.available_rect_before_wrap();
+                    let plates = self.plates.all(&self.plate);
+                    project_page::show(ui, &mut self.info, self.project_path.as_deref(), &plates);
                     self.notifications(&ctx, canvas, 0.0);
                     return;
                 }

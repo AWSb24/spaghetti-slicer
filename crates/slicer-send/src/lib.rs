@@ -11,6 +11,14 @@
 //!   (<https://docs.octoprint.org/en/master/api/files.html>); the answer
 //!   says `effectivePrint`.
 //!
+//! What the printer is doing is read from
+//! `GET /printer/objects/query?print_stats&display_status&extruder&heater_bed`
+//! on Moonraker (the objects are described in Klipper's status reference,
+//! <https://www.klipper3d.org/Status_Reference.html>) and from
+//! `GET /api/job` and `GET /api/printer` on OctoPrint
+//! (<https://docs.octoprint.org/en/master/api/job.html>,
+//! <https://docs.octoprint.org/en/master/api/printer.html>).
+//!
 //! Both take an API key in the `X-Api-Key` header
 //! (<https://moonraker.readthedocs.io/en/latest/external_api/authorization/>,
 //! <https://docs.octoprint.org/en/master/api/general.html>).
@@ -225,69 +233,19 @@ pub fn upload(
     };
     let file = safe_file_name(file_name);
     let (boundary, body) = multipart(fields, &file, gcode);
-    // A printer is on the local network: no proxy from the environment, and
-    // no redirect that could lead the request (and the key) elsewhere.
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .max_redirects_will_error(false)
-        .proxy(None)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(600)))
-        .build()
-        .into();
-    let mut request = agent.post(target.upload_url()).header(
+    let mut request = agent(600).post(target.upload_url()).header(
         "Content-Type",
         format!("multipart/form-data; boundary={boundary}"),
     );
     if let Some(key) = &target.api_key {
         request = request.header("X-Api-Key", key);
     }
-    let fail = |code: &'static str, message: String| {
-        Diagnostic::error(code, format!("{target}: {message}")).with("target", target)
-    };
-    let mut response = request.send(&body[..]).map_err(|error| {
-        fail(
-            "send.connection",
-            format!("cannot reach the printer: {error}"),
-        )
-    })?;
-    let status = response.status().as_u16();
-    let answer = response
-        .body_mut()
-        .with_config()
-        .limit(1 << 20)
-        .read_to_string()
-        .unwrap_or_default();
-    match status {
-        200..=299 => {}
-        401 | 403 => {
-            return Err(fail(
-                "send.unauthorized",
-                format!("the printer refused access (HTTP {status}); check the API key"),
-            )
-            .with("status", status));
-        }
-        413 => {
-            return Err(fail(
-                "send.too_large",
-                "the printer (or a proxy in front of it) refused the file as too large (HTTP 413)"
-                    .to_string(),
-            )
-            .with("status", status));
-        }
-        _ => {
-            let excerpt: String = answer
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(200)
-                .collect();
-            return Err(fail(
-                "send.rejected",
-                format!("the printer refused the upload (HTTP {status}): {excerpt}"),
-            )
-            .with("status", status));
-        }
+    let response = request
+        .send(&body[..])
+        .map_err(|error| unreachable(target, &error))?;
+    let (status, answer) = read_answer(response);
+    if !(200..=299).contains(&status) {
+        return Err(refusal(target, status, &answer, "upload"));
     }
     let answer: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
     let started = match target.service {
@@ -307,6 +265,162 @@ pub fn upload(
         );
     }
     Ok(Sent { file, started })
+}
+
+/// An HTTP client for a printer, which is on the local network: no proxy
+/// from the environment, and no redirect that could lead the request (and
+/// the key) elsewhere. Gives up after `seconds`.
+fn agent(seconds: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .proxy(None)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(seconds)))
+        .build()
+        .into()
+}
+
+/// The status code and up to 1 MiB of the body of an answer.
+fn read_answer(mut response: ureq::http::Response<ureq::Body>) -> (u16, String) {
+    let status = response.status().as_u16();
+    let answer = response
+        .body_mut()
+        .with_config()
+        .limit(1 << 20)
+        .read_to_string()
+        .unwrap_or_default();
+    (status, answer)
+}
+
+/// A `send.connection` error.
+fn unreachable(target: &Target, error: &ureq::Error) -> Diagnostic {
+    Diagnostic::error(
+        "send.connection",
+        format!("{target}: cannot reach the printer: {error}"),
+    )
+    .with("target", target)
+}
+
+/// The error for an answer that is not a success: `send.unauthorized`
+/// (HTTP 401 or 403), `send.too_large` (HTTP 413) or `send.rejected`.
+/// `what` names the request, such as `upload`.
+fn refusal(target: &Target, status: u16, answer: &str, what: &str) -> Diagnostic {
+    let (code, message) = match status {
+        401 | 403 => (
+            "send.unauthorized",
+            format!("the printer refused access (HTTP {status}); check the API key"),
+        ),
+        413 => (
+            "send.too_large",
+            "the printer (or a proxy in front of it) refused the file as too large (HTTP 413)"
+                .to_string(),
+        ),
+        _ => {
+            let excerpt: String = answer
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect();
+            (
+                "send.rejected",
+                format!("the printer refused the {what} (HTTP {status}): {excerpt}"),
+            )
+        }
+    };
+    Diagnostic::error(code, format!("{target}: {message}"))
+        .with("target", target)
+        .with("status", status)
+}
+
+/// What a printer is doing, as [`status`] reads it. What the printer does
+/// not report is `None`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Status {
+    /// The state in the printer's own words, such as `printing` (Moonraker)
+    /// or `Printing` (OctoPrint).
+    pub state: String,
+    /// The file being printed, or the last one.
+    pub file: Option<String>,
+    /// How much of the print is done, from 0 to 1.
+    pub progress: Option<f64>,
+    /// Seconds spent printing.
+    pub elapsed: Option<f64>,
+    /// Nozzle temperature and its target in °C.
+    pub nozzle: Option<[f64; 2]>,
+    /// Bed temperature and its target in °C.
+    pub bed: Option<[f64; 2]>,
+}
+
+/// A JSON number, or `None`.
+fn number(value: &serde_json::Value) -> Option<f64> {
+    value.as_f64()
+}
+
+/// A temperature and its target from an object with the two numbers under
+/// the names given.
+fn heater(value: &serde_json::Value, actual: &str, target: &str) -> Option<[f64; 2]> {
+    Some([
+        number(&value[actual])?,
+        number(&value[target]).unwrap_or(0.0),
+    ])
+}
+
+/// A non-empty JSON string.
+fn text(value: &serde_json::Value) -> Option<String> {
+    value.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// Asks the printer what it is doing. The errors are those of [`upload`]
+/// but `send.too_large`.
+pub fn status(target: &Target) -> Result<Status, Diagnostic> {
+    let get = |path: &str| -> Result<(u16, serde_json::Value), Diagnostic> {
+        let mut request = agent(10).get(format!("{}{path}", target.base));
+        if let Some(key) = &target.api_key {
+            request = request.header("X-Api-Key", key);
+        }
+        let response = request
+            .call()
+            .map_err(|error| unreachable(target, &error))?;
+        let (status, answer) = read_answer(response);
+        match status {
+            200..=299 => Ok((status, serde_json::from_str(&answer).unwrap_or_default())),
+            // OctoPrint answers 409 for the temperatures of a printer it is
+            // not connected to.
+            409 => Ok((status, serde_json::Value::Null)),
+            _ => Err(refusal(target, status, &answer, "status request")),
+        }
+    };
+    match target.service {
+        Service::Moonraker => {
+            let (_, answer) =
+                get("/printer/objects/query?print_stats&display_status&extruder&heater_bed")?;
+            let objects = &answer["result"]["status"];
+            let stats = &objects["print_stats"];
+            Ok(Status {
+                state: text(&stats["state"]).unwrap_or_else(|| "unknown".into()),
+                file: text(&stats["filename"]),
+                progress: number(&objects["display_status"]["progress"]),
+                elapsed: number(&stats["print_duration"]),
+                nozzle: heater(&objects["extruder"], "temperature", "target"),
+                bed: heater(&objects["heater_bed"], "temperature", "target"),
+            })
+        }
+        Service::OctoPrint => {
+            let (_, job) = get("/api/job")?;
+            let (_, printer) = get("/api/printer")?;
+            let temperature = &printer["temperature"];
+            Ok(Status {
+                state: text(&job["state"]).unwrap_or_else(|| "unknown".into()),
+                file: text(&job["job"]["file"]["name"]),
+                progress: number(&job["progress"]["completion"]).map(|percent| percent / 100.0),
+                elapsed: number(&job["progress"]["printTime"]),
+                nozzle: heater(&temperature["tool0"], "actual", "target"),
+                bed: heater(&temperature["bed"], "actual", "target"),
+            })
+        }
+    }
 }
 
 #[cfg(test)]

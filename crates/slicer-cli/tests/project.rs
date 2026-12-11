@@ -12,7 +12,7 @@ use slicer_fdm::Progress;
 use slicer_profiles::Settings;
 use slicer_ui::job::{SliceRequest, slice};
 use slicer_ui::plate::{HeightRange, MeshTransform, Model, Placement, Plate, VolumeKind};
-use slicer_ui::project::{ProjectSettings, load_project, save_project};
+use slicer_ui::project::{ProjectInfo, ProjectSettings, load_project, save_project};
 use slicer_ui::settings::{CommonSettings, SettingsFile, load_settings};
 use slicer_ui::settings_list::SettingsEditor;
 
@@ -121,7 +121,13 @@ fn saved_project(dir: &Path) -> PathBuf {
     let settings = project_settings();
     let current = settings.settings().unwrap();
     let [first, second] = plates(&current);
-    let bytes = save_project(&[&first, &second], &settings, &current).unwrap();
+    let bytes = save_project(
+        &[&first, &second],
+        &settings,
+        &ProjectInfo::default(),
+        &current,
+    )
+    .unwrap();
     let path = dir.join("project.3mf");
     fs::write(&path, bytes).unwrap();
     path

@@ -822,6 +822,38 @@ impl ProjectSettings {
     }
 }
 
+/// What a project says about itself, for people: shown on the Project
+/// page and written as the 3MF metadata `Title`, `Designer`,
+/// `Description` and `LicenseTerms` for other programs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectInfo {
+    /// The name of the project.
+    pub title: String,
+    /// Who made the models.
+    pub designer: String,
+    /// The licence the models are under.
+    pub license: String,
+    /// Notes, such as how to print or put the parts together.
+    pub description: String,
+}
+
+impl ProjectInfo {
+    /// The 3MF metadata of the fields that are not empty.
+    pub fn metadata(&self) -> Vec<(String, String)> {
+        [
+            ("Title", &self.title),
+            ("Designer", &self.designer),
+            ("Description", &self.description),
+            ("LicenseTerms", &self.license),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(name, value)| (name.to_owned(), value.clone()))
+        .collect()
+    }
+}
+
 /// A model of a project: an object of the package, which several items
 /// may share.
 #[derive(Debug, Clone, PartialEq)]
@@ -861,6 +893,8 @@ pub struct ProjectItem {
 pub struct Project {
     /// The settings to use.
     pub settings: ProjectSettings,
+    /// What the project says about itself.
+    pub info: ProjectInfo,
     /// The models, which the items name by index.
     pub models: Vec<ProjectModel>,
     /// The items of every plate; a read project has at least one plate.
@@ -879,6 +913,7 @@ pub fn is_project(bytes: &[u8]) -> bool {
 struct Document {
     version: u32,
     application: String,
+    info: ProjectInfo,
     settings: SettingsDoc,
     objects: Vec<ObjectDoc>,
     items: Vec<ItemDoc>,
@@ -1011,10 +1046,14 @@ fn is_unit_scale(scale: &f64) -> bool {
 /// models of all plates where they lie.
 pub fn write_project(project: &Project, thumbnail: Vec<u8>) -> Result<Vec<u8>, Diagnostic> {
     let settings = &project.settings;
-    let mut package = ProjectPackage::default();
+    let mut package = ProjectPackage {
+        metadata: project.info.metadata(),
+        ..ProjectPackage::default()
+    };
     let mut document = Document {
         version: PROJECT_VERSION,
         application: format!("spaghetti-slicer {}", env!("CARGO_PKG_VERSION")),
+        info: project.info.clone(),
         settings: SettingsDoc {
             overrides: settings.overrides.clone(),
             common: CommonDoc {
@@ -1167,6 +1206,7 @@ pub fn read_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
         );
     }
 
+    let info = document.info;
     let doc = document.settings;
     let files: Vec<(PathBuf, SettingsFile)> = doc
         .files
@@ -1273,6 +1313,7 @@ pub fn read_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
     Ok((
         Project {
             settings,
+            info,
             models,
             plates,
         },
@@ -1587,6 +1628,12 @@ mod tests {
         });
         first.overrides.insert("infill_density".into(), "30".into());
         Project {
+            info: ProjectInfo {
+                title: "Test & co".into(),
+                designer: "Someone".into(),
+                license: String::new(),
+                description: "Two lines\nof notes".into(),
+            },
             settings: ProjectSettings {
                 files: vec![(
                     PathBuf::from("printer.toml"),

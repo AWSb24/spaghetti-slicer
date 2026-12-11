@@ -98,66 +98,89 @@ impl Request {
     }
 }
 
-/// A printer API that answers one request.
+/// A printer API that answers requests in turn, one per connection.
 pub struct Printer {
     /// `host:port` it listens on.
     pub address: String,
-    handle: JoinHandle<Option<Request>>,
+    handle: JoinHandle<Vec<Request>>,
 }
 
 impl Printer {
     /// Starts listening; the one request gets `status` with `body` (JSON).
     pub fn start(status: u16, body: &str) -> std::io::Result<Self> {
+        Self::answering(&[(status, body)])
+    }
+
+    /// Starts listening; the requests get these answers (status and JSON
+    /// body) in turn.
+    pub fn answering(answers: &[(u16, &str)]) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?.to_string();
-        let body = body.to_string();
+        let answers: Vec<(u16, String)> = answers
+            .iter()
+            .map(|(status, body)| (*status, body.to_string()))
+            .collect();
         let handle = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().ok()?;
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .ok()?;
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).ok()?;
-            let mut words = line.split_whitespace();
-            let method = words.next()?.to_string();
-            let path = words.next()?.to_string();
-            let mut headers = Vec::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).ok()?;
-                let line = line.trim_end();
-                if line.is_empty() {
-                    break;
-                }
-                let (key, value) = line.split_once(':')?;
-                headers.push((key.trim().to_ascii_lowercase(), value.trim().to_string()));
-            }
-            let length = headers
-                .iter()
-                .find(|(key, _)| key == "content-length")
-                .and_then(|(_, value)| value.parse().ok())
-                .unwrap_or(0);
-            let mut request = Request {
-                method,
-                path,
-                headers,
-                body: vec![0; length],
-            };
-            reader.read_exact(&mut request.body).ok()?;
-            let answer = format!(
-                "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            reader.get_mut().write_all(answer.as_bytes()).ok()?;
-            Some(request)
+            answers
+                .into_iter()
+                .map_while(|(status, body)| answer(&listener, status, &body))
+                .collect()
         });
         Ok(Self { address, handle })
     }
 
     /// Waits for the request; `None` if none arrived or it was unreadable.
     pub fn request(self) -> Option<Request> {
-        self.handle.join().ok().flatten()
+        self.requests().into_iter().next()
     }
+
+    /// Waits for all requests; those before the first that did not arrive
+    /// or was unreadable.
+    pub fn requests(self) -> Vec<Request> {
+        self.handle.join().unwrap_or_default()
+    }
+}
+
+/// Takes one connection, reads its request and answers `status` with `body`.
+fn answer(listener: &TcpListener, status: u16, body: &str) -> Option<Request> {
+    let (stream, _) = listener.accept().ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok()?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut words = line.split_whitespace();
+    let method = words.next()?.to_string();
+    let path = words.next()?.to_string();
+    let mut headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        let (key, value) = line.split_once(':')?;
+        headers.push((key.trim().to_ascii_lowercase(), value.trim().to_string()));
+    }
+    let length = headers
+        .iter()
+        .find(|(key, _)| key == "content-length")
+        .and_then(|(_, value)| value.parse().ok())
+        .unwrap_or(0);
+    let mut request = Request {
+        method,
+        path,
+        headers,
+        body: vec![0; length],
+    };
+    reader.read_exact(&mut request.body).ok()?;
+    let answer = format!(
+        "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    reader.get_mut().write_all(answer.as_bytes()).ok()?;
+    Some(request)
 }
