@@ -265,6 +265,18 @@ fn toolchange_values(
     values
 }
 
+/// Whether custom G-code selects the extruder itself, with a line
+/// `T{<name>}`, so that the print does not add its own `T<n>`.
+fn selects_tool(template: &str, name: &str) -> bool {
+    template.lines().any(|line| {
+        (line.trim().strip_prefix("T{"))
+            .and_then(|rest| rest.split_once('}'))
+            .is_some_and(|(placeholder, after)| {
+                placeholder.trim() == name && after.trim().is_empty()
+            })
+    })
+}
+
 /// The value of a placeholder: a value by its name, or a number value
 /// plus or minus a number, such as `nozzle_temp_first_layer-20`.
 fn placeholder(name: &str, values: &BTreeMap<String, String>) -> Option<String> {
@@ -1911,14 +1923,16 @@ fn write_layer(
                 w.retract();
                 let values = toolchange_values(context.values, previous, next);
                 let mut block = expand(&settings.toolchange_gcode, "toolchange_gcode", &values)?;
-                let _ = writeln!(block, "T{next}");
+                if !selects_tool(&settings.toolchange_gcode, "next_extruder") {
+                    let _ = writeln!(block, "T{next}");
+                }
                 w.toolchange(block);
                 if context.absolute {
                     w.out.push_str("G92 E0\n");
                     w.e = 0.0;
                 }
                 carry.restore_z = true;
-            } else {
+            } else if !selects_tool(&settings.start_gcode, "initial_extruder") {
                 w.command(format!("T{next}\n"));
             }
             carry.selected = Some(next);
@@ -5340,6 +5354,36 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             write_gcode(&one, &settings).unwrap_err().to_string(),
             "toolchange_gcode, line 2: unknown placeholder '{next_extrudr}'"
         );
+    }
+
+    #[test]
+    fn custom_gcode_may_select_the_tool_itself() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        let toolpaths = slicer_fdm::generate(&two_cubes(), &settings).unwrap();
+        let tools = |settings: &Settings| -> Vec<String> {
+            let gcode = write_gcode(&toolpaths, settings).unwrap().gcode;
+            (gcode.lines().map(str::trim))
+                .filter(|l| l.starts_with('T') || l.starts_with("M62"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let plain = tools(&settings);
+        assert_eq!(plain[..3], ["T0", "T1", "T0"]);
+        settings.start_gcode =
+            "M620 S{initial_extruder}A\n  T{ initial_extruder }\nM621 S{initial_extruder}A".into();
+        settings.toolchange_gcode =
+            "M620 S{next_extruder}A\nT{next_extruder}\nM621 S{next_extruder}A".into();
+        let wrapped = tools(&settings);
+        assert_eq!(
+            wrapped[..6],
+            ["M620 S0A", "T0", "M621 S0A", "M620 S1A", "T1", "M621 S1A"]
+        );
+        // Every selection is wrapped, none added.
+        assert_eq!(wrapped.len(), plain.len() * 3);
+        // Only a line of its own counts.
+        settings.toolchange_gcode = "; T{next_extruder} next".into();
+        assert_eq!(tools(&settings)[3], "T1");
     }
 
     #[test]

@@ -989,14 +989,18 @@ pub struct Settings {
     /// G-code inserted before the print. `{setting_name}` placeholders are
     /// replaced, also with a number added or taken away, such as
     /// `{nozzle_temp_first_layer-20}`; `{initial_extruder}` is the extruder
-    /// the print starts with, counted from 0 as in `T<n>`.
+    /// the print starts with, counted from 0 as in `T<n>`. A line
+    /// `T{initial_extruder}` selects it, and the print does not select it
+    /// again.
     pub start_gcode: String,
     /// G-code inserted after the print. `{setting_name}` placeholders are replaced.
     pub end_gcode: String,
     /// G-code inserted at every tool change, after the old extruder has
     /// retracted and before `T<n>` selects the new one. Besides
     /// `{setting_name}`, `{previous_extruder}` and `{next_extruder}` are
-    /// replaced, counted from 0 as in `T<n>`.
+    /// replaced, counted from 0 as in `T<n>`. A line `T{next_extruder}`
+    /// selects the new extruder in place of the `T<n>` after the G-code, so
+    /// that the G-code can wrap the change, as Bambu Lab printers need.
     pub toolchange_gcode: String,
 }
 

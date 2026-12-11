@@ -1,10 +1,11 @@
 # Bambu Lab X1C, 256 x 256 x 250 mm, 0.4 mm hardened steel nozzle, textured
 # PEI plate, filament from the AMS.
 #
-# The start and end G-code are adapted from Bambu Studio 02.09
+# The start, end and tool change G-code are adapted from Bambu Studio 02.09
 # (resources/profiles/BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle template
-# machine_start_gcode.json of 2025-10-31 and machine_end_gcode.json of
-# 2024-05-28), Copyright Bambu Lab, AGPL-3.0: the same steps with this
+# machine_start_gcode.json of 2025-10-31, machine_end_gcode.json of
+# 2024-05-28 and change_filament_gcode.json of 2025-10-31), Copyright Bambu
+# Lab, AGPL-3.0: the same steps with this
 # program's placeholders. Left out: the sounds, the first layer scan, the flow
 # calibration (the printer's "Flow Calibration" box does nothing), the AMS
 # flush settings (M620.1) and the chamber fan for PLA. The bed is levelled in
@@ -16,8 +17,13 @@
 # printer's "Bed Leveling" box is ticked, heat up and draw a load line along
 # the front edge. End: unload the filament into the AMS and lower the bed.
 #
-# Tool changes during the print are still a bare T<n> without the AMS
-# sequence; do not print with more than one filament yet.
+# Tool changes follow Bambu Studio's change_filament_gcode.json of the same
+# profile: lift, go to the chute, cut and change the filament in the AMS,
+# flush about 70 mm of the new one into the chute (Bambu Studio flushes as
+# much as the colours need; here the prime tower takes the rest), wipe and
+# shake off, back to the print. Left out: the part and aux fans during the
+# change (the print sets the part fan per layer and would not turn it back),
+# the long retraction before the cut and the AMS flush settings (M620.1).
 technology = "fdm"
 bed_size_x = 256.0
 bed_size_y = 256.0
@@ -293,3 +299,68 @@ M73.2 R1.0
 M1002 set_gcode_claim_speed_level : 0
 M17 X0.8 Y0.8 Z0.5
 M960 S5 P0 ; logo lamp off"""
+toolchange_gcode = """
+M620 S{next_extruder}A ; change in the AMS
+M204 S9000
+G91
+G1 Z3 F1200
+G90
+G1 X70 F21000
+G1 Y245
+G1 Y265 F3000
+M400
+M104 S{nozzle_temp}
+M620.11 S0
+M400
+G1 X90 F3000
+G1 Y255 F4000
+G1 X100 F5000
+G1 X120 F15000
+G1 X20 Y50 F21000
+G1 Y-3
+T{next_extruder}
+M620.11 S0
+G92 E0
+M83
+; flush the old filament out into the chute
+M400
+M109 S{nozzle_temp}
+G1 E23.7 F300
+G1 E1 F50
+G1 E10 F300
+G1 E1 F50
+G1 E10 F300
+G1 E1 F50
+G1 E10 F300
+G1 E1 F50
+G1 E10 F300
+G1 E-0.8 F1800
+G1 E0.8 F300
+M400
+M109 S{nozzle_temp}
+G1 E2 F300 ; make up for what oozed while heating
+M400
+G92 E0
+M400 S3
+; wipe and shake off
+G1 X70 F5000
+G1 X90 F3000
+G1 Y255 F4000
+G1 X105 F5000
+G1 Y265 F5000
+G1 X70 F10000
+G1 X100 F5000
+G1 X70 F10000
+G1 X100 F5000
+G1 X70 F10000
+G1 X80 F15000
+G1 X60
+G1 X80
+G1 X60
+G1 X80
+G1 X100 F5000
+G1 X165 F15000
+G1 Y256 ; out of the way
+M400
+M204 S{acceleration}
+M621 S{next_extruder}A"""
