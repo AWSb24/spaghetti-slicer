@@ -60,3 +60,12 @@ pub fn opened_files(ctx: &egui::Context) -> Vec<PathBuf> {
             .collect()
     })
 }
+
+/// The language of the system as a code such as `de_DE.UTF-8`, from the
+/// usual environment variables; `None` where they are not set (Windows).
+pub fn system_language() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty() && value != "C" && value != "POSIX")
+}

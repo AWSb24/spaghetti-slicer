@@ -5,6 +5,7 @@
 //! the preview a layer slider on the right and a legend of the line types.
 //! Messages show at the bottom right of the plate.
 
+use slicer_ui::i18n::{Language, language, set_language, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -315,6 +316,9 @@ impl App {
     /// are used again unless `paths` contains settings files.
     pub fn new(paths: &[PathBuf], storage: Option<&dyn eframe::Storage>) -> Self {
         let stored = |key: &str| storage.and_then(|storage| storage.get_string(key));
+        // The language chosen last, else the system's.
+        let language = stored("language").or_else(platform::system_language);
+        set_language(Language::from_code(language.as_deref().unwrap_or("en")));
         let setup = stored("setup").map_or_else(Setup::default, |text| Setup::from_text(&text));
         let last: Vec<PathBuf> = stored("files")
             .map(|text| text.lines().map(PathBuf::from).collect())
@@ -428,6 +432,7 @@ impl App {
     /// Stores what the setup assistant chose and the settings files in use.
     fn store(&self, storage: &mut dyn eframe::Storage) {
         storage.set_string("setup", self.setup.to_text());
+        storage.set_string("language", language().code().to_owned());
         let files: Vec<String> = self
             .files
             .iter()
@@ -822,7 +827,7 @@ impl App {
             }
             Err(error) if error.code == "slicing.cancelled" => {
                 self.queue.clear();
-                self.note(Level::Info, "Slicing cancelled");
+                self.note(Level::Info, tr("Slicing cancelled"));
             }
             Err(error) => {
                 self.queue.clear();
@@ -882,6 +887,7 @@ impl App {
     /// A section head of the side panel: icon and title on a lighter strip
     /// across the panel.
     fn section_head(ui: &mut egui::Ui, icon: Icon, title: &str) {
+        let title = tr(title);
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
         let painter = ui.painter();
@@ -947,8 +953,8 @@ impl App {
                 }
             }
             if ui
-                .small_button("Filaments…")
-                .on_hover_text("Colours, kinds, filament slots and flush volumes")
+                .small_button(tr("Filaments…"))
+                .on_hover_text(tr("Colours, kinds, filament slots and flush volumes"))
                 .clicked()
             {
                 self.filament_window = true;
@@ -957,9 +963,10 @@ impl App {
         let slots = filaments::count(&settings);
         ui.label(
             RichText::new(if slots == 1 {
-                "1 filament slot · flush volumes only with several".to_owned()
+                tr("1 filament slot · flush volumes only with several").to_owned()
             } else {
-                format!("{slots} filament slots · flush volumes between them")
+                tr("{} filament slots · flush volumes between them")
+                    .replace("{}", &slots.to_string())
             })
             .small()
             .color(theme::TEXT_WEAK),
@@ -990,10 +997,10 @@ impl App {
         );
         if self.process_tab == PROCESS_TABS.len() - 1 {
             ui.add_space(6.0);
-            ui.label("More settings, one key = value per line:");
+            ui.label(tr("More settings, one key = value per line:"));
             ui.add(
                 egui::TextEdit::multiline(&mut self.overrides)
-                    .hint_text("brim_width = 5\nnozzle_temp = 220")
+                    .hint_text(tr("brim_width = 5\nnozzle_temp = 220"))
                     .desired_rows(3)
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Monospace),
@@ -1006,13 +1013,15 @@ impl App {
         ui.horizontal(|ui| {
             let edits = self.editor.edit_count();
             let label = if edits == 0 {
-                "All settings…".to_owned()
+                tr("All settings…").to_owned()
             } else {
                 format!("All settings… ({edits} edited)")
             };
             if ui
                 .button(label)
-                .on_hover_text("Every setting with search, also printer and filament values")
+                .on_hover_text(tr(
+                    "Every setting with search, also printer and filament values",
+                ))
                 .clicked()
             {
                 self.all_settings = !self.all_settings;
@@ -1025,7 +1034,7 @@ impl App {
             .show(ui, |ui| {
                 for (index, (path, file)) in self.files.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        if ui.small_button("Remove").clicked() {
+                        if ui.small_button(tr("Remove")).clicked() {
                             remove = Some(index);
                         }
                         ui.label(&file.name)
@@ -1034,13 +1043,13 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     if ui
-                        .small_button("Add file…")
-                        .on_hover_text("Settings in TOML; later files override earlier ones")
+                        .small_button(tr("Add file…"))
+                        .on_hover_text(tr("Settings in TOML; later files override earlier ones"))
                         .clicked()
                     {
                         self.pick_settings_files(ui.ctx());
                     }
-                    if !self.files.is_empty() && ui.small_button("Reload").clicked() {
+                    if !self.files.is_empty() && ui.small_button(tr("Reload")).clicked() {
                         self.reload_settings_files();
                     }
                 });
@@ -1106,7 +1115,7 @@ impl App {
             let model = item.model.laid_on(item.model.best_down());
             self.note_shape_change(index);
             self.plate.set_model(index, model);
-            self.note(Level::Info, "Turned the model for the least overhang");
+            self.note(Level::Info, tr("Turned the model for the least overhang"));
         }
     }
 
@@ -1145,7 +1154,7 @@ impl App {
         let item_scale = item.placement.scale;
         let top = item.model.size[2] * item_scale;
         let (mut apply, mut close) = (false, false);
-        egui::Window::new("Cut")
+        egui::Window::new(tr("Cut"))
             .id(egui::Id::unique("cut_window"))
             .collapsible(false)
             .resizable(false)
@@ -1154,7 +1163,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.label(RichText::new(&name).strong());
                 ui.horizontal(|ui| {
-                    ui.label("Height");
+                    ui.label(tr("Height"));
                     ui.add(
                         egui::Slider::new(&mut dialog.height, 0.0..=top)
                             .suffix(" mm")
@@ -1171,30 +1180,30 @@ impl App {
                         );
                     });
                 }
-                ui.checkbox(&mut dialog.keep[1], "Keep upper part");
+                ui.checkbox(&mut dialog.keep[1], tr("Keep upper part"));
                 ui.add_enabled(
                     dialog.keep[1],
-                    egui::Checkbox::new(&mut dialog.flip, "Turn it upside down"),
+                    egui::Checkbox::new(&mut dialog.flip, tr("Turn it upside down")),
                 );
-                ui.checkbox(&mut dialog.keep[0], "Keep lower part");
+                ui.checkbox(&mut dialog.keep[0], tr("Keep lower part"));
                 let both = dialog.keep == [true, true];
                 ui.add_enabled(
                     both,
-                    egui::Checkbox::new(&mut dialog.dowels, "Dowel holes and pins"),
+                    egui::Checkbox::new(&mut dialog.dowels, tr("Dowel holes and pins")),
                 )
-                .on_hover_text(
+                .on_hover_text(tr(
                     "Holes in both cut faces and a pin for each pair, placed in front of the model",
-                );
+                ));
                 if both && dialog.dowels {
                     ui.horizontal(|ui| {
-                        ui.label("Diameter");
+                        ui.label(tr("Diameter"));
                         ui.add(
                             egui::DragValue::new(&mut dialog.dowel_diameter)
                                 .range(1.0..=20.0)
                                 .speed(0.1)
                                 .suffix(" mm"),
                         );
-                        ui.label("Depth");
+                        ui.label(tr("Depth"));
                         ui.add(
                             egui::DragValue::new(&mut dialog.dowel_depth)
                                 .range(1.0..=40.0)
@@ -1208,10 +1217,10 @@ impl App {
                     let can = dialog.keep.iter().any(|&k| k)
                         && dialog.height > 0.0
                         && dialog.height < top;
-                    let cut = egui::Button::new(RichText::new("Cut").color(Color32::WHITE))
+                    let cut = egui::Button::new(RichText::new(tr("Cut")).color(Color32::WHITE))
                         .fill(theme::ACCENT);
                     apply = ui.add_enabled(can, cut).clicked();
-                    close = ui.button("Cancel").clicked();
+                    close = ui.button(tr("Cancel")).clicked();
                 });
             });
         self.cut = Some(dialog);
@@ -1250,7 +1259,7 @@ impl App {
                         self.note(Level::Info, format!("{pins} dowel holes, pins added"));
                     }
                 }
-                None => self.note(Level::Warning, "Nothing to keep at that height"),
+                None => self.note(Level::Warning, tr("Nothing to keep at that height")),
             }
             close = true;
         }
@@ -1291,7 +1300,7 @@ impl App {
                                 egui::Label::new(RichText::new(title).strong())
                                     .sense(Sense::click()),
                             )
-                            .on_hover_text("Show or hide the G-code of this layer")
+                            .on_hover_text(tr("Show or hide the G-code of this layer"))
                             .clicked()
                         {
                             open = !open;
@@ -1376,9 +1385,11 @@ impl App {
     fn objects(&mut self, ui: &mut egui::Ui) {
         if self.plate.items.is_empty() {
             ui.label(
-                RichText::new("Drop STL or 3MF files here, or add them with + above the plate.")
-                    .small()
-                    .color(theme::TEXT_WEAK),
+                RichText::new(tr(
+                    "Drop STL or 3MF files here, or add them with + above the plate.",
+                ))
+                .small()
+                .color(theme::TEXT_WEAK),
             );
             return;
         }
@@ -1415,7 +1426,7 @@ impl App {
             let header = state.show_header(ui, |ui| {
                 let row = ui.selectable_label(self.plate.is_selected(index), &text);
                 let row = if own {
-                    row.on_hover_text("Has settings of its own")
+                    row.on_hover_text(tr("Has settings of its own"))
                 } else {
                     row
                 };
@@ -1442,7 +1453,7 @@ impl App {
                     .selected_text(RichText::new(shown).small())
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(item.extruder.is_none(), "From parts or file")
+                            .selectable_label(item.extruder.is_none(), tr("From parts or file"))
                             .clicked()
                             && item.extruder.is_some()
                         {
@@ -1468,15 +1479,15 @@ impl App {
                         }
                     })
                     .response
-                    .on_hover_text("Filament for the whole object; parts can differ");
+                    .on_hover_text(tr("Filament for the whole object; parts can differ"));
                 row
             });
             let (_toggle, response, _body) = header.body(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Parts").small().color(theme::TEXT_WEAK));
+                    ui.label(RichText::new(tr("Parts")).small().color(theme::TEXT_WEAK));
                     if ui
                         .small_button("+")
-                        .on_hover_text("Add a part from a file")
+                        .on_hover_text(tr("Add a part from a file"))
                         .clicked()
                     {
                         action = Some(TreeAction::AddPart(index));
@@ -1500,7 +1511,7 @@ impl App {
                             }));
                         }
                         if item.part_count() > 1
-                            && ui.small_button("×").on_hover_text("Remove").clicked()
+                            && ui.small_button("×").on_hover_text(tr("Remove")).clicked()
                         {
                             action = Some(TreeAction::RemovePart {
                                 object: index,
@@ -1516,7 +1527,11 @@ impl App {
                     VolumeKind::SupportEnforcer,
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(kind.label()).small().color(theme::TEXT_WEAK));
+                        ui.label(
+                            RichText::new(tr(kind.label()))
+                                .small()
+                                .color(theme::TEXT_WEAK),
+                        );
                         if ui
                             .small_button("+")
                             .on_hover_text(format!(
@@ -1527,7 +1542,11 @@ impl App {
                         {
                             action = Some(TreeAction::AddVolume(index, kind));
                         }
-                        if ui.small_button("▭").on_hover_text("Add a box").clicked() {
+                        if ui
+                            .small_button("▭")
+                            .on_hover_text(tr("Add a box"))
+                            .clicked()
+                        {
                             action = Some(TreeAction::AddBox(index, kind));
                         }
                     });
@@ -1547,7 +1566,7 @@ impl App {
                                     volume,
                                 }));
                             }
-                            if ui.small_button("×").on_hover_text("Remove").clicked() {
+                            if ui.small_button("×").on_hover_text(tr("Remove")).clicked() {
                                 action = Some(TreeAction::RemoveVolume {
                                     object: index,
                                     volume,
@@ -1558,13 +1577,13 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Height ranges")
+                        RichText::new(tr("Height ranges"))
                             .small()
                             .color(theme::TEXT_WEAK),
                     );
                     if ui
                         .small_button("+")
-                        .on_hover_text("Add a range from half the height up")
+                        .on_hover_text(tr("Add a range from half the height up"))
                         .clicked()
                     {
                         action = Some(TreeAction::AddRange(index));
@@ -1589,7 +1608,7 @@ impl App {
                                 range,
                             }));
                         }
-                        if ui.small_button("×").on_hover_text("Remove").clicked() {
+                        if ui.small_button("×").on_hover_text(tr("Remove")).clicked() {
                             action = Some(TreeAction::RemoveRange {
                                 object: index,
                                 range,
@@ -1629,7 +1648,7 @@ impl App {
                     );
                     ui.end_row();
                 }
-                ui.label("Rotation");
+                ui.label(tr("Rotation"));
                 ui.add(
                     egui::DragValue::new(&mut placement.rotation_deg)
                         .speed(1.0)
@@ -1637,7 +1656,7 @@ impl App {
                         .suffix("°"),
                 );
                 ui.end_row();
-                ui.label("Scale");
+                ui.label(tr("Scale"));
                 let mut percent = placement.scale * 100.0;
                 let (min, max) = SCALE_RANGE;
                 if ui
@@ -1653,7 +1672,7 @@ impl App {
                 }
                 ui.end_row();
                 // Sizes scale all axes together.
-                ui.label("Size");
+                ui.label(tr("Size"));
                 ui.horizontal(|ui| {
                     for axis in 0..3 {
                         let original = size[axis].max(1e-6);
@@ -1675,7 +1694,7 @@ impl App {
                 ui.end_row();
             });
         ui.horizontal(|ui| {
-            ui.label("Mirror");
+            ui.label(tr("Mirror"));
             for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
                 if ui
                     .small_button(name)
@@ -1687,8 +1706,8 @@ impl App {
             }
             ui.add_space(8.0);
             orient = ui
-                .small_button("Auto orient")
-                .on_hover_text("Turn the model for the least overhang")
+                .small_button(tr("Auto orient"))
+                .on_hover_text(tr("Turn the model for the least overhang"))
                 .clicked();
         });
         if let Some(axis) = mirror {
@@ -1751,7 +1770,7 @@ impl App {
                 for (name, mesh) in self.load_meshes(ctx) {
                     if self.plate.add_part(index, &name, mesh) {
                         self.sliced = None;
-                        self.note(Level::Info, "Added the part to the object".to_owned());
+                        self.note(Level::Info, tr("Added the part to the object").to_owned());
                     }
                 }
             }
@@ -1902,16 +1921,16 @@ impl App {
         ui.label(RichText::new(format!("Part: {name}")).strong());
         let count = settings.extruder_count.max(1);
         ui.horizontal(|ui| {
-            ui.label("Prints with");
+            ui.label(tr("Prints with"));
             let shown = extruder.map_or_else(
-                || "Object's or the file's".to_owned(),
+                || tr("Object's or the file's").to_owned(),
                 |slot| slot_label(settings, slot as usize),
             );
             egui::ComboBox::from_id_salt("part_extruder")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(extruder.is_none(), "Object's or the file's filament")
+                        .selectable_label(extruder.is_none(), tr("Object's or the file's filament"))
                         .clicked()
                         && extruder.is_some()
                     {
@@ -1945,8 +1964,8 @@ impl App {
         }
         if !last
             && ui
-                .button("Remove part")
-                .on_hover_text("Removes its triangles from the object")
+                .button(tr("Remove part"))
+                .on_hover_text(tr("Removes its triangles from the object"))
                 .clicked()
         {
             self.plate.remove_part(object, part);
@@ -1978,7 +1997,7 @@ impl App {
             entry.values.clone(),
             entry.transform,
         );
-        ui.label(RichText::new(format!("{}: {name}", kind.label())).strong());
+        ui.label(RichText::new(format!("{}: {name}", tr(kind.label()))).strong());
         ui.separator();
         if transform_editor(ui, "volume_transform", &mut transform) {
             self.plate.set_volume_transform(object, volume, transform);
@@ -1986,9 +2005,9 @@ impl App {
         ui.separator();
         if kind.settings().is_empty() {
             ui.label(
-                RichText::new(
+                RichText::new(tr(
                     "Its volume is taken out of the object, or keeps supports away from it.",
-                )
+                ))
                 .small()
                 .color(theme::TEXT_WEAK),
             );
@@ -2010,8 +2029,8 @@ impl App {
             }
         }
         if ui
-            .button("Remove volume")
-            .on_hover_text("The object is printed without it")
+            .button(tr("Remove volume"))
+            .on_hover_text(tr("The object is printed without it"))
             .clicked()
         {
             self.plate.remove_volume(object, volume);
@@ -2044,10 +2063,10 @@ impl App {
             .get(object)
             .map_or(0.0, |item| item.model.size[2] * item.placement.scale);
         let (mut from, mut to, values) = (entry.from, entry.to, entry.values.clone());
-        ui.label(RichText::new("Height range").strong());
+        ui.label(RichText::new(tr("Height range")).strong());
         let mut moved = false;
         ui.horizontal(|ui| {
-            ui.label("From");
+            ui.label(tr("From"));
             moved |= ui
                 .add(
                     egui::DragValue::new(&mut from)
@@ -2056,7 +2075,7 @@ impl App {
                         .suffix(" mm"),
                 )
                 .changed();
-            ui.label("To");
+            ui.label(tr("To"));
             moved |= ui
                 .add(
                     egui::DragValue::new(&mut to)
@@ -2087,8 +2106,8 @@ impl App {
             }
         }
         if ui
-            .button("Remove range")
-            .on_hover_text("Its layers print with the object's settings")
+            .button(tr("Remove range"))
+            .on_hover_text(tr("Its layers print with the object's settings"))
             .clicked()
         {
             self.plate.remove_range(object, range);
@@ -2109,7 +2128,7 @@ impl App {
             self.object_editor = (Some(index), SettingsEditor::default());
         }
         let title = match item.overrides.len() {
-            0 => "Object settings".to_owned(),
+            0 => tr("Object settings").to_owned(),
             n => format!("Object settings ({n} own)"),
         };
         let mut changed = None;
@@ -2117,9 +2136,11 @@ impl App {
             .id_salt("object_settings")
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new("Values for this model only; the rest come from the plate.")
-                        .small()
-                        .color(theme::TEXT_WEAK),
+                    RichText::new(tr(
+                        "Values for this model only; the rest come from the plate.",
+                    ))
+                    .small()
+                    .color(theme::TEXT_WEAK),
                 );
                 changed = crate::settings_ui::object_settings(
                     ui,
@@ -2138,40 +2159,51 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.menu_button(RichText::new("  File  ").color(theme::TEXT), |ui| {
+            ui.menu_button(RichText::new(tr("  File  ")).color(theme::TEXT), |ui| {
+                ui.menu_button(tr("Language"), |ui| {
+                    for (choice, name) in Language::ALL {
+                        if ui.radio(language() == choice, name).clicked() {
+                            set_language(choice);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
                 if ui
-                    .add(egui::Button::new("Open project…").shortcut_text("Ctrl+O"))
-                    .on_hover_text("Replace the plate and the settings with a saved project")
+                    .add(egui::Button::new(tr("Open project…")).shortcut_text("Ctrl+O"))
+                    .on_hover_text(tr(
+                        "Replace the plate and the settings with a saved project",
+                    ))
                     .clicked()
                 {
                     self.pick_project(ui.ctx());
                 }
                 if ui
-                    .add(egui::Button::new("Save project").shortcut_text("Ctrl+S"))
-                    .on_hover_text(
+                    .add(egui::Button::new(tr("Save project")).shortcut_text("Ctrl+S"))
+                    .on_hover_text(tr(
                         "Save to the project opened or saved last; asks where the first time",
-                    )
+                    ))
                     .clicked()
                 {
                     self.save_project_now();
                 }
                 if ui
-                    .add(egui::Button::new("Save project as…").shortcut_text("Ctrl+Shift+S"))
-                    .on_hover_text("Models, placements and settings in one 3MF file")
+                    .add(egui::Button::new(tr("Save project as…")).shortcut_text("Ctrl+Shift+S"))
+                    .on_hover_text(tr("Models, placements and settings in one 3MF file"))
                     .clicked()
                 {
                     self.save_project_as();
                 }
                 ui.separator();
-                if ui.button("Add models…").clicked() {
+                if ui.button(tr("Add models…")).clicked() {
                     self.pick_models(ui.ctx());
                 }
-                if ui.button("Add settings file…").clicked() {
+                if ui.button(tr("Add settings file…")).clicked() {
                     self.pick_settings_files(ui.ctx());
                 }
                 if ui
-                    .button("Setup assistant…")
-                    .on_hover_text("Choose your printers and filaments")
+                    .button(tr("Setup assistant…"))
+                    .on_hover_text(tr("Choose your printers and filaments"))
                     .clicked()
                 {
                     self.wizard = Some(Wizard::new(&self.setup));
@@ -2179,13 +2211,13 @@ impl App {
                 ui.separator();
                 let sliced = self.sliced.is_some();
                 if ui
-                    .add_enabled(sliced, egui::Button::new("Export G-code…"))
+                    .add_enabled(sliced, egui::Button::new(tr("Export G-code…")))
                     .clicked()
                 {
                     self.save(false);
                 }
                 if ui
-                    .add_enabled(sliced, egui::Button::new("Export .gcode.3mf…"))
+                    .add_enabled(sliced, egui::Button::new(tr("Export .gcode.3mf…")))
                     .clicked()
                 {
                     self.save(true);
@@ -2216,13 +2248,13 @@ impl App {
     fn slice_controls(&mut self, ui: &mut egui::Ui) {
         if let Some(job) = &self.job {
             if ui
-                .add_enabled(!job.is_cancelling(), egui::Button::new("Cancel"))
+                .add_enabled(!job.is_cancelling(), egui::Button::new(tr("Cancel")))
                 .clicked()
             {
                 job.cancel();
             }
             if job.is_cancelling() {
-                ui.label("Cancelling");
+                ui.label(tr("Cancelling"));
                 ui.spinner();
             } else {
                 let (step, fraction) = job.progress();
@@ -2243,12 +2275,12 @@ impl App {
             self.save(false);
         }
         egui::Popup::menu(&exported.chevron).show(|ui| {
-            if ui.button("G-code (.gcode)").clicked() {
+            if ui.button(tr("G-code (.gcode)")).clicked() {
                 self.save(false);
             }
             if ui
-                .button("Bambu Lab project (.gcode.3mf)")
-                .on_hover_text("Not yet tested on a printer")
+                .button(tr("Bambu Lab project (.gcode.3mf)"))
+                .on_hover_text(tr("Not yet tested on a printer"))
                 .clicked()
             {
                 self.save(true);
@@ -2258,7 +2290,7 @@ impl App {
         let label = if self.plates.count() > 1 {
             format!("Slice plate {}", self.plates.current() + 1)
         } else {
-            "Slice plate".to_owned()
+            tr("Slice plate").to_owned()
         };
         let several = self.plates.count() > 1;
         let slice = pill(ui, &label, !current, blocker.is_none() || several);
@@ -2273,7 +2305,7 @@ impl App {
                 {
                     self.start_slice(ui.ctx());
                 }
-                if ui.button("Slice all plates").clicked() {
+                if ui.button(tr("Slice all plates")).clicked() {
                     self.slice_all(ui.ctx());
                 }
             });
@@ -2515,7 +2547,7 @@ impl App {
                         edge,
                     );
                 }
-                if self.notes.len() > 1 && ui.small_button("Clear all").clicked() {
+                if self.notes.len() > 1 && ui.small_button(tr("Clear all")).clicked() {
                     clear = true;
                 }
             });
@@ -2566,14 +2598,14 @@ impl App {
                     ui.label(RichText::new(label).small().color(theme::ACCENT));
                 })
                 .response
-                .on_hover_text("Layer and its height in mm");
+                .on_hover_text(tr("Layer and its height in mm"));
             ui.spacing_mut().slider_width = (ui.available_height() - 24.0).max(80.0);
             ui.add(
                 egui::Slider::new(&mut number, 1..=layers.len())
                     .vertical()
                     .show_value(false),
             )
-            .on_hover_text("Layer; arrow keys up and down");
+            .on_hover_text(tr("Layer; arrow keys up and down"));
         });
         if number - 1 != self.layer {
             // The label above the slider belongs to the new layer, which
@@ -2600,7 +2632,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.spacing_mut().slider_width = (canvas.width() * 0.6).max(120.0);
                 ui.add(egui::Slider::new(&mut shown, 0..=count).show_value(true))
-                    .on_hover_text("Segments of this layer shown, in printing order");
+                    .on_hover_text(tr("Segments of this layer shown, in printing order"));
             });
         self.moves = (shown < count).then_some(shown);
     }
@@ -2684,7 +2716,7 @@ impl App {
                                 .show(ui, |ui| {
                                     ui.label("");
                                     for title in ["Line type", "Time", "%", "Length"] {
-                                        ui.label(RichText::new(title).strong());
+                                        ui.label(RichText::new(tr(title)).strong());
                                     }
                                     ui.label("");
                                     ui.end_row();
@@ -2697,7 +2729,7 @@ impl App {
                                             1.0,
                                             Color32::from_rgb(r, g, b),
                                         );
-                                        let name = RichText::new(kind_name(kind));
+                                        let name = RichText::new(tr(&kind_name(kind)));
                                         ui.label(if in_layer.contains(&kind) {
                                             name
                                         } else {
@@ -2721,7 +2753,7 @@ impl App {
                                     let travel = time_of(None);
                                     ui.label("");
                                     ui.label(
-                                        RichText::new("Travel and retraction")
+                                        RichText::new(tr("Travel and retraction"))
                                             .color(theme::TEXT_WEAK),
                                     );
                                     ui.label(format_duration(travel));
@@ -2732,23 +2764,23 @@ impl App {
                             color_scale(ui, lo, hi, self.color_by.unit());
                         }
                         ui.add_space(6.0);
-                        ui.label(RichText::new("Total estimation").strong());
+                        ui.label(RichText::new(tr("Total estimation")).strong());
                         ui.separator();
                         egui::Grid::new("legend_totals")
                             .num_columns(2)
                             .spacing([12.0, 2.0])
                             .show(ui, |ui| {
-                                ui.label("Filament:");
+                                ui.label(tr("Filament:"));
                                 ui.label(format!(
                                     "{:.2} m   {:.2} g",
                                     stats.filament_length_mm / 1000.0,
                                     stats.filament_weight_g
                                 ));
                                 ui.end_row();
-                                ui.label("Layers:");
+                                ui.label(tr("Layers:"));
                                 ui.label(stats.layers.to_string());
                                 ui.end_row();
-                                ui.label("Total time:");
+                                ui.label(tr("Total time:"));
                                 ui.label(format_duration(stats.print_time_s));
                                 ui.end_row();
                             });
@@ -2789,7 +2821,7 @@ impl App {
         }
         if self.job.take().is_some() {
             self.queue.clear();
-            self.note(Level::Info, "Slicing cancelled");
+            self.note(Level::Info, tr("Slicing cancelled"));
         }
         self.cut = None;
         self.face_mode = false;
@@ -2850,13 +2882,13 @@ impl App {
                     self.show_plate(index);
                 }
                 button.context_menu(|ui| {
-                    if ui.button("Show").clicked() {
+                    if ui.button(tr("Show")).clicked() {
                         self.show_plate(index);
                         ui.close();
                     }
                     if ui
-                        .add_enabled(many, egui::Button::new("Remove plate"))
-                        .on_hover_text("Removes the plate with its models")
+                        .add_enabled(many, egui::Button::new(tr("Remove plate")))
+                        .on_hover_text(tr("Removes the plate with its models"))
                         .clicked()
                     {
                         self.change_plates(|plates, plate, sliced| {
@@ -2868,7 +2900,7 @@ impl App {
             }
             if ui
                 .button(RichText::new(" + ").color(theme::TEXT))
-                .on_hover_text("Add a plate")
+                .on_hover_text(tr("Add a plate"))
                 .clicked()
             {
                 let index = self.plates.push();
@@ -2894,7 +2926,7 @@ impl App {
         let (s, size) = (item.placement.scale, item.model.size);
         let selected = self.plate.selected_indices().len();
         let count = if selected > 1 {
-            format!("{selected} objects selected\n")
+            format!("{selected} {}\n", tr("objects selected"))
         } else {
             String::new()
         };
@@ -2914,12 +2946,16 @@ impl App {
                     })
                     .show(ui, |ui| {
                         let text = format!(
-                            "{count}Object name: {}\nSize: {:.2} × {:.2} × {:.2} mm\nVolume: {:.2} mm³\nTriangles: {}",
+                            "{count}{}: {}\n{}: {:.2} × {:.2} × {:.2} mm\n{}: {:.2} mm³\n{}: {}",
+                            tr("Object name"),
                             item.model.name,
+                            tr("Size"),
                             size[0] * s,
                             size[1] * s,
                             size[2] * s,
+                            tr("Volume"),
                             item.model.mesh.volume() * s * s * s,
+                            tr("Triangles"),
                             item.model.mesh.triangles.len()
                         );
                         ui.label(RichText::new(text).small().color(theme::TEXT));
@@ -2932,7 +2968,7 @@ impl App {
         let bed = self.bed();
         let settings = self.current.as_ref().unwrap_or(&self.base).clone();
         if ui
-            .add(egui::Button::new("Duplicate").shortcut_text("Ctrl+D"))
+            .add(egui::Button::new(tr("Duplicate")).shortcut_text("Ctrl+D"))
             .clicked()
         {
             if let Some(item) = self
@@ -2946,7 +2982,7 @@ impl App {
             ui.close();
         }
         if ui
-            .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+            .add(egui::Button::new(tr("Copy")).shortcut_text("Ctrl+C"))
             .clicked()
         {
             self.clipboard = self
@@ -2957,13 +2993,13 @@ impl App {
             ui.close();
         }
         if ui
-            .add(egui::Button::new("Delete").shortcut_text("Del"))
+            .add(egui::Button::new(tr("Delete")).shortcut_text("Del"))
             .clicked()
         {
             self.plate.remove_selected_all();
             ui.close();
         }
-        ui.menu_button("Move to plate", |ui| {
+        ui.menu_button(tr("Move to plate"), |ui| {
             let shown = self.plates.current();
             for index in (0..self.plates.count()).filter(|&i| i != shown) {
                 if ui.button(format!("Plate {}", index + 1)).clicked() {
@@ -2971,7 +3007,7 @@ impl App {
                     ui.close();
                 }
             }
-            if ui.button("New plate").clicked() {
+            if ui.button(tr("New plate")).clicked() {
                 self.move_selected_to(None);
                 ui.close();
             }
@@ -2979,7 +3015,7 @@ impl App {
         ui.separator();
         let mut placement_action =
             |ui: &mut egui::Ui, label: &str, change: &dyn Fn(&mut Placement)| {
-                if ui.button(label).clicked() {
+                if ui.button(tr(label)).clicked() {
                     if let Some(item) = self.plate.selected_mut() {
                         change(&mut item.placement);
                     }
@@ -3000,7 +3036,7 @@ impl App {
             p.scale = 1.0;
         });
         ui.separator();
-        ui.menu_button("Mirror", |ui| {
+        ui.menu_button(tr("Mirror"), |ui| {
             for (axis, name) in ["Along X", "Along Y", "Along Z"].into_iter().enumerate() {
                 if ui.button(name).clicked() {
                     self.mirror_selected(axis);
@@ -3008,15 +3044,15 @@ impl App {
                 }
             }
         });
-        if ui.button("Lay on face").clicked() {
+        if ui.button(tr("Lay on face")).clicked() {
             self.face_mode = true;
             ui.close();
         }
-        if ui.button("Auto orient").clicked() {
+        if ui.button(tr("Auto orient")).clicked() {
             self.orient_selected();
             ui.close();
         }
-        if ui.button("Cut…").clicked() {
+        if ui.button(tr("Cut…")).clicked() {
             self.open_cut();
             ui.close();
         }
@@ -3337,7 +3373,7 @@ fn transform_editor(ui: &mut egui::Ui, id: &str, transform: &mut MeshTransform) 
         .num_columns(4)
         .spacing([8.0, 3.0])
         .show(ui, |ui| {
-            ui.label(RichText::new("Offset").small().color(theme::TEXT_WEAK));
+            ui.label(RichText::new(tr("Offset")).small().color(theme::TEXT_WEAK));
             for axis in 0..3 {
                 changed |= ui
                     .add(
@@ -3349,7 +3385,7 @@ fn transform_editor(ui: &mut egui::Ui, id: &str, transform: &mut MeshTransform) 
                     .changed();
             }
             ui.end_row();
-            ui.label(RichText::new("Rotate").small().color(theme::TEXT_WEAK));
+            ui.label(RichText::new(tr("Rotate")).small().color(theme::TEXT_WEAK));
             for axis in 0..3 {
                 changed |= ui
                     .add(
@@ -3361,7 +3397,7 @@ fn transform_editor(ui: &mut egui::Ui, id: &str, transform: &mut MeshTransform) 
                     .changed();
             }
             ui.end_row();
-            ui.label(RichText::new("Scale").small().color(theme::TEXT_WEAK));
+            ui.label(RichText::new(tr("Scale")).small().color(theme::TEXT_WEAK));
             let (min, max) = SCALE_RANGE;
             let mut percent = transform.scale * 100.0;
             if ui
@@ -3379,8 +3415,8 @@ fn transform_editor(ui: &mut egui::Ui, id: &str, transform: &mut MeshTransform) 
             ui.end_row();
         });
     if ui
-        .small_button("Reset transform")
-        .on_hover_text("Back to where the part or volume came from")
+        .small_button(tr("Reset transform"))
+        .on_hover_text(tr("Back to where the part or volume came from"))
         .clicked()
     {
         *transform = MeshTransform::default();
@@ -3446,7 +3482,8 @@ fn pill(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> Pill {
 /// A main tab in the top bar: icon and name, filled with the dark accent
 /// when open.
 fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(120.0, 36.0), Sense::click());
+    let name = tr(name);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(128.0, 36.0), Sense::click());
     let painter = ui.painter();
     if open {
         painter.rect_filled(rect, 0.0, theme::ACCENT_DARK);
@@ -3588,7 +3625,7 @@ impl eframe::App for App {
                             .fixed_pos(canvas.center_top() + Vec2::new(0.0, 16.0))
                             .show(&ctx, |ui| {
                                 ui.label(
-                                    RichText::new("Slice the plate to see the layers.")
+                                    RichText::new(tr("Slice the plate to see the layers."))
                                         .color(theme::TEXT),
                                 );
                             });

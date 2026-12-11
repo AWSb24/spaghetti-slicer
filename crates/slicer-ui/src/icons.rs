@@ -2,6 +2,7 @@
 //! sharp at any size. Drawn for this project in the thin outline style of
 //! desktop slicers; no other program's images are used.
 
+use slicer_ui::i18n::tr;
 use std::f32::consts::PI;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Vec2};
@@ -304,5 +305,5 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, size: f32, tip: &str, selected: boo
         theme::TEXT_WEAK.gamma_multiply(0.6)
     };
     paint(ui.painter(), rect.shrink(size * 0.2), icon, color);
-    response.on_hover_text(tip)
+    response.on_hover_text(tr(tip))
 }

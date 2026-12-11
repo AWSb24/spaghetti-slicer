@@ -1,6 +1,7 @@
 //! The Project tab: what the project says about itself (title, designer,
 //! licence and notes, saved in the project file) and what is on its plates.
 
+use slicer_ui::i18n::tr;
 use std::path::Path;
 
 use eframe::egui::{self, RichText};
@@ -17,9 +18,9 @@ pub fn show(ui: &mut egui::Ui, info: &mut ProjectInfo, path: Option<&Path>, plat
             ui.add_space(18.0);
             ui.vertical(|ui| {
                 ui.set_max_width(620.0);
-                ui.heading("Project");
+                ui.heading(tr("Project"));
                 let file = path.map_or_else(
-                    || "Not saved yet".to_owned(),
+                    || tr("Not saved yet").to_owned(),
                     |path| path.display().to_string(),
                 );
                 ui.label(RichText::new(file).color(theme::TEXT_WEAK));
@@ -33,18 +34,18 @@ pub fn show(ui: &mut egui::Ui, info: &mut ProjectInfo, path: Option<&Path>, plat
                             ("Designer", &mut info.designer, "Who made the models"),
                             ("Licence", &mut info.license, "For example CC BY 4.0"),
                         ] {
-                            ui.label(label);
+                            ui.label(tr(label));
                             ui.add(
                                 egui::TextEdit::singleline(value)
-                                    .hint_text(hint)
+                                    .hint_text(tr(hint))
                                     .desired_width(470.0),
                             );
                             ui.end_row();
                         }
-                        ui.label("Notes");
+                        ui.label(tr("Notes"));
                         ui.add(
                             egui::TextEdit::multiline(&mut info.description)
-                                .hint_text("How to print it, or how the parts go together")
+                                .hint_text(tr("How to print it, or how the parts go together"))
                                 .desired_rows(6)
                                 .desired_width(470.0),
                         );
@@ -52,14 +53,13 @@ pub fn show(ui: &mut egui::Ui, info: &mut ProjectInfo, path: Option<&Path>, plat
                     });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new(
-                        "Saved with the project. Other programs that read 3MF see them as its title, designer, description and licence.",
+                    RichText::new(tr("Saved with the project. Other programs that read 3MF see them as its title, designer, description and licence."),
                     )
                     .small()
                     .color(theme::TEXT_WEAK),
                 );
                 ui.add_space(18.0);
-                ui.label(RichText::new("Plates").strong());
+                ui.label(RichText::new(tr("Plates")).strong());
                 ui.add_space(4.0);
                 for (number, plate) in plates.iter().enumerate() {
                     let names: Vec<&str> = plate
@@ -68,11 +68,11 @@ pub fn show(ui: &mut egui::Ui, info: &mut ProjectInfo, path: Option<&Path>, plat
                         .map(|item| item.model.name.as_str())
                         .collect();
                     let content = if names.is_empty() {
-                        "empty".to_owned()
+                        tr("empty").to_owned()
                     } else {
-                        format!("{} model(s): {}", names.len(), names.join(", "))
+                        format!("{} {}: {}", names.len(), tr("model(s)"), names.join(", "))
                     };
-                    ui.label(format!("Plate {}: {content}", number + 1));
+                    ui.label(format!("{} {}: {content}", tr("Plate"), number + 1));
                 }
             });
         });

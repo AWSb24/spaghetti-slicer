@@ -256,3 +256,8 @@ fn arrive(files: Vec<(PathBuf, Result<Vec<u8>, String>)>, ctx: &egui::Context) {
     }
     ctx.request_repaint();
 }
+
+/// The language the browser asks pages for, such as `de-DE`.
+pub fn system_language() -> Option<String> {
+    web_sys::window().and_then(|window| window.navigator().language())
+}

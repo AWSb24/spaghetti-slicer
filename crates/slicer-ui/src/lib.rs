@@ -9,6 +9,7 @@
 pub mod calibration;
 pub mod camera;
 pub mod filaments;
+pub mod i18n;
 pub mod job;
 pub mod plate;
 pub mod plates;

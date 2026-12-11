@@ -12,6 +12,7 @@
 // context egui paints with.
 #![allow(unsafe_code)]
 
+use slicer_ui::i18n::tr;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
@@ -773,11 +774,11 @@ impl View3d {
         let button = |ui: &mut egui::Ui, at: Rect, label: &str, tip: &str| {
             ui.put(
                 at,
-                egui::Button::new(egui::RichText::new(label).small())
+                egui::Button::new(egui::RichText::new(tr(label)).small())
                     .fill(theme::TOOLBAR)
                     .corner_radius(size.y / 2.0),
             )
-            .on_hover_text(tip)
+            .on_hover_text(tr(tip))
             .clicked()
         };
         let fit = place(0);

@@ -5,6 +5,7 @@
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Vec2};
 use slicer_profiles::Flavor;
 use slicer_profiles::catalog::{MATERIALS, PRINTERS, Printer, vendors};
+use slicer_ui::i18n::tr;
 use slicer_ui::profiles::Setup;
 
 use crate::icons::{self, Icon};
@@ -79,15 +80,15 @@ impl Wizard {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui
-                    .button("Skip")
-                    .on_hover_text("Close without changes")
+                    .button(tr("Skip"))
+                    .on_hover_text(tr("Close without changes"))
                     .clicked()
                 {
                     end = Some(WizardEnd::Cancel);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let last = self.page == PAGES.len() - 1;
-                    let label = if last { "Finish" } else { "Next" };
+                    let label = tr(if last { "Finish" } else { "Next" });
                     let next = egui::Button::new(RichText::new(label).color(Color32::WHITE))
                         .fill(theme::ACCENT)
                         .min_size(Vec2::new(90.0, 28.0));
@@ -104,7 +105,7 @@ impl Wizard {
                     }
                     if self.page > 0
                         && ui
-                            .add(egui::Button::new("Back").min_size(Vec2::new(90.0, 28.0)))
+                            .add(egui::Button::new(tr("Back")).min_size(Vec2::new(90.0, 28.0)))
                             .clicked()
                     {
                         self.page -= 1;
@@ -121,7 +122,7 @@ impl Wizard {
     /// The numbered steps across the top, the current one highlighted.
     fn steps(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Setup assistant").size(18.0).strong());
+            ui.label(RichText::new(tr("Setup assistant")).size(18.0).strong());
             ui.add_space(24.0);
             for (index, name) in PAGES.iter().enumerate() {
                 let color = if index == self.page {
@@ -129,7 +130,7 @@ impl Wizard {
                 } else {
                     theme::TEXT_WEAK
                 };
-                let text = RichText::new(format!("{} {name}", index + 1)).color(color);
+                let text = RichText::new(format!("{} {}", index + 1, tr(name))).color(color);
                 if ui
                     .add(egui::Label::new(text).sense(Sense::click()))
                     .clicked()
@@ -177,19 +178,19 @@ impl Wizard {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Search all printers")
+                            .hint_text(tr("Search all printers"))
                             .desired_width(220.0),
                     );
                     let shown = self.shown();
                     let first: Vec<String> = shown.iter().map(|p| p.id(p.nozzles[0])).collect();
-                    if ui.button("Select all").clicked() {
+                    if ui.button(tr("Select all")).clicked() {
                         for id in first {
                             if !self.printers.contains(&id) {
                                 self.printers.push(id);
                             }
                         }
                     }
-                    if ui.button("Select none").clicked() {
+                    if ui.button(tr("Select none")).clicked() {
                         self.printers.retain(|id| {
                             !shown
                                 .iter()
@@ -217,7 +218,7 @@ impl Wizard {
                             ui.add_space(6.0);
                         }
                         if shown.is_empty() {
-                            ui.weak("No printer matches the search.");
+                            ui.weak(tr("No printer matches the search."));
                         }
                     });
             });
@@ -307,12 +308,12 @@ impl Wizard {
 
     /// A box per material with its starting temperatures.
     fn material_page(&mut self, ui: &mut egui::Ui) {
-        ui.label("Which filaments do you print? Each is a starting point; adjust it to the maker's data sheet.");
+        ui.label(tr("Which filaments do you print? Each is a starting point; adjust it to the maker's data sheet."));
         ui.horizontal(|ui| {
-            if ui.button("Select all").clicked() {
+            if ui.button(tr("Select all")).clicked() {
                 self.materials = MATERIALS.iter().map(|m| m.id()).collect();
             }
-            if ui.button("Select none").clicked() {
+            if ui.button(tr("Select none")).clicked() {
                 self.materials.clear();
             }
         });
@@ -346,7 +347,7 @@ impl Wizard {
     /// What was chosen, before the assistant closes.
     fn finish_page(&self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
-        ui.label(RichText::new("Ready").size(16.0).strong());
+        ui.label(RichText::new(tr("Ready")).size(16.0).strong());
         ui.add_space(6.0);
         let names = |ids: &[String], name: &dyn Fn(&str) -> Option<String>| -> String {
             let names: Vec<String> = ids.iter().filter_map(|id| name(id)).collect();
@@ -392,7 +393,7 @@ fn welcome(ui: &mut egui::Ui) {
         icons::paint(ui.painter(), rect, Icon::Printer, theme::ACCENT);
         ui.add_space(12.0);
         ui.label(
-            RichText::new("Welcome to Spaghetti Slicer")
+            RichText::new(tr("Welcome to Spaghetti Slicer"))
                 .size(22.0)
                 .strong(),
         );
@@ -404,6 +405,8 @@ fn welcome(ui: &mut egui::Ui) {
             vendors().len(),
             MATERIALS.len()
         ));
-        ui.label("Your own settings files and imported Orca Slicer profiles work as before.");
+        ui.label(tr(
+            "Your own settings files and imported Orca Slicer profiles work as before.",
+        ));
     });
 }

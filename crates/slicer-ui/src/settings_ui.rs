@@ -2,6 +2,7 @@
 //! and the progress bar. The logic lives in `slicer_ui::profiles` and
 //! `slicer_ui::settings_list`.
 
+use slicer_ui::i18n::tr;
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
@@ -104,7 +105,7 @@ impl Profiles {
     ) -> Option<ProfileAction> {
         let set = self.listing();
         if set.files[role].is_empty() && role < 2 {
-            ui.weak("None yet: File > Setup assistant…");
+            ui.weak(tr("None yet: File > Setup assistant…"));
             return None;
         }
         let mut action = None;
@@ -117,7 +118,7 @@ impl Profiles {
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 let mut wanted = choice;
-                ui.selectable_value(&mut wanted[role], None, "(none)");
+                ui.selectable_value(&mut wanted[role], None, tr("(none)"));
                 for (index, path) in set.files[role].iter().enumerate() {
                     ui.selectable_value(&mut wanted[role], Some(index), profile_name(path));
                 }
@@ -142,17 +143,19 @@ impl Profiles {
         ui.horizontal(|ui| {
             let folder = self.set.as_ref().map(|set| set.dir.display().to_string());
             if ui
-                .small_button("Profile folder…")
+                .small_button(tr("Profile folder…"))
                 .on_hover_text(folder.unwrap_or_else(|| {
-                    "Choose a folder with printers, materials and processes".to_owned()
+                    tr("Choose a folder with printers, materials and processes").to_owned()
                 }))
                 .clicked()
             {
                 crate::platform::pick_folder(ui.ctx());
             }
             if ui
-                .small_button("Import Orca profile…")
-                .on_hover_text("Convert profiles saved by Orca Slicer (JSON) into a settings file")
+                .small_button(tr("Import Orca profile…"))
+                .on_hover_text(tr(
+                    "Convert profiles saved by Orca Slicer (JSON) into a settings file",
+                ))
                 .clicked()
             {
                 crate::platform::pick_files(ui.ctx(), "Orca Slicer profiles", &["json"], true);
@@ -168,9 +171,9 @@ impl Profiles {
         ui.horizontal(|ui| {
             let folder = self.set.as_ref().map(|set| set.dir.clone());
             if ui
-                .small_button("Profile folder…")
+                .small_button(tr("Profile folder…"))
                 .on_hover_text(folder.as_ref().map_or_else(
-                    || "Choose a folder with printers, materials and processes".to_owned(),
+                    || tr("Choose a folder with printers, materials and processes").to_owned(),
                     |dir| dir.display().to_string(),
                 ))
                 .clicked()
@@ -179,8 +182,10 @@ impl Profiles {
                 self.set = Some(ProfileSet::scan(&dir));
             }
             if ui
-                .small_button("Import Orca profile…")
-                .on_hover_text("Convert profiles saved by Orca Slicer (JSON) into a settings file")
+                .small_button(tr("Import Orca profile…"))
+                .on_hover_text(tr(
+                    "Convert profiles saved by Orca Slicer (JSON) into a settings file",
+                ))
                 .clicked()
             {
                 action = self.import_orca(folder.as_deref());
@@ -309,10 +314,10 @@ pub fn profile_window(
             ui.add_space(8.0);
             ui.separator();
             save = ui
-                .button("Save as profile…")
-                .on_hover_text(
+                .button(tr("Save as profile…"))
+                .on_hover_text(tr(
                     "Write these settings to a profile file, for example in the profile folder",
-                )
+                ))
                 .clicked();
         });
     if !still_open {
@@ -332,7 +337,7 @@ pub fn settings_window(
     overrides: &str,
     current: Option<&Settings>,
 ) {
-    egui::Window::new("All settings")
+    egui::Window::new(tr("All settings"))
         .open(open)
         .default_size([560.0, 640.0])
         .vscroll(false)
@@ -340,10 +345,10 @@ pub fn settings_window(
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut editor.search)
-                        .hint_text("Search names and descriptions")
+                        .hint_text(tr("Search names and descriptions"))
                         .desired_width(240.0),
                 );
-                ui.checkbox(&mut editor.only_changed, "Only changed");
+                ui.checkbox(&mut editor.only_changed, tr("Only changed"));
             });
             let Some(current) = current else {
                 ui.colored_label(
@@ -352,7 +357,9 @@ pub fn settings_window(
                 );
                 return;
             };
-            ui.weak("Changed values are bold; edits apply after the settings files.");
+            ui.weak(tr(
+                "Changed values are bold; edits apply after the settings files.",
+            ));
             let rows = editor.rows(current, base);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let mut group = "";
@@ -366,7 +373,7 @@ pub fn settings_window(
                     setting_row(ui, row, editor, base, common, overrides, false);
                 }
                 if rows.is_empty() {
-                    ui.weak("No setting matches.");
+                    ui.weak(tr("No setting matches."));
                 }
             });
         });
@@ -390,7 +397,7 @@ pub fn process_tabs(
             let open = *tab == index;
             let color = if open { theme::TEXT } else { theme::TEXT_WEAK };
             let response = ui.add(
-                egui::Label::new(RichText::new(*name).color(color)).sense(egui::Sense::click()),
+                egui::Label::new(RichText::new(tr(name)).color(color)).sense(egui::Sense::click()),
             );
             if open {
                 let r = response.rect;
@@ -436,7 +443,7 @@ pub fn object_settings(
         Ok(settings) => settings,
         Err(error) => {
             ui.colored_label(ui.visuals().error_fg_color, error.message);
-            let clear = ui.button("Use the plate's settings").clicked();
+            let clear = ui.button(tr("Use the plate's settings")).clicked();
             return clear.then(BTreeMap::new);
         }
     };
@@ -481,7 +488,7 @@ pub fn values_editor(
                 next[index].1 = draft.clone();
                 result = Some(next);
             }
-            if ui.small_button("×").on_hover_text("Remove").clicked() {
+            if ui.small_button("×").on_hover_text(tr("Remove")).clicked() {
                 remove = Some(index);
             }
         });
@@ -500,7 +507,7 @@ pub fn values_editor(
     if !missing.is_empty() {
         ui.horizontal(|ui| {
             let shown = if new_key.is_empty() {
-                "Add setting".to_owned()
+                tr("Add setting").to_owned()
             } else {
                 setting_label(new_key)
             };
@@ -512,7 +519,7 @@ pub fn values_editor(
                         ui.selectable_value(new_key, (*key).to_owned(), setting_label(key));
                     }
                 });
-            if !new_key.is_empty() && ui.small_button("Add").clicked() {
+            if !new_key.is_empty() && ui.small_button(tr("Add")).clicked() {
                 let key = std::mem::take(new_key);
                 let value = defaults.get(&key).cloned().unwrap_or_default();
                 drafts.insert(key.clone(), value.clone());
@@ -562,7 +569,7 @@ pub fn slot_button(
         text,
     );
     let slot = filaments::slots(settings).get(extruder).cloned();
-    let kind = slot.map_or_else(|| "PLA".to_owned(), |slot| slot.kind_label().to_owned());
+    let kind = slot.map_or_else(|| tr("PLA").to_owned(), |slot| slot.kind_label().to_owned());
     let used = match usage {
         0 => "unused".to_owned(),
         1 => "1 part".to_owned(),
@@ -578,7 +585,7 @@ pub fn slot_button(
 pub fn slot_label(settings: &Settings, extruder: usize) -> String {
     let kind = filaments::slots(settings)
         .get(extruder)
-        .map_or_else(|| "PLA".to_owned(), |slot| slot.kind_label().to_owned());
+        .map_or_else(|| tr("PLA").to_owned(), |slot| slot.kind_label().to_owned());
     format!("T{} · {kind}", extruder + 1)
 }
 
@@ -607,7 +614,7 @@ pub fn filament_window(
         return;
     }
     let mut still_open = true;
-    egui::Window::new("Filaments and flush volumes")
+    egui::Window::new(tr("Filaments and flush volumes"))
         .id(egui::Id::unique("filament_window"))
         .open(&mut still_open)
         .default_size([590.0, 620.0])
@@ -624,11 +631,11 @@ pub fn filament_window(
             drafts.retain(|&slot, _| slot < count);
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Filament slots").strong());
+                ui.label(RichText::new(tr("Filament slots")).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(count < MAX_SLOTS as usize, egui::Button::new("+"))
-                        .on_hover_text("Add a filament slot")
+                        .on_hover_text(tr("Add a filament slot"))
                         .clicked()
                     {
                         let plan = filaments::resize_plan(current, count as u32 + 1);
@@ -637,7 +644,7 @@ pub fn filament_window(
                     ui.label(format!("{count} of {MAX_SLOTS}"));
                     if ui
                         .add_enabled(count > 1, egui::Button::new("−"))
-                        .on_hover_text("Remove the last filament slot")
+                        .on_hover_text(tr("Remove the last filament slot"))
                         .clicked()
                     {
                         let plan = filaments::resize_plan(current, count as u32 - 1);
@@ -646,12 +653,12 @@ pub fn filament_window(
                 });
             });
             ui.label(
-                RichText::new(
+                RichText::new(tr(
                     "One slot per extruder (extruder_count). Colours and kinds go into the \
                      G-code container; objects and parts print with the slot they name. \
                      Temperatures, flow and density come from the material profile and are \
                      the same for all slots.",
-                )
+                ))
                 .small()
                 .color(theme::TEXT_WEAK),
             );
@@ -669,7 +676,9 @@ pub fn filament_window(
                     ] {
                         ui.add_sized(
                             [width, 14.0],
-                            egui::Label::new(RichText::new(name).small().color(theme::TEXT_WEAK)),
+                            egui::Label::new(
+                                RichText::new(tr(name)).small().color(theme::TEXT_WEAK),
+                            ),
                         );
                     }
                     ui.end_row();
@@ -682,14 +691,14 @@ pub fn filament_window(
                         }
                         let mut kind = drafts.get(&index).cloned().unwrap_or_else(|| {
                             filaments::slots(current).get(index).map_or_else(
-                                || "PLA".to_owned(),
+                                || tr("PLA").to_owned(),
                                 |slot| slot.kind_label().to_owned(),
                             )
                         });
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut kind)
                                 .desired_width(112.0)
-                                .hint_text("PLA"),
+                                .hint_text(tr("PLA")),
                         );
                         if response.changed() {
                             drafts.insert(index, kind.clone());
@@ -721,30 +730,32 @@ pub fn filament_window(
             ui.add_space(8.0);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Flush volumes").strong());
+                ui.label(RichText::new(tr("Flush volumes")).strong());
                 ui.label(
-                    RichText::new("mm³ before the multiplier, from the row's slot to the column's")
-                        .small()
-                        .color(theme::TEXT_WEAK),
+                    RichText::new(tr(
+                        "mm³ before the multiplier, from the row's slot to the column's",
+                    ))
+                    .small()
+                    .color(theme::TEXT_WEAK),
                 );
             });
             if count < 2 {
                 ui.label(
-                    RichText::new(
+                    RichText::new(tr(
                         "A tool change only purges with more than one filament slot; the \
                          \".gcode.3mf\" container still names one filament.",
-                    )
+                    ))
                     .small()
                     .color(theme::TEXT_WEAK),
                 );
             } else {
                 let mut derive = current.flush_from_colours;
                 if ui
-                    .checkbox(&mut derive, "Derive from the filament colours")
-                    .on_hover_text(
+                    .checkbox(&mut derive, tr("Derive from the filament colours"))
+                    .on_hover_text(tr(
                         "While no volumes are given: a dark colour shows through a light one, \
                          so the change to a lighter colour purges more",
-                    )
+                    ))
                     .changed()
                 {
                     let _ = editor.edit(
@@ -756,7 +767,7 @@ pub fn filament_window(
                     );
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Multiplier");
+                    ui.label(tr("Multiplier"));
                     let mut multiplier = current.flush_multiplier;
                     if ui
                         .add(
@@ -764,7 +775,7 @@ pub fn filament_window(
                                 .speed(0.1)
                                 .range(0.0..=10.0),
                         )
-                        .on_hover_text("Factor on every purge volume")
+                        .on_hover_text(tr("Factor on every purge volume"))
                         .changed()
                     {
                         let _ = editor.edit(
@@ -776,10 +787,10 @@ pub fn filament_window(
                         );
                     }
                     if ui
-                        .button("Clear")
-                        .on_hover_text(
+                        .button(tr("Clear"))
+                        .on_hover_text(tr(
                             "No purge volumes; every tool change shares the solid tower layer",
-                        )
+                        ))
                         .clicked()
                     {
                         let _ = editor.edit(base, common, overrides, "flush_volumes", "");
@@ -872,6 +883,7 @@ fn apply_plan(
 /// The title of a group of settings: a small mark, the name in bold and a
 /// line to the right edge.
 fn group_header(ui: &mut egui::Ui, name: &str) {
+    let name = tr(name);
     ui.horizontal(|ui| {
         let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(12.0), egui::Sense::hover());
         ui.painter().rect_stroke(
@@ -1008,7 +1020,7 @@ fn setting_row(
         }
         if row.changed()
             && ui
-                .small_button("reset")
+                .small_button(tr("reset"))
                 .on_hover_text(format!("Back to {}", row.profile_value))
                 .clicked()
         {
@@ -1027,7 +1039,7 @@ pub fn progress_bar(ui: &mut egui::Ui, step: Step, fraction: f64, seconds: f64) 
             .desired_width(260.0)
             .text(format!(
                 "{} … {:.0} % · {seconds:.0} s",
-                step.label(),
+                tr(step.label()),
                 fraction * 100.0
             ))
             .animate(true),

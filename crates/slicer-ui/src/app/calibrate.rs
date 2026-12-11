@@ -5,6 +5,7 @@
 use eframe::egui::{self, RichText};
 use slicer_gcode::calibration::{Calibration, Kind};
 use slicer_ui::calibration::{Finish, PlateCalibration};
+use slicer_ui::i18n::tr;
 use slicer_ui::job::{SliceRequest, SliceResult};
 
 use super::{App, Level, Tab};
@@ -47,14 +48,17 @@ fn help(kind: Kind) -> &'static str {
 impl App {
     /// The Calibration menu of the top bar.
     pub(super) fn calibration_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(RichText::new("  Calibration  ").color(theme::TEXT), |ui| {
-            for kind in Kind::ALL {
-                if ui.button(format!("{}…", kind.title())).clicked() {
-                    let settings = self.current.as_ref().unwrap_or(&self.base);
-                    self.calibrate.dialog = Some((kind, kind.default_range(settings)));
+        ui.menu_button(
+            RichText::new(tr("  Calibration  ")).color(theme::TEXT),
+            |ui| {
+                for kind in Kind::ALL {
+                    if ui.button(format!("{}…", kind.title())).clicked() {
+                        let settings = self.current.as_ref().unwrap_or(&self.base);
+                        self.calibrate.dialog = Some((kind, kind.default_range(settings)));
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     /// The dialog for start, end and step, if open.
@@ -79,7 +83,7 @@ impl App {
                     .num_columns(2)
                     .show(ui, |ui| {
                         for (value, label) in range.iter_mut().zip(["Start", "End", "Step"]) {
-                            ui.label(label);
+                            ui.label(tr(label));
                             ui.add(
                                 egui::DragValue::new(value)
                                     .speed(speed)
@@ -95,10 +99,10 @@ impl App {
                 };
                 ui.horizontal(|ui| {
                     put = ui
-                        .add_enabled(checked.is_ok(), egui::Button::new("Put on plate"))
-                        .on_hover_text("Replaces the models on the plate")
+                        .add_enabled(checked.is_ok(), egui::Button::new(tr("Put on plate")))
+                        .on_hover_text(tr("Replaces the models on the plate"))
                         .clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(tr("Cancel")).clicked();
                 });
                 checked
             })
