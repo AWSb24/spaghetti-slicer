@@ -43,6 +43,18 @@ pub fn slice_mesh_reporting(
     heights: &[f64],
     diagnostics: &mut Diagnostics,
 ) -> Vec<Shapes> {
+    slice_mesh_counting(mesh, heights, diagnostics, &|| {})
+}
+
+/// Like [`slice_mesh_reporting`], and calls `layer_done` once for every
+/// layer whose outlines are finished, from whichever thread finished it,
+/// for a progress bar.
+pub fn slice_mesh_counting(
+    mesh: &Mesh,
+    heights: &[f64],
+    diagnostics: &mut Diagnostics,
+    layer_done: &(dyn Fn() + Sync),
+) -> Vec<Shapes> {
     let segments = cut_segments(mesh, heights);
 
     // A consistently oriented mesh tells inside from outside, so overlapping
@@ -71,6 +83,7 @@ pub fn slice_mesh_reporting(
                     .collect()
             })
             .collect();
+        layer_done();
         (shapes, open > 0)
     })
     .into_iter()
@@ -211,6 +224,18 @@ fn chain_segments(segments: &[[End; 2]]) -> (Vec<Contour>, usize) {
 mod tests {
     use super::*;
     use crate::polygon::area;
+
+    #[test]
+    fn every_finished_layer_is_counted() {
+        let mesh = Mesh::cuboid(20.0, 20.0, 20.0);
+        let heights: Vec<f64> = (0..100).map(|i| 0.1 + 0.2 * f64::from(i)).collect();
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let counted = slice_mesh_counting(&mesh, &heights, &mut Diagnostics::new(), &|| {
+            done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert_eq!(done.into_inner(), 100);
+        assert_eq!(counted, slice_mesh(&mesh, &heights));
+    }
 
     #[test]
     fn cube_layers_are_squares() {

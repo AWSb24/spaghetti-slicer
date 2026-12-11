@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use slicer_core::medial;
 use slicer_core::polygon::{self, HatchDirection, distance};
-use slicer_core::slice::{slice_mesh, slice_mesh_reporting};
+use slicer_core::slice::{slice_mesh, slice_mesh_counting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
     BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
@@ -599,8 +599,6 @@ pub fn generate_with_progress(
 /// objects go; [`arrange`] finds positions for [`Placement::AsGiven`].
 /// Objects whose outlines overlap seen from above are reported and printed
 /// as one.
-// ponytail: cutting the mesh counts as one part of the progress; reporting from inside `slice_mesh_reporting` is
-// the upgrade there.
 pub fn generate_plate(
     objects: &[Mesh],
     placement: Placement,
@@ -1122,8 +1120,8 @@ fn generate_together(
         .zip(&heights)
         .map(|(top, h)| top - h / 2.0)
         .collect();
-    progress.start(Step::Cutting, 1);
-    let slices = slice_mesh_reporting(&mesh, &cut_heights, diagnostics);
+    progress.start(Step::Cutting, cut_heights.len());
+    let slices = slice_mesh_counting(&mesh, &cut_heights, diagnostics, &|| progress.advance());
     // Where painting and seam points put the seams on every layer.
     let seam_marks = seam_paint::layer_marks(
         &mesh,
