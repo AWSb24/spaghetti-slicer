@@ -24,7 +24,8 @@ use slicer_ui::settings_list::{
 use crate::theme;
 
 /// What the profile picker asks the window to do.
-// The browser build has no Orca import, so two variants go unused there.
+// The browser converts Orca profiles where opened files arrive, so two
+// variants go unused there.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub enum ProfileAction {
     /// Use the profiles `new` instead of `old`, keeping other files.
@@ -81,7 +82,11 @@ impl Profiles {
     }
 
     /// Reads the profile folder again, after a profile was saved into it.
+    /// In the browser the folder was read once, when it was picked.
     pub fn rescan(&mut self) {
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
         if let Some(set) = &mut self.set {
             *set = ProfileSet::scan(&set.dir.clone());
         }
@@ -126,11 +131,33 @@ impl Profiles {
         action
     }
 
-    /// Choosing the profile folder and importing Orca profiles.
-    // ponytail: the browser has no folders to choose and no files to save
-    // next to the profiles; both stay on the desktop for now.
+    /// Choosing the profile folder and importing Orca profiles. In the
+    /// browser the folder's files are read into memory, and the picked
+    /// Orca profiles arrive like opened files, where the app converts them.
     #[cfg(target_arch = "wasm32")]
-    pub fn tools(&mut self, _ui: &mut egui::Ui) -> Option<ProfileAction> {
+    pub fn tools(&mut self, ui: &mut egui::Ui) -> Option<ProfileAction> {
+        if let Some((dir, paths)) = crate::platform::picked_folder() {
+            self.set = Some(ProfileSet::from_paths(&dir, &paths));
+        }
+        ui.horizontal(|ui| {
+            let folder = self.set.as_ref().map(|set| set.dir.display().to_string());
+            if ui
+                .small_button("Profile folder…")
+                .on_hover_text(folder.unwrap_or_else(|| {
+                    "Choose a folder with printers, materials and processes".to_owned()
+                }))
+                .clicked()
+            {
+                crate::platform::pick_folder(ui.ctx());
+            }
+            if ui
+                .small_button("Import Orca profile…")
+                .on_hover_text("Convert profiles saved by Orca Slicer (JSON) into a settings file")
+                .clicked()
+            {
+                crate::platform::pick_files(ui.ctx(), "Orca Slicer profiles", &["json"], true);
+            }
+        });
         None
     }
 

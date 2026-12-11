@@ -24,8 +24,8 @@ use slicer_ui::plate::{
 };
 use slicer_ui::plates::{self, Plates};
 use slicer_ui::profiles::{
-    ROLES, Setup, builtin_path, builtin_text, fit_processes, profile_name, replace_profiles,
-    standard_process,
+    ROLES, Setup, builtin_path, builtin_text, fit_processes, import_orca_files, profile_name,
+    replace_profiles, standard_process,
 };
 use slicer_ui::project::{
     ProjectSettings, is_orca_project, is_project, load_orca_project, load_project,
@@ -450,10 +450,18 @@ impl App {
 
     /// Opens models and settings files, told apart by their extension.
     fn open_paths(&mut self, paths: &[PathBuf]) {
-        let (settings, models): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|path| {
+        let has = |path: &PathBuf, extension: &str| {
             path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-        });
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        };
+        let orca: Vec<&PathBuf> = paths.iter().filter(|path| has(path, "json")).collect();
+        if !orca.is_empty() {
+            self.import_orca(&orca);
+        }
+        let (settings, models): (Vec<&PathBuf>, Vec<&PathBuf>) = paths
+            .iter()
+            .filter(|path| !has(path, "json"))
+            .partition(|path| has(path, "toml"));
         if !settings.is_empty() {
             let settings: Vec<PathBuf> = settings.into_iter().cloned().collect();
             self.add_settings_files(&settings);
@@ -461,6 +469,34 @@ impl App {
         for path in models {
             self.open_model(path);
         }
+    }
+
+    /// Converts Orca Slicer profiles (JSON) into one settings file, keeps it
+    /// (on the desktop where the save dialog says, in the browser in
+    /// memory) and uses it.
+    fn import_orca(&mut self, paths: &[&PathBuf]) {
+        let mut files = Vec::new();
+        for path in paths {
+            match platform::read_to_string(path) {
+                Ok(text) => files.push((profile_name(path), text)),
+                Err(e) => return self.note(Level::Error, format!("{}: {e}", path.display())),
+            }
+        }
+        let imported = match import_orca_files(&files) {
+            Ok(imported) => imported,
+            Err(error) => return self.note(Level::Error, error.message),
+        };
+        let Some(path) = platform::save_path(&imported.name, "Settings", "toml") else {
+            return;
+        };
+        if let Err(e) = platform::keep(&path, imported.toml.as_bytes()) {
+            return self.note(Level::Error, format!("{}: {e}", path.display()));
+        }
+        self.note(Level::Info, format!("Imported {}", path.display()));
+        for text in imported.notes {
+            self.note(Level::Warning, text);
+        }
+        self.add_settings_files(&[path]);
     }
 
     /// Opens a model, or a project file in place of the plate and the

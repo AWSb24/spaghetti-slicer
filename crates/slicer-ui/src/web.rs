@@ -32,6 +32,9 @@ thread_local! {
     /// The object URL of the last download; freed at the next one, since
     /// freeing it right after the click can cancel the download.
     static LAST_DOWNLOAD: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A folder picked with [`pick_folder`] that the app has not taken yet:
+    /// its name and the paths of its files, which are kept in `FILES`.
+    static FOLDER: RefCell<Option<(PathBuf, Vec<PathBuf>)>> = const { RefCell::new(None) };
 }
 
 /// Starts the app on the canvas with the id `slicer`. Does nothing in the
@@ -149,6 +152,79 @@ pub fn pick_files(
         arrive(files, &ctx);
     });
     Vec::new()
+}
+
+/// Keeps a file the app made, such as an imported profile, in memory under
+/// `path`, where [`read`] finds it; nothing is downloaded.
+pub fn keep(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    FILES.with_borrow_mut(|files| files.insert(path.to_path_buf(), Ok(bytes.to_vec())));
+    Ok(())
+}
+
+/// Opens the browser's folder picker. The files of the picked folder are
+/// read into memory under their paths inside it (`folder/sub/file`), and
+/// [`picked_folder`] hands them over in a later frame.
+pub fn pick_folder(ctx: &egui::Context) {
+    if let Err(error) = open_folder_input(ctx) {
+        web_sys::console::error_1(&error);
+    }
+}
+
+fn open_folder_input(ctx: &egui::Context) -> Result<(), JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or_else(|| JsValue::from_str("no document"))?;
+    let input: web_sys::HtmlInputElement = document.create_element("input")?.dyn_into()?;
+    input.set_type("file");
+    input.set_multiple(true);
+    input.set_attribute("webkitdirectory", "")?;
+    let ctx = ctx.clone();
+    let source = input.clone();
+    let changed = wasm_bindgen::closure::Closure::once(move || {
+        let Some(list) = source.files() else {
+            return;
+        };
+        let files: Vec<web_sys::File> = (0..list.length()).filter_map(|i| list.get(i)).collect();
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut paths = Vec::new();
+            let mut root = None;
+            for file in files {
+                // The path inside the picked folder, starting with its name.
+                let relative =
+                    js_sys::Reflect::get(&file, &JsValue::from_str("webkitRelativePath"))
+                        .ok()
+                        .and_then(|value| value.as_string())
+                        .filter(|path| !path.is_empty())
+                        .unwrap_or_else(|| file.name());
+                let path = PathBuf::from(&relative);
+                if root.is_none() {
+                    root = path
+                        .components()
+                        .next()
+                        .map(|c| PathBuf::from(c.as_os_str()));
+                }
+                let bytes = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+                    .await
+                    .map(|buffer| js_sys::Uint8Array::new(&buffer).to_vec())
+                    .map_err(|e| js_error(&e));
+                FILES.with_borrow_mut(|store| store.insert(path.clone(), bytes));
+                paths.push(path);
+            }
+            FOLDER.set(Some((root.unwrap_or_default(), paths)));
+            ctx.request_repaint();
+        });
+    });
+    input.add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())?;
+    // The input lives on in the listener until it fires.
+    changed.forget();
+    input.click();
+    Ok(())
+}
+
+/// The folder picked with [`pick_folder`] and the paths of its files, once,
+/// after they have all been read.
+pub fn picked_folder() -> Option<(PathBuf, Vec<PathBuf>)> {
+    FOLDER.take()
 }
 
 /// The name to download as: there is no save dialog in the browser.

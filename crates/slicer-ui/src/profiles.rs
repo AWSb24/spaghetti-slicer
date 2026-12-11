@@ -175,6 +175,29 @@ pub struct ProfileSet {
 }
 
 impl ProfileSet {
+    /// The profiles among `paths` of the files in a folder named `dir`
+    /// (`dir/printers/a.toml` and so on), as [`ProfileSet::scan`] lists
+    /// them from disk; for folders the browser hands over.
+    pub fn from_paths(dir: &Path, paths: &[PathBuf]) -> Self {
+        let files = ROLES.map(|(_, sub)| {
+            let mut found: Vec<PathBuf> = paths
+                .iter()
+                .filter(|path| path.parent() == Some(&dir.join(sub)))
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+                })
+                .cloned()
+                .collect();
+            found.sort();
+            found
+        });
+        Self {
+            dir: dir.to_path_buf(),
+            files,
+        }
+    }
+
     /// Lists the `.toml` files in the role subfolders of `dir`. Missing
     /// subfolders are empty.
     pub fn scan(dir: &Path) -> Self {
@@ -378,6 +401,31 @@ mod tests {
         }
         assert_eq!(set.chosen(&[None, Some(0), None]).len(), 1);
         assert_eq!(ProfileSet::scan(Path::new("no/such/dir")).files[0].len(), 0);
+        // A folder the browser handed over: only the role folders' settings
+        // files count.
+        let paths: Vec<PathBuf> = [
+            "mine/printers/b.toml",
+            "mine/printers/a.toml",
+            "mine/processes/fine.TOML",
+            "mine/materials/notes.txt",
+            "mine/printers/old/c.toml",
+            "mine/top.toml",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        let set = ProfileSet::from_paths(Path::new("mine"), &paths);
+        assert_eq!(
+            set.files,
+            [
+                vec![
+                    PathBuf::from("mine/printers/a.toml"),
+                    PathBuf::from("mine/printers/b.toml")
+                ],
+                vec![],
+                vec![PathBuf::from("mine/processes/fine.TOML")],
+            ]
+        );
     }
 
     #[test]

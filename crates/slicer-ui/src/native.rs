@@ -21,6 +21,12 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::write(path, bytes)
 }
 
+/// Keeps a file the app made, such as an imported profile: on the
+/// desktop it is written.
+pub fn keep(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    std::fs::write(path, bytes)
+}
+
 /// Asks for files to open with the extensions listed under `filter`.
 pub fn pick_files(
     _ctx: &egui::Context,
