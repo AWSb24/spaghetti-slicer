@@ -986,7 +986,10 @@ pub struct Settings {
     pub wipe_distance: f64,
 
     // Custom G-code
-    /// G-code inserted before the print. `{setting_name}` placeholders are replaced.
+    /// G-code inserted before the print. `{setting_name}` placeholders are
+    /// replaced, also with a number added or taken away, such as
+    /// `{nozzle_temp_first_layer-20}`; `{initial_extruder}` is the extruder
+    /// the print starts with, counted from 0 as in `T<n>`.
     pub start_gcode: String,
     /// G-code inserted after the print. `{setting_name}` placeholders are replaced.
     pub end_gcode: String,

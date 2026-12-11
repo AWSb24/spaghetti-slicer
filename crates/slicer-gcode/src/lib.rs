@@ -265,6 +265,18 @@ fn toolchange_values(
     values
 }
 
+/// The value of a placeholder: a value by its name, or a number value
+/// plus or minus a number, such as `nozzle_temp_first_layer-20`.
+fn placeholder(name: &str, values: &BTreeMap<String, String>) -> Option<String> {
+    if let Some(value) = values.get(name) {
+        return Some(value.clone());
+    }
+    let at = name.rfind(['+', '-']).filter(|&at| at > 0)?;
+    let base: f64 = values.get(name[..at].trim())?.parse().ok()?;
+    let offset: f64 = name[at..].replace(' ', "").parse().ok()?;
+    Some((base + offset).to_string())
+}
+
 fn expand(
     template: &str,
     setting: &'static str,
@@ -281,14 +293,13 @@ fn expand(
                 .find('}')
                 .ok_or(GcodeError::UnclosedPlaceholder { setting, line })?;
             let name = after[..close].trim();
-            let value = values
-                .get(name)
-                .ok_or_else(|| GcodeError::UnknownPlaceholder {
+            let value =
+                placeholder(name, values).ok_or_else(|| GcodeError::UnknownPlaceholder {
                     setting,
                     name: name.to_owned(),
                     line,
                 })?;
-            out.push_str(value);
+            out.push_str(&value);
             rest = &after[close + 1..];
         }
         out.push_str(rest);
@@ -2687,7 +2698,14 @@ pub fn write_gcode_with_progress(
     // One part per layer and one for the time estimate.
     progress.start(Step::Gcode, toolpaths.layers.len() + 1);
     let values = settings.placeholder_values();
-    let start = expand(&settings.start_gcode, "start_gcode", &values)?;
+    // The extruder the print starts with, for start G-code that loads its
+    // filament.
+    let mut start_values = values.clone();
+    let initial = (toolpaths.layers.iter().flat_map(|layer| &layer.paths))
+        .find(|path| !path.points.is_empty())
+        .map_or(0, |path| path.extruder);
+    start_values.insert("initial_extruder".to_owned(), initial.to_string());
+    let start = expand(&settings.start_gcode, "start_gcode", &start_values)?;
     let end = expand(&settings.end_gcode, "end_gcode", &values)?;
     let several = settings.extruder_count > 1;
     if several {
@@ -5331,6 +5349,15 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         let toolpaths = slicer_fdm::generate(&Mesh::cuboid(5.0, 5.0, 1.0), &settings).unwrap();
         let gcode = write_gcode(&toolpaths, &settings).unwrap().gcode;
         assert!(gcode.contains("M104 S210\n; marlin\n"));
+
+        // Numbers with an offset, and the extruder the print starts with.
+        settings.start_gcode =
+            "M109 S{nozzle_temp_first_layer - 20}\nM104 S{nozzle_temp+2.5}\nT{initial_extruder}"
+                .into();
+        let gcode = write_gcode(&toolpaths, &settings).unwrap().gcode;
+        assert!(gcode.contains("M109 S195\nM104 S212.5\nT0\n"), "{gcode}");
+        settings.start_gcode = "M104 S{flavor-20}".into();
+        assert!(write_gcode(&toolpaths, &settings).is_err());
 
         settings.start_gcode = "G28\nM104 S{nozle_temp}".into();
         assert_eq!(

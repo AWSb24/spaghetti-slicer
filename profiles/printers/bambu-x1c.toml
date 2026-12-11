@@ -1,11 +1,23 @@
 # Bambu Lab X1C, 256 x 256 x 250 mm, 0.4 mm hardened steel nozzle, textured
-# PEI plate.
+# PEI plate, filament from the AMS.
 #
-# The start sequence uses only common commands (heat, home, level, heat) and
-# draws a purge line along the front edge. A first print on an X1C (December
-# 2026) homed and levelled with filament left on the nozzle: the sequence
-# does not clean the nozzle yet, so clean it by hand before a print. Watch
-# the first print.
+# The start and end G-code are adapted from Bambu Studio 02.09
+# (resources/profiles/BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle template
+# machine_start_gcode.json of 2025-10-31 and machine_end_gcode.json of
+# 2024-05-28), Copyright Bambu Lab, AGPL-3.0: the same steps with this
+# program's placeholders. Left out: the sounds, the first layer scan, the flow
+# calibration (the printer's "Flow Calibration" box does nothing), the AMS
+# flush settings (M620.1) and the chamber fan for PLA. The bed is levelled in
+# full (G29) where Bambu Studio levels only the area of the first layer.
+#
+# Start: heat the bed, load the first filament from the AMS, purge 105 mm of
+# it into the chute, wipe and scrub the nozzle on the wiper and the steel
+# edge at the back while it cools to 140 degrees, home, level the bed when the
+# printer's "Bed Leveling" box is ticked, heat up and draw a load line along
+# the front edge. End: unload the filament into the AMS and lower the bed.
+#
+# Tool changes during the print are still a bare T<n> without the AMS
+# sequence; do not print with more than one filament yet.
 technology = "fdm"
 bed_size_x = 256.0
 bed_size_y = 256.0
@@ -29,27 +41,255 @@ retraction_speed = 30.0
 z_hop = 0.4
 skirt_loops = 2
 start_gcode = """
+;===== reset machine status =====
+M104 S75 ; turn on the hotend fan
+M290 X40 Y40 Z2.6666666
+G91
+M17 Z0.4 ; lower the z motor current
+G380 S2 Z30 F300 ; lower the bed, in case the nozzle is below it
+G380 S2 Z-25 F300
+G1 Z5 F300
+G90
+M17 X1.2 Y1.2 Z0.75 ; motor currents back to normal
+M960 S5 P1 ; logo lamp on
+G90
+M220 S100 ; feed rate 100 %
+M221 S100 ; flow rate 100 %
+M73.2 R1.0 ; reset the remaining time factor
+M1002 set_gcode_claim_speed_level : 5
+M221 X0 Y0 Z0 ; soft endstops off
+G29.1 Z0 ; clear the z trim
+M204 S10000
+;===== heat the bed =====
+M1002 gcode_claim_action : 54
 M140 S{bed_temp_first_layer}
-M104 S150
-G28
 M190 S{bed_temp_first_layer}
-G29
-M109 S{nozzle_temp_first_layer}
+M106 P2 S100 ; aux fan, cools the tool head
+;===== load the first filament =====
+M104 S{nozzle_temp_first_layer}
+G91
+G0 Z10 F1200
+G90
+G28 X
+M975 S1 ; vibration suppression on
+G1 X60 F12000
+G1 Y245
+G1 Y265 F3000
+M620 M
+M620 S{initial_extruder}A ; load from the AMS if there is one
+    M109 S{nozzle_temp_first_layer}
+    G1 X120 F12000
+    G1 X20 Y50 F12000
+    G1 Y-3
+    T{initial_extruder}
+    G1 X54 F12000
+    G1 Y265
+    M400
+M621 S{initial_extruder}A
+M412 S1 ; filament runout detection on
+;===== purge into the chute =====
+M109 S250
+M106 P1 S0
+G92 E0
+G1 E50 F200
+M400
+M104 S{nozzle_temp_first_layer}
+G92 E0
+G1 E50 F200
+M400
+M106 P1 S255
+G92 E0
+G1 E5 F300
+M109 S{nozzle_temp_first_layer-20} ; cooler, so the filament shrinks a little
+G92 E0
+G1 E-0.5 F300
+G1 X70 F9000
+G1 X76 F15000
+G1 X65 F15000
+G1 X76 F15000
+G1 X65 F15000 ; shake off the purge
+G1 X80 F6000
+G1 X95 F15000
+G1 X80 F15000
+G1 X165 F15000 ; wipe and shake
+M400
+M106 P1 S0
+;===== wipe the nozzle =====
+M1002 gcode_claim_action : 14
+M975 S1
+M106 S255
+G1 X65 Y230 F18000
+G1 Y264 F6000
+M109 S{nozzle_temp_first_layer-20}
+G1 X100 F18000 ; first wipe
+G0 X135 Y253 F20000 ; over the edge of the bare steel
+G28 Z P0 T300 ; rough z home, hot nozzle allowed
+G29.2 S0 ; bed mesh off
+G0 Z5 F20000
+G1 X60 Y265
+G92 E0
+G1 E-0.5 F300
+G1 X100 F5000 ; second wipe
+G1 X70 F15000
+G1 X100 F5000
+G1 X70 F15000
+G1 X100 F5000
+G1 X70 F15000
+G1 X100 F5000
+G1 X70 F15000
+G1 X90 F5000
+G0 X128 Y261 Z-1.5 F20000 ; onto the bare steel
+M104 S140 ; cool to a temperature the bed tolerates
+M106 S255
+M221 S ; save the soft endstop state
+M221 Z0 ; z endstop off
+G0 Z0.5 F20000
+G0 X125 Y259.5 Z-1.01
+G0 X131 F211
+G0 X124
+G0 Z0.5 F20000
+G0 X125 Y262.5
+G0 Z-1.01
+G0 X131 F211
+G0 X124
+G0 Z0.5 F20000
+G0 X125 Y260.0
+G0 Z-1.01
+G0 X131 F211
+G0 X124
+G0 Z0.5 F20000
+G0 X125 Y262.0
+G0 Z-1.01
+G0 X131 F211
+G0 X124
+G0 Z0.5 F20000
+G0 X125 Y260.5
+G0 Z-1.01
+G0 X131 F211
+G0 X124
+G0 Z0.5 F20000
+G0 X125 Y261.5
+G0 Z-1.01
+G0 X131 F211
+G0 X124
+G0 Z0.5 F20000
+G0 X125 Y261.0
+G0 Z-1.01
+G0 X131 F211
+G0 X124
+G0 X128
+G2 I0.5 J0 F300
+G2 I0.5 J0 F300
+G2 I0.5 J0 F300
+G2 I0.5 J0 F300
+M109 S140
+G2 I0.5 J0 F3000
+G2 I0.5 J0 F3000
+G2 I0.5 J0 F3000
+G2 I0.5 J0 F3000
+M221 R ; restore the soft endstops
+G1 Z10 F1200
+M400
+G1 Z10
+G1 F30000
+G1 X128 Y128
+G29.2 S1 ; bed mesh on
+M106 S0
+;===== check the lidar =====
+G1 X128 Y128 F24000
+G28 Z P0
+M972 S5 P0
+G1 X230 Y15 F24000
+;===== level the bed if the box is ticked =====
+M1002 judge_flag g29_before_print_flag
+M622 J1
+    M1002 gcode_claim_action : 1
+    G29
+    M400
+    M500 ; save the mesh
+M623
+;===== otherwise home =====
+M1002 judge_flag g29_before_print_flag
+M622 J0
+    M1002 gcode_claim_action : 13
+    G28
+M623
+M975 S1
+M106 P2 S100
+M104 S{nozzle_temp_first_layer}
+;===== quick check of the motion system =====
+G1 X128 Y128 Z10 F20000
+M400 P200
+M970.3 Q1 A7 B30 C80 H15 K0
+M974 Q1 S2 P0
+G1 X128 Y128 Z10 F20000
+M400 P200
+M970.3 Q0 A7 B30 C90 Q0 H15 K0
+M974 Q0 S2 P0
+M975 S1
+G1 F30000
+G1 X230 Y15
+G28 X
+;===== load line along the front edge =====
+M975 S1
 G90
 M83
-G1 Z5 F1200
-G1 X30 Y1.5 F12000
-G1 Z0.3 F600
-G1 X130 E10 F1200
-G1 Y2.3
-G1 X30 E10
-G1 X20 F12000
-G1 Z1 F600"""
+T1000
+G1 X18.0 Y1.0 Z0.8 F18000
+M109 S{nozzle_temp_first_layer}
+G1 Z0.2
+G0 E2 F300
+G0 X240 E15 F4800
+G0 Y11 E0.700 F1200
+G0 X239.5
+G0 E0.2
+G0 Y1.5 E0.700
+G0 X231 E0.700 F4800
+M400
+G29.1 Z-0.04 ; textured PEI plate: the nozzle touched the top of the texture when homing"""
 end_gcode = """
-M104 S0
-M140 S0
-M107
+M400
+G92 E0
+G1 E-0.8 F1800
 G91
-G1 Z10 F600
+G1 Z0.5 F900
 G90
-M84"""
+G1 X65 Y245 F12000 ; safe position
+G1 Y265 F3000
+G1 X65 Y245 F12000
+G1 Y265 F3000
+M140 S0
+M106 S0
+M106 P2 S0
+M106 P3 S0
+G1 X100 F12000 ; wipe
+; unload the filament into the AMS
+M620 S255
+G1 X20 Y50 F12000
+G1 Y-3
+T255
+G1 X65 F12000
+G1 Y265
+G1 X100 F12000
+M621 S255
+M104 S0
+M622.1 S1
+M1002 judge_flag timelapse_record_flag
+M622 J1
+    M400
+    M991 S0 P-1 ; end the timelapse
+    M400 S3
+M623
+M400
+M17 S
+M17 Z0.4 ; lower z current in case something is below the bed
+G1 Z250 F600 ; lower the bed
+G1 Z248
+M400 P100
+M17 R
+M220 S100
+M201.2 K1.0
+M73.2 R1.0
+M1002 set_gcode_claim_speed_level : 0
+M17 X0.8 Y0.8 Z0.5
+M960 S5 P0 ; logo lamp off"""
