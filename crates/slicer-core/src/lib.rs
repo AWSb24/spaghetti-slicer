@@ -14,6 +14,7 @@ pub mod repair;
 pub mod slice;
 pub mod thumbnail;
 
+pub use cut::{DOWEL_WALL, Dowels};
 pub use diagnostics::{Diagnose, Diagnostic, Diagnostics, Severity};
 pub use mesh::{Mesh, SeamPaint};
 pub use parallel::parallel_map;

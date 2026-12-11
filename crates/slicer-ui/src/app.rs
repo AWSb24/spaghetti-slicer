@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
-use slicer_core::{Diagnostic, Mesh, Severity};
+use slicer_core::{Diagnostic, Dowels, Mesh, Severity};
 use slicer_fdm::PathKind;
 use slicer_profiles::Settings;
 use slicer_ui::filaments;
@@ -19,7 +19,7 @@ use slicer_ui::job::{
     SliceJob, SliceRequest, SliceResult, encode_output, format_duration, with_output_extension,
 };
 use slicer_ui::plate::{
-    HeightRange, Item, MeshTransform, Placement, Plate, SCALE_RANGE, VolumeKind, bed_center,
+    Cut, HeightRange, Item, MeshTransform, Placement, Plate, SCALE_RANGE, VolumeKind, bed_center,
     check_placement, face_normal, load_model, load_volume,
 };
 use slicer_ui::plates::{self, Plates};
@@ -121,6 +121,12 @@ struct CutDialog {
     keep: [bool; 2],
     /// Turn the upper part upside down.
     flip: bool,
+    /// Holes for dowel pins in both cut faces, with pins to print.
+    dowels: bool,
+    /// Diameter of the dowel holes in millimetres.
+    dowel_diameter: f64,
+    /// Depth of each dowel hole in millimetres.
+    dowel_depth: f64,
 }
 
 /// What the object tree has selected for editing.
@@ -1069,6 +1075,9 @@ impl App {
                 tilt: [0.0, 0.0],
                 keep: [true, true],
                 flip: false,
+                dowels: false,
+                dowel_diameter: 5.0,
+                dowel_depth: 8.0,
             });
         }
     }
@@ -1086,7 +1095,8 @@ impl App {
             return;
         };
         let name = item.model.name.clone();
-        let top = item.model.size[2] * item.placement.scale;
+        let item_scale = item.placement.scale;
+        let top = item.model.size[2] * item_scale;
         let (mut apply, mut close) = (false, false);
         egui::Window::new("Cut")
             .id(egui::Id::unique("cut_window"))
@@ -1120,6 +1130,32 @@ impl App {
                     egui::Checkbox::new(&mut dialog.flip, "Turn it upside down"),
                 );
                 ui.checkbox(&mut dialog.keep[0], "Keep lower part");
+                let both = dialog.keep == [true, true];
+                ui.add_enabled(
+                    both,
+                    egui::Checkbox::new(&mut dialog.dowels, "Dowel holes and pins"),
+                )
+                .on_hover_text(
+                    "Holes in both cut faces and a pin for each pair, placed in front of the model",
+                );
+                if both && dialog.dowels {
+                    ui.horizontal(|ui| {
+                        ui.label("Diameter");
+                        ui.add(
+                            egui::DragValue::new(&mut dialog.dowel_diameter)
+                                .range(1.0..=20.0)
+                                .speed(0.1)
+                                .suffix(" mm"),
+                        );
+                        ui.label("Depth");
+                        ui.add(
+                            egui::DragValue::new(&mut dialog.dowel_depth)
+                                .range(1.0..=40.0)
+                                .speed(0.1)
+                                .suffix(" mm"),
+                        );
+                    });
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let can = dialog.keep.iter().any(|&k| k)
@@ -1135,20 +1171,39 @@ impl App {
         if apply {
             let settings = self.current.as_ref().unwrap_or(&self.base).clone();
             self.note_shape_change(dialog.index);
-            if self.plate.cut(
-                dialog.index,
-                dialog.height,
-                dialog.tilt,
-                dialog.keep,
-                dialog.flip,
-                &settings,
-            ) {
-                self.note(
-                    Level::Info,
-                    format!("Cut {name} at {:.2} mm", dialog.height),
-                );
-            } else {
-                self.note(Level::Warning, "Nothing to keep at that height");
+            let dowels = dialog.dowels.then_some(Dowels {
+                diameter: dialog.dowel_diameter,
+                depth: dialog.dowel_depth,
+            });
+            // The plate works in the model's own size.
+            let scale = item_scale.max(1e-6);
+            let dowels = dowels.map(|d| Dowels {
+                diameter: d.diameter / scale,
+                depth: d.depth / scale,
+            });
+            let cut = Cut {
+                height: dialog.height,
+                tilt: dialog.tilt,
+                keep: dialog.keep,
+                flip_upper: dialog.flip,
+                dowels,
+            };
+            match self.plate.cut(dialog.index, cut, &settings) {
+                Some(pins) => {
+                    self.note(
+                        Level::Info,
+                        format!("Cut {name} at {:.2} mm", dialog.height),
+                    );
+                    if dialog.dowels && dialog.keep == [true, true] && pins == 0 {
+                        self.note(
+                            Level::Warning,
+                            "The cut face has no room for a dowel hole with its wall",
+                        );
+                    } else if pins > 0 {
+                        self.note(Level::Info, format!("{pins} dowel holes, pins added"));
+                    }
+                }
+                None => self.note(Level::Warning, "Nothing to keep at that height"),
             }
             close = true;
         }

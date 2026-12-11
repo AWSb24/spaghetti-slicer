@@ -17,6 +17,15 @@ impl Mesh {
     /// nothing in it has no triangles. Extruders and seam painting carry over; the covers
     /// print with extruder 0.
     pub fn cut(&self, z: f64) -> [Mesh; 2] {
+        self.cut_with(z, None).0
+    }
+
+    /// Like [`Mesh::cut`], and with `dowels` sinks up to two blind holes
+    /// for dowel pins into both cut faces, as far apart as the cut face
+    /// allows with a wall of [`DOWEL_WALL`] around each. The holes go
+    /// `depth` deep, less where the part is not that tall. Returns the
+    /// parts, the number of holes in each and how deep they go.
+    pub fn cut_with(&self, z: f64, dowels: Option<Dowels>) -> ([Mesh; 2], usize, f64) {
         let side = |v: [f64; 3]| {
             let d = v[2] - z;
             if d.abs() < ON_PLANE {
@@ -114,16 +123,75 @@ impl Mesh {
                 }
             }
         }
+        // The dowel holes: outlined in the cut face like holes, with a wall
+        // and a bottom in each part.
+        let mut holes: Vec<Piece> = Vec::new();
+        let mut upper_holes: Vec<Piece> = Vec::new();
+        let (mut made, mut deep) = (0, 0.0);
+        if let Some(dowels) = dowels
+            && let Some((low, high)) = self.bounds()
+        {
+            let radius = dowels.diameter / 2.0;
+            let depth = dowels
+                .depth
+                .min(z - low[2] - DOWEL_WALL)
+                .min(high[2] - z - DOWEL_WALL);
+            let centers = if radius > 0.0 && depth > 0.0 {
+                dowel_centers(&lines, radius + DOWEL_WALL)
+            } else {
+                Vec::new()
+            };
+            made = centers.len();
+            deep = depth;
+            for center in centers {
+                let ring: Vec<Point> = (0..DOWEL_SEGMENTS)
+                    .map(|i| {
+                        let a = std::f64::consts::TAU * i as f64 / DOWEL_SEGMENTS as f64;
+                        [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+                    })
+                    .collect();
+                for i in 0..DOWEL_SEGMENTS {
+                    let (a, b) = (ring[i], ring[(i + 1) % DOWEL_SEGMENTS]);
+                    // Clockwise, as holes run.
+                    lines.push([b, a]);
+                    for (soup, far) in [(&mut holes, z - depth), (&mut upper_holes, z + depth)] {
+                        let (near_a, near_b) = ([a[0], a[1], z], [b[0], b[1], z]);
+                        let (far_a, far_b) = ([a[0], a[1], far], [b[0], b[1], far]);
+                        // The wall faces the axis, the bottom faces the open
+                        // side of the hole.
+                        let (lo_a, lo_b, hi_a, hi_b) = if far < z {
+                            (far_a, far_b, near_a, near_b)
+                        } else {
+                            (near_a, near_b, far_a, far_b)
+                        };
+                        soup.push(([lo_a, hi_b, lo_b], 0, SeamPaint::None));
+                        soup.push(([lo_a, hi_a, hi_b], 0, SeamPaint::None));
+                        let middle = [center[0], center[1], far];
+                        soup.push((
+                            if far < z {
+                                [middle, far_a, far_b]
+                            } else {
+                                [middle, far_b, far_a]
+                            },
+                            0,
+                            SeamPaint::None,
+                        ));
+                    }
+                }
+            }
+        }
         let cover = cover(&lines);
         let [lower, upper] = parts;
         let mut lower_soup = lower;
         let mut upper_soup = upper;
+        lower_soup.extend(holes);
+        upper_soup.extend(upper_holes);
         for [a, b, c] in cover {
             let at = |p: [f64; 2]| [p[0], p[1], z];
             lower_soup.push(([at(a), at(b), at(c)], 0, SeamPaint::None));
             upper_soup.push(([at(a), at(c), at(b)], 0, SeamPaint::None));
         }
-        [lower_soup, upper_soup].map(|soup| {
+        let parts = [lower_soup, upper_soup].map(|soup| {
             // Without the triangles the soup would drop, so that the
             // extruders stay in step.
             let soup: Vec<_> = soup
@@ -145,8 +213,96 @@ impl Mesh {
                 mesh.seams = soup.iter().map(|&(_, _, s)| s).collect();
             }
             mesh
-        })
+        });
+        (parts, made, deep)
     }
+}
+
+/// Holes for dowel pins in the cut faces, see [`Mesh::cut_with`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dowels {
+    /// Diameter of the holes in millimetres.
+    pub diameter: f64,
+    /// How deep each hole goes into its part, in millimetres.
+    pub depth: f64,
+}
+
+/// Material left around and below a dowel hole, in millimetres.
+pub const DOWEL_WALL: f64 = 1.5;
+
+/// Corners of the outline of a dowel hole.
+const DOWEL_SEGMENTS: usize = 32;
+
+/// Most points tried for dowel holes in a cut face.
+const DOWEL_CANDIDATES: f64 = 1500.0;
+
+/// Up to two points inside the cut face outlined by `lines`, each at least
+/// `clearance` from every outline and twice that from each other, as far
+/// apart as possible. Tried on a grid over the cut face.
+// ponytail: a grid of at most 1500 points, each checked against every
+// outline segment; a distance transform would be the upgrade for huge faces.
+fn dowel_centers(lines: &[[Point; 2]], clearance: f64) -> Vec<Point> {
+    let Some(loops) = chain(lines) else {
+        return Vec::new();
+    };
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in lines.iter().flatten() {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    if lo[0] >= hi[0] || lo[1] >= hi[1] {
+        return Vec::new();
+    }
+    let step = ((hi[0] - lo[0]) * (hi[1] - lo[1]) / DOWEL_CANDIDATES)
+        .sqrt()
+        .max(0.1);
+    let mut fit = Vec::new();
+    let mut y = lo[1] + step / 2.0;
+    while y < hi[1] {
+        let mut x = lo[0] + step / 2.0;
+        while x < hi[0] {
+            let p = [x, y];
+            // Inside material: outlines count +1, holes -1.
+            let winding: i32 = loops
+                .iter()
+                .filter(|l| inside(l, p))
+                .map(|l| if signed_area(l) > 0.0 { 1 } else { -1 })
+                .sum();
+            if winding > 0 && lines.iter().all(|&[a, b]| distance(p, a, b) >= clearance) {
+                fit.push(p);
+            }
+            x += step;
+        }
+        y += step;
+    }
+    let apart = |a: Point, b: Point| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut best: Option<(f64, Point, Point)> = None;
+    for (i, &a) in fit.iter().enumerate() {
+        for &b in &fit[i + 1..] {
+            let d = apart(a, b);
+            if d >= 2.0 * clearance && best.is_none_or(|(most, ..)| d > most) {
+                best = Some((d, a, b));
+            }
+        }
+    }
+    match best {
+        Some((_, a, b)) => vec![a, b],
+        None => fit.first().copied().into_iter().collect(),
+    }
+}
+
+/// Distance from `p` to the segment from `a` to `b`.
+fn distance(p: Point, a: Point, b: Point) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length = dx * dx + dy * dy;
+    let t = if length > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
 }
 
 /// A point in the cut plane.
@@ -427,6 +583,52 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn dowel_holes_go_into_both_parts() {
+        let cube = Mesh::cuboid(30.0, 20.0, 20.0);
+        let dowels = Dowels {
+            diameter: 4.0,
+            depth: 6.0,
+        };
+        let ([lower, upper], holes, _) = cube.cut_with(10.0, Some(dowels));
+        assert_eq!(holes, 2);
+        // A 32-sided hole of radius 2 and depth 6 in each part.
+        let n = DOWEL_SEGMENTS as f64;
+        let hole = 0.5 * n * 4.0 * (std::f64::consts::TAU / n).sin() * 6.0;
+        for part in [&lower, &upper] {
+            assert_eq!(part.open_edge_count(), 0);
+            assert_eq!(part.clone().orient(), 0);
+            let volume = part.signed_volume();
+            assert!(close(volume, 6000.0 - 2.0 * hole), "{volume}");
+        }
+        // The holes lie along the long side, each with its wall to the edge.
+        let mut xs: Vec<f64> = lower
+            .vertices
+            .iter()
+            .filter(|v| close(v[2], 4.0))
+            .map(|v| v[0])
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        assert!(xs[0] >= DOWEL_WALL - 1e-6 && xs[xs.len() - 1] <= 30.0 - DOWEL_WALL + 1e-6);
+        assert!(xs[xs.len() - 1] - xs[0] > 20.0, "{xs:?}");
+        // Too thin for a hole with its wall: none.
+        let thin = Mesh::cuboid(4.0, 20.0, 20.0);
+        let (_, holes, _) = thin.cut_with(10.0, Some(dowels));
+        assert_eq!(holes, 0);
+        // Near the bottom, the holes get shallower.
+        let ([lower, _], holes, depth) = cube.cut_with(4.0, Some(dowels));
+        assert_eq!(holes, 2);
+        assert!(close(depth, 4.0 - DOWEL_WALL));
+        let (lo, _) = lower.bounds().unwrap_or_default();
+        assert!(close(lo[2], 0.0));
+        assert!(
+            lower
+                .vertices
+                .iter()
+                .all(|v| v[2] < 1e-6 || v[2] >= DOWEL_WALL - 1e-6)
+        );
     }
 
     #[test]

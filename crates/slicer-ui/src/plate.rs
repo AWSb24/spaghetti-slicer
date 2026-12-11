@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use slicer_core::{Diagnostic, Diagnostics, Mesh};
+use slicer_core::{Diagnostic, Diagnostics, Dowels, Mesh};
 use slicer_fdm::project::PlacedObject;
 use slicer_fdm::{Modifier, SupportVolume, Toolpaths};
 use slicer_profiles::Settings;
@@ -22,6 +22,25 @@ const UNDO_STEPS: usize = 100;
 
 /// Gap in millimetres between a model and its copy.
 const COPY_GAP: f64 = 5.0;
+
+/// How to cut a model, see [`Plate::cut`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cut {
+    /// Height above the bed in millimetres, in the model's middle.
+    pub height: f64,
+    /// Tilt of the plane around X and then Y of the bed in degrees.
+    pub tilt: [f64; 2],
+    /// Keep the part below and the part above.
+    pub keep: [bool; 2],
+    /// Turn the upper part upside down.
+    pub flip_upper: bool,
+    /// Holes for dowel pins, in the model's own size.
+    pub dowels: Option<Dowels>,
+}
+
+/// How much thinner and shorter a dowel pin is than its holes, in
+/// millimetres, so that it fits.
+pub const PIN_PLAY: f64 = 0.3;
 
 /// Distance in millimetres by which a model may reach over the edge of the
 /// bed before it counts as off the bed, to absorb rounding.
@@ -1076,7 +1095,7 @@ impl Plate {
         usage
     }
 
-    /// Cuts model `index` at `height` millimetres above the bed, through
+    /// Cuts model `index` as `cut` says: at `height` millimetres above the bed, through
     /// the plane tipped by `tilt` degrees around X and then Y of the bed
     /// (see [`cut_normal`]) through the model's middle at that height. `keep`
     /// says whether the part below and the part above stay. The lower part
@@ -1085,19 +1104,22 @@ impl Plate {
     /// in its place if the lower part is not kept. The kept part is
     /// selected. Returns false and changes nothing if no part with volume
     /// is kept. The upper part is set on its cut face; `flip_upper`
-    /// turns it upside down, for a top that is flat.
-    pub fn cut(
-        &mut self,
-        index: usize,
-        height: f64,
-        tilt: [f64; 2],
-        keep: [bool; 2],
-        flip_upper: bool,
-        settings: &Settings,
-    ) -> bool {
-        let Some(item) = self.items.get(index).cloned() else {
-            return false;
-        };
+    /// turns it upside down, for a top that is flat. With `dowels` and both
+    /// parts kept, both cut faces get holes for dowel pins (see
+    /// [`Mesh::cut_with`]) and a pin for every hole pair is put in front of
+    /// the lower part, [`PIN_PLAY`] thinner than the holes and as long as
+    /// both holes less that. Returns the number of pins, or `None` when
+    /// nothing changed.
+    pub fn cut(&mut self, index: usize, cut: Cut, settings: &Settings) -> Option<usize> {
+        let Cut {
+            height,
+            tilt,
+            keep,
+            flip_upper,
+            dowels,
+        } = cut;
+        let item = self.items.get(index).cloned()?;
+        let dowels = dowels.filter(|_| keep == [true, true]);
         let placement = item.placement;
         let tilted = tilt != [0.0, 0.0];
         // The plane's normal in the model's own directions.
@@ -1109,9 +1131,7 @@ impl Plate {
         let parts = if tilted {
             // Turn the plane level around its point in the model's middle,
             // cut there, and turn the parts back.
-            let Some((lo, hi)) = item.model.mesh.bounds() else {
-                return false;
-            };
+            let (lo, hi) = item.model.mesh.bounds()?;
             let pivot = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, level];
             let flat = rotation_onto(normal, [0.0, 0.0, 1.0]);
             let back = [0, 1, 2].map(|r| [0, 1, 2].map(|c| flat[c][r]));
@@ -1123,15 +1143,18 @@ impl Plate {
             for v in &mut mesh.vertices {
                 *v = around(flat, *v);
             }
-            mesh.cut(level).map(|mut part| {
+            let (parts, holes, depth) = mesh.cut_with(level, dowels);
+            let parts = parts.map(|mut part| {
                 for v in &mut part.vertices {
                     *v = around(back, *v);
                 }
                 part
-            })
+            });
+            (parts, holes, depth)
         } else {
-            item.model.mesh.cut(level)
+            item.model.mesh.cut_with(level, dowels)
         };
+        let (parts, holes, depth) = parts;
         // Each part with where its middle lies on the bed.
         let [lower, upper] = [0, 1].map(|side| {
             let mesh = &parts[side];
@@ -1167,7 +1190,7 @@ impl Plate {
                 .map_or(0.0, |(lo, hi)| hi[0] - lo[0])
         };
         match (lower, upper) {
-            (None, None) => return false,
+            (None, None) => return None,
             (Some(lower), None) => self.items[index] = lower,
             (None, Some(upper)) => self.items[index] = upper,
             (Some(lower), Some(mut upper)) => {
@@ -1184,9 +1207,43 @@ impl Plate {
                 self.items.push(upper);
             }
         }
+        // The pins, in a row in front of the lower part, in the model's
+        // scale.
+        if let Some(dowels) = dowels
+            && holes > 0
+        {
+            let scale = placement.scale;
+            let radius = (dowels.diameter * scale - PIN_PLAY) / 2.0;
+            let length = 2.0 * depth * scale - PIN_PLAY;
+            let base = self.items[index].placement;
+            let front = bounds_2d(placed_outline(&self.items[index].model, &base))
+                .map_or(base.center[1], |(lo, _)| lo[1]);
+            if radius > 0.0 && length > 0.0 {
+                for pin in 0..holes {
+                    let mesh = slicer_core::primitives::cylinder(radius, length, 32);
+                    let name = format!("{} (pin {})", item.model.name, pin + 1);
+                    let Ok(model) = Model::from_mesh(name, mesh) else {
+                        continue;
+                    };
+                    let step = 2.0 * radius + COPY_GAP;
+                    let at = Placement {
+                        center: [
+                            (base.center[0] + (pin as f64 - (holes - 1) as f64 / 2.0) * step)
+                                .clamp(radius, settings.bed_size_x - radius),
+                            (front - COPY_GAP - radius).max(radius),
+                        ],
+                        rotation_deg: 0.0,
+                        scale: 1.0,
+                    };
+                    let mut new = Item::new(model, at);
+                    new.extruder = item.extruder;
+                    self.items.push(new);
+                }
+            }
+        }
         self.select_only(index);
         self.serial += 1;
-        true
+        Some(if dowels.is_some() { holes } else { 0 })
     }
 
     /// The selected model.
@@ -1574,7 +1631,21 @@ mod tests {
         let item = plate.items[1].clone();
         plate.add_copy(&item, &settings);
         assert_eq!(plate.items[2].overrides, own);
-        assert!(plate.cut(2, 5.0, [0.0, 0.0], [true, true], false, &settings));
+        assert!(
+            plate
+                .cut(
+                    2,
+                    Cut {
+                        height: 5.0,
+                        tilt: [0.0, 0.0],
+                        keep: [true, true],
+                        flip_upper: false,
+                        dowels: None
+                    },
+                    &settings
+                )
+                .is_some()
+        );
         assert_eq!(plate.items[2].overrides, own);
         assert_eq!(plate.items[3].overrides, own);
 
@@ -1715,6 +1786,57 @@ mod tests {
     }
 
     #[test]
+    fn cuts_with_dowels_put_pins_on_the_plate() {
+        let settings = Settings::default();
+        let mut plate = Plate::default();
+        plate.add(cube_model(30.0, 20.0, 20.0), &settings);
+        let dowels = Dowels {
+            diameter: 4.0,
+            depth: 6.0,
+        };
+        let pins = plate.cut(
+            0,
+            Cut {
+                height: 10.0,
+                tilt: [0.0, 0.0],
+                keep: [true, true],
+                flip_upper: false,
+                dowels: Some(dowels),
+            },
+            &settings,
+        );
+        assert_eq!(pins, Some(2));
+        assert_eq!(plate.items.len(), 4);
+        for pin in &plate.items[2..] {
+            assert!(
+                (pin.model.size[0] - (4.0 - PIN_PLAY)).abs() < 1e-3,
+                "{:?}",
+                pin.model.size
+            );
+            assert!((pin.model.size[2] - (12.0 - PIN_PLAY)).abs() < 1e-6);
+            // In front of the lower part, on the bed.
+            assert!(pin.placement.center[1] < plate.items[0].placement.center[1] - 10.0);
+            assert!(pin.placement.center[1] > 0.0);
+        }
+        // Keeping one part, no holes and no pins.
+        let mut plate = Plate::default();
+        plate.add(cube_model(30.0, 20.0, 20.0), &settings);
+        let pins = plate.cut(
+            0,
+            Cut {
+                height: 10.0,
+                tilt: [0.0, 0.0],
+                keep: [true, false],
+                flip_upper: false,
+                dowels: Some(dowels),
+            },
+            &settings,
+        );
+        assert_eq!(pins, Some(0));
+        assert_eq!(plate.items.len(), 1);
+    }
+
+    #[test]
     fn tilted_cuts_split_a_model_along_the_slope() {
         let settings = Settings::default();
         let mut plate = Plate::default();
@@ -1722,7 +1844,21 @@ mod tests {
         let volume = plate.items[0].model.mesh.volume();
         // 45° around Y through the middle: two wedges of half the cube,
         // each closed and set on its cut face or its old bottom.
-        assert!(plate.cut(0, 10.0, [0.0, 45.0], [true, true], false, &settings));
+        assert!(
+            plate
+                .cut(
+                    0,
+                    Cut {
+                        height: 10.0,
+                        tilt: [0.0, 45.0],
+                        keep: [true, true],
+                        flip_upper: false,
+                        dowels: None
+                    },
+                    &settings
+                )
+                .is_some()
+        );
         let [lower, upper] = [&plate.items[0], &plate.items[1]];
         for part in [lower, upper] {
             assert!((part.model.mesh.volume() - volume / 2.0).abs() < 1e-6 * volume);
@@ -1764,7 +1900,21 @@ mod tests {
         plate.items[0].placement.scale = 2.0;
         let serial = plate.serial;
         // 6 mm of the 20 mm tall (scaled) cube below, 14 mm above.
-        assert!(plate.cut(0, 6.0, [0.0, 0.0], [true, true], true, &settings));
+        assert!(
+            plate
+                .cut(
+                    0,
+                    Cut {
+                        height: 6.0,
+                        tilt: [0.0, 0.0],
+                        keep: [true, true],
+                        flip_upper: true,
+                        dowels: None
+                    },
+                    &settings
+                )
+                .is_some()
+        );
         assert!(plate.serial > serial);
         assert_eq!(plate.items.len(), 2);
         let [lower, upper] = [&plate.items[0], &plate.items[1]];
@@ -1783,11 +1933,39 @@ mod tests {
         // Keeping only the top, it takes the place of the model.
         let mut plate = Plate::default();
         plate.add(cube_model(20.0, 10.0, 10.0), &settings);
-        assert!(plate.cut(0, 4.0, [0.0, 0.0], [false, true], false, &settings));
+        assert!(
+            plate
+                .cut(
+                    0,
+                    Cut {
+                        height: 4.0,
+                        tilt: [0.0, 0.0],
+                        keep: [false, true],
+                        flip_upper: false,
+                        dowels: None
+                    },
+                    &settings
+                )
+                .is_some()
+        );
         assert_eq!(plate.items.len(), 1);
         assert!((plate.items[0].model.size[2] - 6.0).abs() < 1e-3);
         // Above the model nothing is left on top: nothing changes.
-        assert!(!plate.cut(0, 50.0, [0.0, 0.0], [false, true], false, &settings));
+        assert!(
+            !plate
+                .cut(
+                    0,
+                    Cut {
+                        height: 50.0,
+                        tilt: [0.0, 0.0],
+                        keep: [false, true],
+                        flip_upper: false,
+                        dowels: None
+                    },
+                    &settings
+                )
+                .is_some()
+        );
         assert_eq!(plate.items.len(), 1);
     }
 
