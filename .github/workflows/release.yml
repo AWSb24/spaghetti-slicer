@@ -112,9 +112,10 @@ jobs:
           here=$(pwd -W)
           iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           if [ ! -x "$iscc" ]; then choco install innosetup --no-progress -y; fi
-          # Doubled slashes keep Git Bash from turning the switches into paths.
-          "$iscc" //Q "//DVersion=$version" "//DSource=$here/spaghetti-slicer-windows-x86_64" "//O$here" packaging/windows/spaghetti-slicer.iss
-          ./spaghetti-slicer-windows-x86_64-setup.exe //VERYSILENT //SUPPRESSMSGBOXES //CURRENTUSER "//DIR=$here/installed"
+          # Git Bash would turn the /switches into paths.
+          export MSYS_NO_PATHCONV=1
+          "$iscc" /Q "/DVersion=$version" "/DSource=$here/spaghetti-slicer-windows-x86_64" "/O$here" packaging/windows/spaghetti-slicer.iss
+          ./spaghetti-slicer-windows-x86_64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER "/DIR=$here/installed"
           # The installer returns before its work is done; wait for it.
           for _ in $(seq 60); do [ -f installed/unins000.exe ] && break; sleep 1; done
           installed/spaghetti-slicer.exe --version
