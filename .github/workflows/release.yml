@@ -50,12 +50,85 @@ jobs:
             tar czf "$dir.tar.gz" "$dir"
           fi
 
+      # An installer of the system's own kind, installed and started here
+      # once. None of them is signed, so Windows SmartScreen and macOS
+      # Gatekeeper warn on the first start.
+      - name: Installer (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          version=$(target/release/spaghetti-slicer --version | awk '{print $2}')
+          root=pkg
+          for bin in spaghetti-slicer spaghetti-slicer-server spaghetti-slicer-ui; do
+            install -Dm755 "target/release/$bin" "$root/usr/bin/$bin"
+          done
+          # The app looks for its profiles in /usr/share next to /usr/bin.
+          mkdir -p "$root/usr/share/spaghetti-slicer"
+          cp -r profiles "$root/usr/share/spaghetti-slicer/"
+          install -Dm644 packaging/linux/spaghetti-slicer.desktop "$root/usr/share/applications/spaghetti-slicer.desktop"
+          install -Dm644 -t "$root/usr/share/doc/spaghetti-slicer" README.md LICENSE-MIT LICENSE-APACHE
+          mkdir "$root/DEBIAN"
+          cat > "$root/DEBIAN/control" <<CONTROL
+          Package: spaghetti-slicer
+          Version: $version
+          Architecture: amd64
+          Maintainer: Spaghetti Slicer contributors <AWSb24@users.noreply.github.com>
+          Depends: libc6, libgl1
+          Section: graphics
+          Priority: optional
+          Description: Slicer for FDM and resin 3D printers
+           Command line tool, HTTP server and desktop app.
+          CONTROL
+          dpkg-deb --root-owner-group --build "$root" spaghetti-slicer-linux-x86_64.deb
+          sudo dpkg -i spaghetti-slicer-linux-x86_64.deb
+          spaghetti-slicer --version
+          test -d /usr/share/spaghetti-slicer/profiles/printers
+
+      - name: Installer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          version=$(target/release/spaghetti-slicer --version | awk '{print $2}')
+          app="dmg/Spaghetti Slicer.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/release/spaghetti-slicer-ui "$app/Contents/MacOS/"
+          # The app looks for its profiles in Resources next to MacOS.
+          cp -r profiles "$app/Contents/Resources/"
+          sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          # Signed for this machine only, which Apple silicon requires.
+          codesign --force --deep --sign - "$app"
+          cp README.md LICENSE-MIT LICENSE-APACHE dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Spaghetti Slicer" -srcfolder dmg -ov -format UDZO spaghetti-slicer-macos-arm64.dmg
+          hdiutil attach -nobrowse -mountpoint /tmp/slicer spaghetti-slicer-macos-arm64.dmg
+          test -d "/tmp/slicer/Spaghetti Slicer.app/Contents/Resources/profiles/printers"
+          codesign --verify --deep "/tmp/slicer/Spaghetti Slicer.app"
+          hdiutil detach /tmp/slicer
+
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          version=$(target/release/spaghetti-slicer.exe --version | awk '{print $2}')
+          here=$(pwd -W)
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [ ! -x "$iscc" ]; then choco install innosetup --no-progress -y; fi
+          # Doubled slashes keep Git Bash from turning the switches into paths.
+          "$iscc" //Q "//DVersion=$version" "//DSource=$here/spaghetti-slicer-windows-x86_64" "//O$here" packaging/windows/spaghetti-slicer.iss
+          ./spaghetti-slicer-windows-x86_64-setup.exe //VERYSILENT //SUPPRESSMSGBOXES //CURRENTUSER "//DIR=$here/installed"
+          # The installer returns before its work is done; wait for it.
+          for _ in $(seq 60); do [ -f installed/unins000.exe ] && break; sleep 1; done
+          installed/spaghetti-slicer.exe --version
+          test -d installed/profiles/printers
+
       - uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.name }}
           path: |
             spaghetti-slicer-*.zip
             spaghetti-slicer-*.tar.gz
+            spaghetti-slicer-*.deb
+            spaghetti-slicer-*.dmg
+            spaghetti-slicer-*-setup.exe
           if-no-files-found: error
           retention-days: 7
 

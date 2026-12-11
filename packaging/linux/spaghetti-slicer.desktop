@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Spaghetti Slicer
+Comment=Slice 3D models for FDM and resin printers
+Exec=spaghetti-slicer-ui %F
+Terminal=false
+Categories=Graphics;3DGraphics;Engineering;
+MimeType=model/stl;model/3mf;

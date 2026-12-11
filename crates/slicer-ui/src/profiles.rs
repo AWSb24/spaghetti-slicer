@@ -150,19 +150,33 @@ fn is_profile_dir(dir: &Path) -> bool {
     ROLES.iter().any(|(_, sub)| dir.join(sub).is_dir())
 }
 
-/// The profile folder shipped with the program: `profiles` next to the
-/// executable or in one of its parent folders, else in the working folder
-/// or one of its parents, else in the source tree this program was built
-/// from.
+/// Where installed packages put the profiles, below a parent folder of the
+/// executable: next to it (zip archives and the Windows installer), in
+/// `share` (the Linux package: `/usr/bin` and `/usr/share`) and in
+/// `Resources` (the macOS app: `Contents/MacOS` and `Contents/Resources`).
+const PROFILE_PLACES: [&str; 3] = [
+    "profiles",
+    "share/spaghetti-slicer/profiles",
+    "Resources/profiles",
+];
+
+/// The profile folder shipped with the program: in one of the
+/// [`PROFILE_PLACES`] of the executable's folder or one of its parents,
+/// else `profiles` in the working folder or one of its parents, else in
+/// the source tree this program was built from.
 pub fn find_profiles_dir(exe: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
     let built_from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let starts = [exe.and_then(Path::parent), cwd, Some(built_from.as_path())];
-    starts
+    let installed = exe
+        .and_then(Path::parent)
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .flat_map(|dir| PROFILE_PLACES.map(|place| dir.join(place)));
+    let others = [cwd, Some(built_from.as_path())]
         .into_iter()
         .flatten()
         .flat_map(Path::ancestors)
-        .map(|dir| dir.join("profiles"))
-        .find(|dir| is_profile_dir(dir))
+        .map(|dir| dir.join("profiles"));
+    installed.chain(others).find(|dir| is_profile_dir(dir))
 }
 
 /// The profiles of one folder, by role.
@@ -378,6 +392,28 @@ mod tests {
                 .unwrap(),
             shipped().canonicalize().unwrap()
         );
+
+        // Where the packages install them.
+        let root = std::env::temp_dir().join(format!("spaghetti-profiles-{}", std::process::id()));
+        for (exe, profiles) in [
+            (
+                "usr/bin/spaghetti-slicer-ui",
+                "usr/share/spaghetti-slicer/profiles",
+            ),
+            (
+                "App.app/Contents/MacOS/spaghetti-slicer-ui",
+                "App.app/Contents/Resources/profiles",
+            ),
+            ("Program/spaghetti-slicer-ui.exe", "Program/profiles"),
+        ] {
+            std::fs::create_dir_all(root.join(profiles).join("printers")).unwrap();
+            assert_eq!(
+                find_profiles_dir(Some(&root.join(exe)), None),
+                Some(root.join(profiles)),
+                "{exe}"
+            );
+        }
+        std::fs::remove_dir_all(&root).ok();
 
         let set = ProfileSet::scan(&shipped());
         let names: Vec<Vec<String>> = set
