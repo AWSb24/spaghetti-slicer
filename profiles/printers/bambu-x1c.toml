@@ -1,14 +1,19 @@
-# Bambu Lab X1C, 256 x 256 x 250 mm, 0.4 mm nozzle, one material, no AMS.
+# Bambu Lab X1C, 256 x 256 x 250 mm, 0.4 mm hardened steel nozzle, textured
+# PEI plate.
 #
-# NEVER RUN ON THE PRINTER. The start and end sequence below uses only common
-# commands (heat, home, level, heat) and was written without knowing what the
-# firmware expects. It does not clean the nozzle and draws no purge line.
-# Watch the first print.
+# The start sequence uses only common commands (heat, home, level, heat) and
+# draws a purge line along the front edge. A first print on an X1C (December
+# 2026) homed and levelled with filament left on the nozzle: the sequence
+# does not clean the nozzle yet, so clean it by hand before a print. Watch
+# the first print.
 technology = "fdm"
 bed_size_x = 256.0
 bed_size_y = 256.0
 max_print_height = 250.0
 nozzle_diameter = 0.4
+printer_model = "Bambu Lab X1 Carbon"
+nozzle_type = "hardened_steel"
+bed_type = "textured_plate"
 flavor = "marlin"
 outer_wall_speed = 60.0
 inner_wall_speed = 100.0
@@ -29,7 +34,17 @@ M104 S150
 G28
 M190 S{bed_temp_first_layer}
 G29
-M109 S{nozzle_temp_first_layer}"""
+M109 S{nozzle_temp_first_layer}
+G90
+M83
+G1 Z5 F1200
+G1 X30 Y1.5 F12000
+G1 Z0.3 F600
+G1 X130 E10 F1200
+G1 Y2.3
+G1 X30 E10
+G1 X20 F12000
+G1 Z1 F600"""
 end_gcode = """
 M104 S0
 M140 S0

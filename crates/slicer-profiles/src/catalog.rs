@@ -8,7 +8,24 @@
 //! profiles of other slicers. None of these printers has run a print from
 //! this program yet.
 
-use crate::{Flavor, Settings};
+use crate::{Flavor, NozzleType, Settings};
+
+/// Two lines of filament along the front edge of the bed, drawn after the
+/// nozzle reached its temperature, so the print starts with filament in
+/// the nozzle. 100 mm long, from X 30 to clear the front left corner; the
+/// nozzle then wipes off sideways without retracting, as the print expects
+/// filament right at the tip.
+pub const PURGE_LINE: &str = "\
+G90
+M83
+G1 Z5 F1200
+G1 X30 Y1.5 F12000
+G1 Z0.3 F600
+G1 X130 E10 F1200
+G1 Y2.3
+G1 X30 E10
+G1 X20 F12000
+G1 Z1 F600";
 
 /// How the filament reaches the nozzle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +184,8 @@ pub const PRINTER_KEYS: &[&str] = &[
     "bed_size_y",
     "max_print_height",
     "nozzle_diameter",
+    "printer_model",
+    "nozzle_type",
     "line_width",
     "min_layer_height",
     "max_layer_height",
@@ -267,11 +286,29 @@ impl Printer {
             start.push_str("G29\n");
         }
         start.push_str("M109 S{nozzle_temp_first_layer}");
+        let bambu = self.vendor == "Bambu Lab";
+        if bambu {
+            start.push('\n');
+            start.push_str(PURGE_LINE);
+        }
+        // As delivered: hardened steel on the X1 models and the H2D,
+        // stainless steel on the others.
+        let nozzle_type = match (bambu, self.model) {
+            (false, _) => NozzleType::None,
+            (true, "X1 Carbon" | "X1E" | "H2D") => NozzleType::HardenedSteel,
+            (true, _) => NozzleType::StainlessSteel,
+        };
         Settings {
             bed_size_x: self.bed[0],
             bed_size_y: self.bed[1],
             max_print_height: self.height,
             nozzle_diameter: nozzle,
+            printer_model: if bambu {
+                self.full_name()
+            } else {
+                String::new()
+            },
+            nozzle_type,
             line_width: hundredths(nozzle * 1.125),
             min_layer_height: hundredths(nozzle * 0.2),
             max_layer_height: hundredths(nozzle * 0.75),
@@ -582,6 +619,11 @@ mod tests {
     fn probing_printers_level_the_bed() {
         let x1c = printer_by_id("bambu-lab-x1-carbon-0.4").unwrap().0;
         assert!(x1c.settings(0.4).start_gcode.contains("G29"));
+        assert!(x1c.settings(0.4).start_gcode.ends_with(PURGE_LINE));
+        assert_eq!(x1c.settings(0.4).printer_model, "Bambu Lab X1 Carbon");
+        assert_eq!(x1c.settings(0.4).nozzle_type, NozzleType::HardenedSteel);
+        let toml = x1c.toml(0.4);
+        assert!(toml.contains("nozzle_type = \"hardened_steel\""), "{toml}");
         let k1 = printer_by_id("creality-k1-0.4").unwrap().0;
         assert!(!k1.settings(0.4).start_gcode.contains("G29"));
         assert_eq!(k1.settings(0.4).flavor, Flavor::Klipper);

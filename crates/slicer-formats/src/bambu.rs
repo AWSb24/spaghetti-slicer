@@ -8,8 +8,12 @@
 //! `Metadata/plate_1_small.png`), referenced as in the project files a
 //! user saved: as the package thumbnail of the 3MF/OPC format, as the
 //! covers of the Bambu Lab relationship types and in
-//! `model_settings.config`. The full settings file is left out. **No file
-//! written here has been loaded on a printer.**
+//! `model_settings.config`. Of the settings only the printer, nozzle, plate
+//! and filaments are written (`Metadata/project_settings.config` and
+//! `Metadata/plate_1.json`), which the printer shows and checks before a
+//! print; without them an X1 Carbon showed an unknown plate and nozzle,
+//! warned that the nozzle does not match and offered no mapping of the
+//! filaments to the AMS.
 
 use crate::threemf::{ThreeMfError, write_binary_package};
 
@@ -44,6 +48,84 @@ pub struct PrintInfo {
     /// ([`layer_filament_ranges`]); empty for the first filament on every
     /// layer.
     pub layer_filaments: Vec<LayerFilaments>,
+    /// The printer the print is sliced for.
+    pub machine: Machine,
+}
+
+/// The printer a print is sliced for, as the description files name it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Machine {
+    /// Maker and model, such as `Bambu Lab X1 Carbon`; empty for none.
+    pub model: String,
+    /// Material of the nozzle as these files name it, such as
+    /// `hardened_steel`; empty for none.
+    pub nozzle_type: String,
+    /// Build plate as these files name it, such as `textured_plate`; empty
+    /// for none.
+    pub bed_type: String,
+}
+
+impl Machine {
+    /// The short identifier of the model, as the printers report it about
+    /// themselves; `None` for models not known here.
+    fn model_id(&self) -> Option<&'static str> {
+        Some(match self.model.as_str() {
+            "Bambu Lab X1 Carbon" => "BL-P001",
+            "Bambu Lab X1" => "BL-P002",
+            "Bambu Lab X1E" => "C13",
+            "Bambu Lab P1P" => "C11",
+            "Bambu Lab P1S" => "C12",
+            "Bambu Lab A1 mini" => "N1",
+            "Bambu Lab A1" => "N2S",
+            _ => return None,
+        })
+    }
+
+    /// The name of the plate in the settings file, such as `Textured PEI
+    /// Plate`; `None` for no or an unknown plate.
+    fn plate_name(&self) -> Option<&'static str> {
+        Some(match self.bed_type.as_str() {
+            "cool_plate" => "Cool Plate",
+            "eng_plate" => "Engineering Plate",
+            "hot_plate" => "High Temp Plate",
+            "textured_plate" => "Textured PEI Plate",
+            _ => return None,
+        })
+    }
+}
+
+/// The identifier of the generic filament of a kind, by which the printer
+/// matches a filament to a spool in the AMS; `None` for kinds not known
+/// here.
+fn filament_id(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "PLA" => "GFL99",
+        "PETG" => "GFG99",
+        _ => return None,
+    })
+}
+
+/// `text` as the content of a JSON string.
+fn json_text(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A JSON list of strings.
+fn json_list<S: AsRef<str>>(items: &[S]) -> String {
+    let items: Vec<String> = items
+        .iter()
+        .map(|item| format!("\"{}\"", json_text(item.as_ref())))
+        .collect();
+    format!("[{}]", items.join(", "))
 }
 
 /// A run of layers that use the same filaments, one
@@ -215,8 +297,11 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
         .filament_list()
         .iter()
         .map(|f| {
+            let tray = filament_id(&f.kind)
+                .map(|id| format!(" tray_info_idx=\"{id}\""))
+                .unwrap_or_default();
             format!(
-                "    <filament id=\"{}\" type=\"{}\" color=\"{}\" used_m=\"{:.2}\" used_g=\"{:.2}\"/>\n",
+                "    <filament id=\"{}\" type=\"{}\" color=\"{}\" used_m=\"{:.2}\" used_g=\"{:.2}\"{tray}/>\n",
                 f.id, f.kind, f.colour, f.used_m, f.used_g
             )
         })
@@ -248,10 +333,17 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
             )
         })
         .collect();
+    let model_id = info
+        .machine
+        .model_id()
+        .map(|id| format!("    <metadata key=\"printer_model_id\" value=\"{id}\"/>\n"))
+        .unwrap_or_default();
     let slice_info = format!(
-        "{XML}<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n    <header_item key=\"X-BBL-Client-Version\" value=\"\"/>\n  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>\n    <metadata key=\"nozzle_diameters\" value=\"{}\"/>\n    <metadata key=\"prediction\" value=\"{:.0}\"/>\n    <metadata key=\"weight\" value=\"{:.2}\"/>\n    <metadata key=\"outside\" value=\"false\"/>\n    <metadata key=\"support_used\" value=\"false\"/>\n{filaments}    <layer_filament_lists>\n{layer_lists}    </layer_filament_lists>\n  </plate>\n</config>\n",
+        "{XML}<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n    <header_item key=\"X-BBL-Client-Version\" value=\"\"/>\n  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>\n{model_id}    <metadata key=\"nozzle_diameters\" value=\"{}\"/>\n    <metadata key=\"prediction\" value=\"{:.0}\"/>\n    <metadata key=\"weight\" value=\"{:.2}\"/>\n    <metadata key=\"outside\" value=\"false\"/>\n    <metadata key=\"support_used\" value=\"false\"/>\n{filaments}    <layer_filament_lists>\n{layer_lists}    </layer_filament_lists>\n  </plate>\n</config>\n",
         info.nozzle_diameter, info.seconds, info.weight_g,
     );
+    let project_settings = project_settings(info);
+    let plate_json = plate_json(info);
     let checksum = md5_hex(gcode.as_bytes());
     let mut parts: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", content_types.as_bytes()),
@@ -265,6 +357,11 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
         ),
         ("Metadata/model_settings.config", model_settings.as_bytes()),
         ("Metadata/slice_info.config", slice_info.as_bytes()),
+        (
+            "Metadata/project_settings.config",
+            project_settings.as_bytes(),
+        ),
+        ("Metadata/plate_1.json", plate_json.as_bytes()),
     ];
     for (name, png) in [(LARGE, &info.thumbnail), (SMALL, &info.thumbnail_small)] {
         if !png.is_empty() {
@@ -272,6 +369,75 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
         }
     }
     write_binary_package(&parts)
+}
+
+/// The filaments by number, counted from 1 up to the highest one used:
+/// kind, colour and identifier of each; numbers the print does not use
+/// repeat the first filament.
+fn filament_columns(info: &PrintInfo) -> [Vec<String>; 3] {
+    let list = info.filament_list();
+    let highest = list.iter().map(|f| f.id).max().unwrap_or(1);
+    let mut columns = [Vec::new(), Vec::new(), Vec::new()];
+    for id in 1..=highest {
+        let f = list.iter().find(|f| f.id == id).unwrap_or(&list[0]);
+        columns[0].push(f.kind.clone());
+        columns[1].push(f.colour.clone());
+        columns[2].push(filament_id(&f.kind).unwrap_or_default().to_owned());
+    }
+    columns
+}
+
+/// `Metadata/project_settings.config`: the settings the printer reads, as
+/// JSON in the names and form of the files a user saved, every value
+/// text, those of the nozzle and the filaments as lists.
+fn project_settings(info: &PrintInfo) -> String {
+    let [kinds, colours, ids] = filament_columns(info);
+    let machine = &info.machine;
+    let mut lines = vec![format!(
+        "    \"nozzle_diameter\": {}",
+        json_list(&[info.nozzle_diameter.to_string()])
+    )];
+    if !machine.model.is_empty() {
+        lines.push(format!(
+            "    \"printer_model\": \"{}\"",
+            json_text(&machine.model)
+        ));
+    }
+    if !machine.nozzle_type.is_empty() {
+        lines.push(format!(
+            "    \"nozzle_type\": {}",
+            json_list(&[&machine.nozzle_type])
+        ));
+    }
+    if let Some(plate) = machine.plate_name() {
+        lines.push(format!("    \"curr_bed_type\": \"{plate}\""));
+    }
+    lines.push(format!("    \"filament_type\": {}", json_list(&kinds)));
+    lines.push(format!("    \"filament_colour\": {}", json_list(&colours)));
+    lines.push(format!("    \"filament_ids\": {}", json_list(&ids)));
+    format!("{{\n{}\n}}\n", lines.join(",\n"))
+}
+
+/// `Metadata/plate_1.json`: plate, nozzle and filaments of the plate.
+fn plate_json(info: &PrintInfo) -> String {
+    let [_, colours, ids] = filament_columns(info);
+    let first = info
+        .layer_filaments
+        .first()
+        .and_then(|run| run.filaments.first())
+        .copied()
+        .unwrap_or(0);
+    let bed = if info.machine.plate_name().is_some() {
+        info.machine.bed_type.as_str()
+    } else {
+        ""
+    };
+    format!(
+        "{{\"bed_type\": \"{bed}\", \"filament_colors\": {}, \"filament_ids\": {}, \"first_extruder\": {first}, \"is_seq_print\": false, \"nozzle_diameter\": {}, \"version\": 2}}\n",
+        json_list(&colours),
+        json_list(&ids),
+        info.nozzle_diameter
+    )
 }
 
 #[cfg(test)]
@@ -328,7 +494,7 @@ mod tests {
         assert!(info.contains("key=\"weight\" value=\"3.46\""), "{info}");
         assert!(info.contains("layer_ranges=\"0 99\""), "{info}");
         assert!(
-            info.contains("<filament id=\"1\" type=\"PLA\" color=\"#FFFFFF\" used_m=\"1.20\" used_g=\"3.46\"/>"),
+            info.contains("<filament id=\"1\" type=\"PLA\" color=\"#FFFFFF\" used_m=\"1.20\" used_g=\"3.46\" tray_info_idx=\"GFL99\"/>"),
             "{info}"
         );
         assert!(read("Metadata/model_settings.config").contains("Metadata/plate_1.gcode"));
@@ -363,8 +529,84 @@ mod tests {
             .unwrap()
             .read_to_string(&mut text)
             .unwrap();
-        assert!(text.contains("    <filament id=\"1\" type=\"PLA\" color=\"#FF8000\" used_m=\"1.50\" used_g=\"4.50\"/>\n    <filament id=\"3\" type=\"PETG\" color=\"#202020\" used_m=\"0.25\" used_g=\"0.75\"/>\n    <layer_filament_lists>"), "{text}");
+        assert!(text.contains("    <filament id=\"1\" type=\"PLA\" color=\"#FF8000\" used_m=\"1.50\" used_g=\"4.50\" tray_info_idx=\"GFL99\"/>\n    <filament id=\"3\" type=\"PETG\" color=\"#202020\" used_m=\"0.25\" used_g=\"0.75\" tray_info_idx=\"GFG99\"/>\n    <layer_filament_lists>"), "{text}");
         assert_eq!(text.matches("<filament ").count(), 2);
+    }
+
+    #[test]
+    fn container_names_printer_nozzle_plate_and_filaments() {
+        let filament = |id: u32, kind: &str, colour: &str| Filament {
+            id,
+            kind: kind.to_owned(),
+            colour: colour.to_owned(),
+            used_m: 1.0,
+            used_g: 3.0,
+        };
+        let info = PrintInfo {
+            nozzle_diameter: 0.4,
+            filaments: vec![filament(1, "PLA", "#FF8000"), filament(4, "TPU", "#202020")],
+            layer_filaments: vec![LayerFilaments {
+                filaments: vec![3],
+                first: 0,
+                last: 9,
+            }],
+            machine: Machine {
+                model: "Bambu Lab X1 Carbon".to_owned(),
+                nozzle_type: "hardened_steel".to_owned(),
+                bed_type: "textured_plate".to_owned(),
+            },
+            ..PrintInfo::default()
+        };
+        let bytes = write_gcode_3mf("G28\n", &info).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut read = |name: &str| {
+            let mut text = String::new();
+            archive
+                .by_name(name)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            text
+        };
+        let slice_info = read("Metadata/slice_info.config");
+        assert!(
+            slice_info.contains("<metadata key=\"printer_model_id\" value=\"BL-P001\"/>"),
+            "{slice_info}"
+        );
+        // A kind without a known identifier gets none.
+        assert!(slice_info.contains("used_g=\"3.00\"/>"), "{slice_info}");
+        let settings = read("Metadata/project_settings.config");
+        for line in [
+            "\"printer_model\": \"Bambu Lab X1 Carbon\"",
+            "\"nozzle_diameter\": [\"0.4\"]",
+            "\"nozzle_type\": [\"hardened_steel\"]",
+            "\"curr_bed_type\": \"Textured PEI Plate\"",
+            // Filaments 2 and 3 are unused and repeat the first.
+            "\"filament_type\": [\"PLA\", \"PLA\", \"PLA\", \"TPU\"]",
+            "\"filament_ids\": [\"GFL99\", \"GFL99\", \"GFL99\", \"\"]",
+        ] {
+            assert!(settings.contains(line), "{line} in {settings}");
+        }
+        let plate = read("Metadata/plate_1.json");
+        assert!(
+            plate.starts_with("{\"bed_type\": \"textured_plate\""),
+            "{plate}"
+        );
+        assert!(plate.contains("\"first_extruder\": 3"), "{plate}");
+        assert!(plate.contains("\"nozzle_diameter\": 0.4"), "{plate}");
+
+        // Without a printer only the nozzle and the filaments are named.
+        let bare = write_gcode_3mf("G28\n", &PrintInfo::default()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bare)).unwrap();
+        let mut settings = String::new();
+        archive
+            .by_name("Metadata/project_settings.config")
+            .unwrap()
+            .read_to_string(&mut settings)
+            .unwrap();
+        assert!(!settings.contains("printer_model"), "{settings}");
+        assert!(!settings.contains("curr_bed_type"), "{settings}");
+        assert_eq!(json_text("a\"b\\c\n"), "a\\\"b\\\\c\\u000a");
     }
 
     #[test]

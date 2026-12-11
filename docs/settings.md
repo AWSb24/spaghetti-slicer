@@ -11,6 +11,9 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `bed_size_y` | 220 | mm | 10 to 2000 | Printable bed depth (Y). |
 | `max_print_height` | 250 | mm | 1 to 2000 | Maximum print height (Z). |
 | `nozzle_diameter` | 0.4 | mm | 0.1 to 2 | Nozzle diameter. |
+| `printer_model` |  |  | any text, empty for none | Maker and model of the printer, such as `Bambu Lab X1 Carbon`; empty for none. Only written to the `.gcode.3mf` container, where a Bambu Lab printer checks it. |
+| `nozzle_type` | none |  | `none`, `stainless_steel`, `hardened_steel` | Material of the nozzle. Only written to the `.gcode.3mf` container, where a Bambu Lab printer compares it with its own nozzle. |
+| `bed_type` | none |  | `none`, `cool_plate`, `eng_plate`, `hot_plate`, `textured_plate` | Build plate the print is sliced for. Only written to the `.gcode.3mf` container, where a Bambu Lab printer shows it. |
 | `flavor` | marlin |  | `marlin`, `klipper` | G-code dialect. |
 | `extrusion_mode` | relative |  | `relative`, `absolute` | Whether extrusion amounts in the G-code are relative or absolute. |
 | `arc_fitting` | false |  | `true`, `false` | Whether runs of short extrusion moves that lie on a circle are written as one arc (`G2` clockwise, `G3` counter-clockwise) instead of many straight `G1` lines: smaller files and smoother curves. Klipper needs `[gcode_arcs]` in `printer.cfg` for it. |

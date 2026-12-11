@@ -983,6 +983,7 @@ fn slice(
             thumbnail_small: pictures.next().unwrap_or_default(),
             filaments: slicer_gcode::filaments(&result.stats, &settings),
             layer_filaments: result.stats.layer_filaments.clone(),
+            machine: slicer_gcode::machine(&settings),
         };
         slicer_formats::write_gcode_3mf(&result.gcode, &info).map_err(|e| e.diagnostic())?
     } else {

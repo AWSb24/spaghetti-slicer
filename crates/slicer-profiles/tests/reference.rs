@@ -80,6 +80,11 @@ fn settings_reference_is_current() {
                 "support_interface_pattern" => "`lines`, `concentric`, `grid`".to_string(),
                 "ironing_type" => "`top`, `all`".to_string(),
                 "extrusion_mode" => "`relative`, `absolute`".to_string(),
+                "nozzle_type" => "`none`, `stainless_steel`, `hardened_steel`".to_string(),
+                "bed_type" => {
+                    "`none`, `cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`".to_string()
+                }
+                "printer_model" => "any text, empty for none".to_string(),
                 "fan_off_layers" => "0 or more".to_string(),
                 "supports"
                 | "adaptive_layers"

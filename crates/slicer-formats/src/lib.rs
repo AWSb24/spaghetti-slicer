@@ -8,7 +8,7 @@ pub mod stl;
 pub mod threemf;
 
 pub use bambu::{
-    Filament, LayerFilaments, PLATE_THUMBNAIL_SIZE, PLATE_THUMBNAIL_SMALL_SIZE, PrintInfo,
+    Filament, LayerFilaments, Machine, PLATE_THUMBNAIL_SIZE, PLATE_THUMBNAIL_SMALL_SIZE, PrintInfo,
     layer_filament_ranges, write_gcode_3mf,
 };
 pub use project::{

@@ -186,6 +186,36 @@ pub enum ExtrusionMode {
     Absolute,
 }
 
+/// Material of the nozzle, as a sliced project file for Bambu Lab printers
+/// names it; the printer compares it with the nozzle it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NozzleType {
+    /// Not stated.
+    None,
+    /// Stainless steel.
+    StainlessSteel,
+    /// Hardened steel.
+    HardenedSteel,
+}
+
+/// Build plate of a Bambu Lab printer, as a sliced project file for these
+/// printers names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BedType {
+    /// Not stated.
+    None,
+    /// Cool Plate.
+    CoolPlate,
+    /// Engineering Plate.
+    EngPlate,
+    /// High Temp Plate.
+    HotPlate,
+    /// Textured PEI Plate.
+    TexturedPlate,
+}
+
 /// All settings that influence slicing. Lengths in mm, speeds in mm/s,
 /// temperatures in °C.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,6 +233,16 @@ pub struct Settings {
     pub max_print_height: f64,
     /// Nozzle diameter.
     pub nozzle_diameter: f64,
+    /// Maker and model of the printer, such as `Bambu Lab X1 Carbon`;
+    /// empty for none. Only written to the `.gcode.3mf` container, where a
+    /// Bambu Lab printer checks it.
+    pub printer_model: String,
+    /// Material of the nozzle. Only written to the `.gcode.3mf` container,
+    /// where a Bambu Lab printer compares it with its own nozzle.
+    pub nozzle_type: NozzleType,
+    /// Build plate the print is sliced for. Only written to the
+    /// `.gcode.3mf` container, where a Bambu Lab printer shows it.
+    pub bed_type: BedType,
     /// G-code dialect.
     pub flavor: Flavor,
     /// Whether extrusion amounts in the G-code are relative or absolute.
@@ -965,6 +1005,9 @@ impl Default for Settings {
             bed_size_y: 220.0,
             max_print_height: 250.0,
             nozzle_diameter: 0.4,
+            printer_model: String::new(),
+            nozzle_type: NozzleType::None,
+            bed_type: BedType::None,
             flavor: Flavor::Marlin,
             extrusion_mode: ExtrusionMode::Relative,
             arc_fitting: false,

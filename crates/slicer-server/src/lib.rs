@@ -165,6 +165,11 @@ impl Config {
     }
 }
 
+/// Text as [`Job::save`] stores it; empty if it is missing.
+fn stored_text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
 /// A filament as [`Job::save`] stores it; `None` if it cannot be read.
 fn stored_filament(value: &Value) -> Option<slicer_formats::Filament> {
     Some(slicer_formats::Filament {
@@ -315,6 +320,11 @@ impl Job {
                     "first": run.first,
                     "last": run.last,
                 })).collect::<Vec<_>>(),
+                "machine": {
+                    "model": info.machine.model,
+                    "nozzle_type": info.machine.nozzle_type,
+                    "bed_type": info.machine.bed_type,
+                },
             })
         });
         let record = json!({
@@ -370,6 +380,12 @@ impl Job {
                     .as_array()
                     .map(|list| list.iter().filter_map(stored_layer_filaments).collect())
                     .unwrap_or_default(),
+                // Jobs of older versions have none: no printer named.
+                machine: slicer_formats::Machine {
+                    model: stored_text(&info["machine"]["model"]),
+                    nozzle_type: stored_text(&info["machine"]["nozzle_type"]),
+                    bed_type: stored_text(&info["machine"]["bed_type"]),
+                },
             };
             (Some(Arc::new(gcode)), Some(info))
         } else {
@@ -997,6 +1013,7 @@ fn slice(
         thumbnail_small: pictures.next().unwrap_or_default(),
         filaments: slicer_gcode::filaments(&output.stats, settings),
         layer_filaments: output.stats.layer_filaments.clone(),
+        machine: slicer_gcode::machine(settings),
     };
     Ok((output, warnings, info))
 }

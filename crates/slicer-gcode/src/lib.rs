@@ -133,6 +133,25 @@ pub fn filaments(stats: &Stats, settings: &Settings) -> Vec<slicer_formats::Fila
         .collect()
 }
 
+/// The printer of a print for the description files of a `.gcode.3mf`
+/// container ([`slicer_formats::PrintInfo::machine`]), from
+/// `printer_model`, `nozzle_type` and `bed_type`.
+pub fn machine(settings: &Settings) -> slicer_formats::Machine {
+    let values = settings.values();
+    let named = |key: &str| {
+        values
+            .get(key)
+            .filter(|value| value.as_str() != "none")
+            .cloned()
+            .unwrap_or_default()
+    };
+    slicer_formats::Machine {
+        model: settings.printer_model.clone(),
+        nozzle_type: named("nozzle_type"),
+        bed_type: named("bed_type"),
+    }
+}
+
 /// Generated G-code with its statistics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Output {
