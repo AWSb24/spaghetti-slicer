@@ -21,7 +21,7 @@ use eframe::egui_glow::{self, ShaderVersion};
 use eframe::glow::{self, HasContext};
 use slicer_fdm::{Layer, Path, PathKind, Toolpaths};
 use slicer_ui::camera::{Mat4, OrbitCamera, multiply, ray_plane_z, transform_point};
-use slicer_ui::plate::{Model, Placement, bounds_2d, placed_outline};
+use slicer_ui::plate::{Model, Placement, bounds_2d, cut_normal, placed_outline};
 use slicer_ui::scene::{
     INDICES_PER_SEGMENT, Lines, Strands, Triangles, bed_grid, bed_plate, mesh_triangles,
     model_matrix, pick, toolpath_strands,
@@ -64,7 +64,7 @@ pub struct Scene<'a> {
     pub lift: Option<usize>,
     /// Draw the plane a model is about to be cut with: model index and
     /// height above the bed in millimetres.
-    pub cut: Option<(usize, f64)>,
+    pub cut: Option<(usize, f64, [f64; 2])>,
 }
 
 /// How far from a handle, in pixels, a press still grabs it.
@@ -729,10 +729,17 @@ impl View3d {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
         }
-        if let Some((index, height)) = scene.cut
+        if let Some((index, height, tilt)) = scene.cut
             && let Some((model, placement, ..)) = scene.models.get(index)
             && let Some((lo, hi)) = bounds_2d(placed_outline(model, placement))
         {
+            // The plane through the model's middle at `height`.
+            let n = cut_normal(tilt);
+            let c = placement.center;
+            let at = |p: [f64; 2]| {
+                let z = height - (n[0] * (p[0] - c[0]) + n[1] * (p[1] - c[1])) / n[2];
+                project([p[0], p[1], z])
+            };
             let m = 6.0;
             let corners: Vec<Pos2> = [
                 [lo[0] - m, lo[1] - m],
@@ -740,8 +747,8 @@ impl View3d {
                 [hi[0] + m, hi[1] + m],
                 [lo[0] - m, hi[1] + m],
             ]
-            .iter()
-            .filter_map(|p| project([p[0], p[1], height]))
+            .into_iter()
+            .filter_map(at)
             .collect();
             if corners.len() == 4 {
                 painter.add(Shape::convex_polygon(

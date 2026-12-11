@@ -104,13 +104,19 @@ struct Sliced {
     gcode: GcodeIndex,
 }
 
+/// The steepest tilt of a cutting plane in degrees.
+const CUT_TILT: f64 = 70.0;
+
 /// The open cut dialog.
 #[derive(Debug, Clone, Copy)]
 struct CutDialog {
     /// The model to cut.
     index: usize,
-    /// Height of the cut above the bed in millimetres.
+    /// Height of the cut above the bed in millimetres, in the model's
+    /// middle.
     height: f64,
+    /// Tilt of the cutting plane around X and Y of the bed in degrees.
+    tilt: [f64; 2],
     /// Keep the part below and the part above.
     keep: [bool; 2],
     /// Turn the upper part upside down.
@@ -1060,6 +1066,7 @@ impl App {
             self.cut = Some(CutDialog {
                 index,
                 height: item.model.size[2] * item.placement.scale / 2.0,
+                tilt: [0.0, 0.0],
                 keep: [true, true],
                 flip: false,
             });
@@ -1097,6 +1104,16 @@ impl App {
                             .max_decimals(2),
                     );
                 });
+                for (axis, name) in ["Tilt X", "Tilt Y"].into_iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        ui.add(
+                            egui::Slider::new(&mut dialog.tilt[axis], -CUT_TILT..=CUT_TILT)
+                                .suffix("°")
+                                .max_decimals(1),
+                        );
+                    });
+                }
                 ui.checkbox(&mut dialog.keep[1], "Keep upper part");
                 ui.add_enabled(
                     dialog.keep[1],
@@ -1121,6 +1138,7 @@ impl App {
             if self.plate.cut(
                 dialog.index,
                 dialog.height,
+                dialog.tilt,
                 dialog.keep,
                 dialog.flip,
                 &settings,
@@ -3089,7 +3107,7 @@ impl App {
             cut: self
                 .cut
                 .filter(|_| self.tab == Tab::Plate)
-                .map(|c| (c.index, c.height)),
+                .map(|c| (c.index, c.height, c.tilt)),
         };
         let (event, response) = self.view3d.show(ui, &scene);
         if self.face_mode {

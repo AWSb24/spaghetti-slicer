@@ -287,6 +287,15 @@ fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     (len > 1e-12).then(|| v.map(|x| x / len))
 }
 
+/// The upward normal of a cutting plane tipped by `tilt[0]` degrees
+/// around X and then `tilt[1]` degrees around Y of the bed, the way
+/// [`Model::tilted`] tips a model.
+pub fn cut_normal(tilt: [f64; 2]) -> [f64; 3] {
+    let (sa, ca) = tilt[0].to_radians().sin_cos();
+    let (sb, cb) = tilt[1].to_radians().sin_cos();
+    [sb * ca, -sa, cb * ca]
+}
+
 /// Outward unit normal of triangle `index` of `mesh`.
 pub fn face_normal(mesh: &Mesh, index: usize) -> Option<[f64; 3]> {
     let t = mesh.triangles.get(index)?;
@@ -1067,18 +1076,21 @@ impl Plate {
         usage
     }
 
-    /// Cuts model `index` at `height` millimetres above the bed. `keep`
+    /// Cuts model `index` at `height` millimetres above the bed, through
+    /// the plane tipped by `tilt` degrees around X and then Y of the bed
+    /// (see [`cut_normal`]) through the model's middle at that height. `keep`
     /// says whether the part below and the part above stay. The lower part
     /// stays where it was; the upper part, turned upside down if
     /// `flip_upper`, goes beside it (right, or left at the bed edge), or
     /// in its place if the lower part is not kept. The kept part is
     /// selected. Returns false and changes nothing if no part with volume
-    /// is kept. The upper part already stands on its cut face; `flip_upper`
+    /// is kept. The upper part is set on its cut face; `flip_upper`
     /// turns it upside down, for a top that is flat.
     pub fn cut(
         &mut self,
         index: usize,
         height: f64,
+        tilt: [f64; 2],
         keep: [bool; 2],
         flip_upper: bool,
         settings: &Settings,
@@ -1087,7 +1099,39 @@ impl Plate {
             return false;
         };
         let placement = item.placement;
-        let parts = item.model.mesh.cut(height / placement.scale);
+        let tilted = tilt != [0.0, 0.0];
+        // The plane's normal in the model's own directions.
+        let normal = apply(
+            rotation_z(-placement.rotation_deg.to_radians()),
+            cut_normal(tilt),
+        );
+        let level = height / placement.scale;
+        let parts = if tilted {
+            // Turn the plane level around its point in the model's middle,
+            // cut there, and turn the parts back.
+            let Some((lo, hi)) = item.model.mesh.bounds() else {
+                return false;
+            };
+            let pivot = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, level];
+            let flat = rotation_onto(normal, [0.0, 0.0, 1.0]);
+            let back = [0, 1, 2].map(|r| [0, 1, 2].map(|c| flat[c][r]));
+            let around = |m: Mat3, v: [f64; 3]| {
+                let d = apply(m, [0, 1, 2].map(|k| v[k] - pivot[k]));
+                [0, 1, 2].map(|k| d[k] + pivot[k])
+            };
+            let mut mesh = item.model.mesh.clone();
+            for v in &mut mesh.vertices {
+                *v = around(flat, *v);
+            }
+            mesh.cut(level).map(|mut part| {
+                for v in &mut part.vertices {
+                    *v = around(back, *v);
+                }
+                part
+            })
+        } else {
+            item.model.mesh.cut(level)
+        };
         // Each part with where its middle lies on the bed.
         let [lower, upper] = [0, 1].map(|side| {
             let mesh = &parts[side];
@@ -1097,8 +1141,15 @@ impl Plate {
             }
             let name = format!("{} ({})", item.model.name, ["bottom", "top"][side]);
             let mut model = Model::from_mesh(name, mesh.clone()).ok()?;
-            if side == 1 && flip_upper {
-                model = model.laid_on([0.0, 0.0, 1.0]);
+            if side == 1 && (flip_upper || tilted) {
+                // On the cut face, which faces against the normal, or on
+                // the other side.
+                let down = if flip_upper {
+                    normal
+                } else {
+                    normal.map(|c| -c)
+                };
+                model = model.laid_on(down);
             }
             let offset = placement.turn([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]);
             let mut at = placement;
@@ -1523,7 +1574,7 @@ mod tests {
         let item = plate.items[1].clone();
         plate.add_copy(&item, &settings);
         assert_eq!(plate.items[2].overrides, own);
-        assert!(plate.cut(2, 5.0, [true, true], false, &settings));
+        assert!(plate.cut(2, 5.0, [0.0, 0.0], [true, true], false, &settings));
         assert_eq!(plate.items[2].overrides, own);
         assert_eq!(plate.items[3].overrides, own);
 
@@ -1664,6 +1715,48 @@ mod tests {
     }
 
     #[test]
+    fn tilted_cuts_split_a_model_along_the_slope() {
+        let settings = Settings::default();
+        let mut plate = Plate::default();
+        plate.add(cube_model(20.0, 20.0, 20.0), &settings);
+        let volume = plate.items[0].model.mesh.volume();
+        // 45° around Y through the middle: two wedges of half the cube,
+        // each closed and set on its cut face or its old bottom.
+        assert!(plate.cut(0, 10.0, [0.0, 45.0], [true, true], false, &settings));
+        let [lower, upper] = [&plate.items[0], &plate.items[1]];
+        for part in [lower, upper] {
+            assert!((part.model.mesh.volume() - volume / 2.0).abs() < 1e-6 * volume);
+            assert!(part.model.mesh.signed_volume() > 0.0);
+        }
+        // The lower part keeps its 20 mm square foot and stands 20 mm
+        // tall at one side; the upper one lies on its slanted cut face,
+        // 20 * sqrt(2) long.
+        assert!(
+            (lower.model.size[0] - 20.0).abs() < 1e-6,
+            "{:?}",
+            lower.model.size
+        );
+        assert!(
+            (lower.model.size[2] - 20.0).abs() < 1e-6,
+            "{:?}",
+            lower.model.size
+        );
+        let long = 20.0 * 2f64.sqrt();
+        assert!(
+            upper.model.size.iter().any(|s| (s - long).abs() < 1e-6),
+            "{:?}",
+            upper.model.size
+        );
+        assert!(
+            (upper.model.size[2] - long / 2.0).abs() < 1e-6,
+            "{:?}",
+            upper.model.size
+        );
+        // Straight cuts stay as they were.
+        assert_eq!(cut_normal([0.0, 0.0]), [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
     fn cutting_keeps_parts_beside_each_other() {
         let settings = Settings::default();
         let mut plate = Plate::default();
@@ -1671,7 +1764,7 @@ mod tests {
         plate.items[0].placement.scale = 2.0;
         let serial = plate.serial;
         // 6 mm of the 20 mm tall (scaled) cube below, 14 mm above.
-        assert!(plate.cut(0, 6.0, [true, true], true, &settings));
+        assert!(plate.cut(0, 6.0, [0.0, 0.0], [true, true], true, &settings));
         assert!(plate.serial > serial);
         assert_eq!(plate.items.len(), 2);
         let [lower, upper] = [&plate.items[0], &plate.items[1]];
@@ -1690,11 +1783,11 @@ mod tests {
         // Keeping only the top, it takes the place of the model.
         let mut plate = Plate::default();
         plate.add(cube_model(20.0, 10.0, 10.0), &settings);
-        assert!(plate.cut(0, 4.0, [false, true], false, &settings));
+        assert!(plate.cut(0, 4.0, [0.0, 0.0], [false, true], false, &settings));
         assert_eq!(plate.items.len(), 1);
         assert!((plate.items[0].model.size[2] - 6.0).abs() < 1e-3);
         // Above the model nothing is left on top: nothing changes.
-        assert!(!plate.cut(0, 50.0, [false, true], false, &settings));
+        assert!(!plate.cut(0, 50.0, [0.0, 0.0], [false, true], false, &settings));
         assert_eq!(plate.items.len(), 1);
     }
 
