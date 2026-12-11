@@ -221,6 +221,9 @@ pub struct App {
     /// The settings to slice with, rebuilt every frame.
     current: Result<Settings, Diagnostic>,
     job: Option<SliceJob>,
+    /// The plates still to slice after the running job, for "Slice all
+    /// plates".
+    queue: Vec<usize>,
     sliced: Option<Sliced>,
     /// The project file last opened or saved; Ctrl+S writes there without
     /// asking again.
@@ -310,6 +313,7 @@ impl App {
             base,
             overrides: String::new(),
             job: None,
+            queue: Vec::new(),
             sliced: None,
             project_path: None,
             layer: 0,
@@ -688,7 +692,42 @@ impl App {
         self.job = Some(SliceJob::start(request, move || ctx.request_repaint()));
     }
 
-    fn poll_job(&mut self) {
+    /// Slices every plate with models, one after the other, beginning with
+    /// the first; plates whose slice is current are kept.
+    fn slice_all(&mut self, ctx: &egui::Context) {
+        self.queue = (self
+            .plates
+            .model_counts(&self.plate)
+            .into_iter()
+            .enumerate())
+        .filter(|&(_, count)| count > 0)
+        .map(|(index, _)| index)
+        .rev()
+        .collect();
+        self.slice_next(ctx);
+    }
+
+    /// Shows the next plate of the queue that needs slicing and starts it;
+    /// plates that cannot be sliced are named and passed over.
+    fn slice_next(&mut self, ctx: &egui::Context) {
+        while let Some(index) = self.queue.pop() {
+            self.show_plate(index);
+            if self.slice_is_current() {
+                continue;
+            }
+            if let Some(blocker) = self.slice_blocker() {
+                self.note(
+                    Level::Warning,
+                    format!("Plate {} not sliced: {blocker}", index + 1),
+                );
+                continue;
+            }
+            self.start_slice(ctx);
+            return;
+        }
+    }
+
+    fn poll_job(&mut self, ctx: &egui::Context) {
         let Some(outcome) = self.job.as_ref().and_then(SliceJob::try_result) else {
             return;
         };
@@ -720,11 +759,16 @@ impl App {
                     self.tab = Tab::Preview;
                     self.upload_paths();
                 }
+                self.slice_next(ctx);
             }
             Err(error) if error.code == "slicing.cancelled" => {
+                self.queue.clear();
                 self.note(Level::Info, "Slicing cancelled");
             }
-            Err(error) => self.notes.push(Note::from(&error)),
+            Err(error) => {
+                self.queue.clear();
+                self.notes.push(Note::from(&error));
+            }
         }
     }
 
@@ -2062,6 +2106,13 @@ impl App {
             } else {
                 let (step, fraction) = job.progress();
                 progress_bar(ui, step, fraction, job.elapsed().as_secs_f64());
+                if !self.queue.is_empty() {
+                    ui.label(format!(
+                        "Plate {}, {} more",
+                        self.plates.current() + 1,
+                        self.queue.len()
+                    ));
+                }
             }
             return;
         }
@@ -2088,8 +2139,24 @@ impl App {
         } else {
             "Slice plate".to_owned()
         };
-        let slice = pill(ui, &label, !current, blocker.is_none());
-        if slice.main.clicked() || slice.chevron.clicked() {
+        let several = self.plates.count() > 1;
+        let slice = pill(ui, &label, !current, blocker.is_none() || several);
+        if slice.main.clicked() && blocker.is_none() {
+            self.start_slice(ui.ctx());
+        }
+        if several {
+            egui::Popup::menu(&slice.chevron).show(|ui| {
+                if ui
+                    .add_enabled(blocker.is_none(), egui::Button::new(&label))
+                    .clicked()
+                {
+                    self.start_slice(ui.ctx());
+                }
+                if ui.button("Slice all plates").clicked() {
+                    self.slice_all(ui.ctx());
+                }
+            });
+        } else if slice.chevron.clicked() && blocker.is_none() {
             self.start_slice(ui.ctx());
         }
         if let Some(text) = blocker {
@@ -2600,6 +2667,7 @@ impl App {
             return;
         }
         if self.job.take().is_some() {
+            self.queue.clear();
             self.note(Level::Info, "Slicing cancelled");
         }
         self.cut = None;
@@ -3307,7 +3375,7 @@ impl eframe::App for App {
             theme::apply(&ctx);
             self.themed = true;
         }
-        self.poll_job();
+        self.poll_job(&ctx);
         self.handle_dropped_files(&ctx);
         self.current = self.editor.build(&self.base, &self.common, &self.overrides);
         self.shortcuts(&ctx);
