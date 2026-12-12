@@ -17,7 +17,7 @@
 
 use slicer_core::polygon::{self, distance, sin_cos_degrees};
 use slicer_core::{Contour, Point, Shapes, parallel_map};
-use slicer_profiles::Settings;
+use slicer_profiles::{Settings, SupportStyle};
 
 use crate::{MIN_SUPPORT_AREA, tidy_support};
 
@@ -71,6 +71,11 @@ const MAX_RADIUS: f64 = 10.0;
 /// the grid points get contact points too. Just above the half diagonal of
 /// a grid cell, so that every overhang is reached.
 const SAMPLE_REACH: f64 = 0.71;
+
+/// Rounds of smoothing that bend organic branches (`support_style =
+/// organic`): every round moves each branch half-way to the middle between
+/// where it comes from above and where it goes below.
+const ORGANIC_ROUNDS: usize = 100;
 
 /// Extra distance by which a branch is pushed out of the space kept free
 /// around the model, in millimetres, so that clipping does not nibble at it.
@@ -554,7 +559,63 @@ fn branches(
         layers[index].clone_from(&nodes);
     }
     taper_lone(&mut layers, cut_heights, tip, thickest);
+    if settings.support_style == SupportStyle::Organic {
+        smooth(&mut layers, &outlines);
+    }
     layers
+}
+
+/// Bends the branches smoothly: every branch between its tip and where it
+/// stands moves, round after round, half-way to the middle between the
+/// branches it continues above and the one continuing it below, unless
+/// that brings it closer to the model than its radius. Tips and feet stay.
+fn smooth(layers: &mut [Vec<Node>], outlines: &[Outline]) {
+    let count = layers.len();
+    // For every branch the one continuing it on the layer below.
+    let mut below: Vec<Vec<Option<usize>>> = layers.iter().map(|l| vec![None; l.len()]).collect();
+    for index in 1..count {
+        for (m, node) in layers[index - 1].iter().enumerate() {
+            for &k in &node.from {
+                below[index][k] = Some(m);
+            }
+        }
+    }
+    for _ in 0..ORGANIC_ROUNDS {
+        let moved: Vec<Vec<Point>> = (0..count)
+            .map(|index| {
+                (layers[index].iter().enumerate())
+                    .map(|(k, node)| {
+                        let Some(m) = below[index][k] else {
+                            return node.at;
+                        };
+                        if node.from.is_empty() {
+                            return node.at;
+                        }
+                        let above = &layers[index + 1];
+                        let n = node.from.len() as f64;
+                        let up = node.from.iter().fold([0.0, 0.0], |s, &j| {
+                            [s[0] + above[j].at[0] / n, s[1] + above[j].at[1] / n]
+                        });
+                        let down = layers[index - 1][m].at;
+                        let middle = [0.5 * (up[0] + down[0]), 0.5 * (up[1] + down[1])];
+                        let to = [
+                            0.5 * (node.at[0] + middle[0]),
+                            0.5 * (node.at[1] + middle[1]),
+                        ];
+                        match outlines[index].escape(to, node.radius) {
+                            Some(p) if distance(p, to) < 1e-9 => to,
+                            _ => node.at,
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        for (layer, points) in layers.iter_mut().zip(moved) {
+            for (node, at) in layer.iter_mut().zip(points) {
+                node.at = at;
+            }
+        }
+    }
 }
 
 /// Thickens the branches that run from their tip down to where they stand
@@ -741,6 +802,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn organic_branches_bend_smoothly() {
+        // The narrow block of `branches_get_out_of_the_way_early`.
+        let block = |i: usize| {
+            if i <= 30 {
+                rect(13.0, 0.0, 17.0, 10.0)
+            } else {
+                Vec::new()
+            }
+        };
+        // How sharply the branches bend: the change of their step from one
+        // layer to the next, over all branches that continue a single one.
+        let bends = |style: SupportStyle| {
+            let settings = Settings {
+                support_style: style,
+                ..Settings::default()
+            };
+            let (branches, keep_out, _) = grow_with(block, &settings);
+            let mut total = 0.0;
+            for index in 1..46 {
+                for node in branches[index].iter().filter(|n| n.from.len() == 1) {
+                    let above = &branches[index + 1][node.from[0]];
+                    let Some(below) = branches[index - 1].iter().find(|n| {
+                        n.from.len() == 1 && std::ptr::eq(&branches[index][n.from[0]], node)
+                    }) else {
+                        continue;
+                    };
+                    let step = |a: Point, b: Point| [b[0] - a[0], b[1] - a[1]];
+                    let (s1, s2) = (step(above.at, node.at), step(node.at, below.at));
+                    total += distance(s1, s2);
+                }
+                // Still clear of the model.
+                let outline = Outline::new(&keep_out[index]);
+                for node in &branches[index] {
+                    let (inside, near) = outline.nearest(node.at);
+                    assert!(!inside, "layer {index}: {:?}", node.at);
+                    assert!(
+                        near.is_none_or(|(_, d)| d >= node.radius - crate::SUPPORT_RESOLUTION),
+                        "layer {index}"
+                    );
+                }
+            }
+            let load: f64 = branches[0].iter().map(|n| n.load).sum();
+            (total, load)
+        };
+        let (sharp, load) = bends(SupportStyle::Tree);
+        let (smooth, organic_load) = bends(SupportStyle::Organic);
+        assert!(smooth < 0.5 * sharp, "{smooth} {sharp}");
+        assert!((load - organic_load).abs() < 1e-6);
     }
 
     #[test]

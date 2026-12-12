@@ -3074,7 +3074,9 @@ fn support_areas(
     }
     let mut areas = match settings.support_style {
         SupportStyle::Normal => column_areas(&starts, &model, &keep_out),
-        SupportStyle::Tree => tree::areas(&starts, &keep_out, blockers, cut_heights, settings),
+        SupportStyle::Tree | SupportStyle::Organic => {
+            tree::areas(&starts, &keep_out, blockers, cut_heights, settings)
+        }
     };
     if settings.support_on_build_plate_only {
         on_the_plate(&mut areas, settings);
@@ -3116,7 +3118,7 @@ fn on_the_plate(areas: &mut [Shapes], settings: &Settings) {
         let (below, here) = (&areas[index - 1], &areas[index]);
         areas[index] = match settings.support_style {
             SupportStyle::Normal => polygon::intersection(here, below),
-            SupportStyle::Tree => {
+            SupportStyle::Tree | SupportStyle::Organic => {
                 let below = polygon::offset(below, 0.5 * settings.line_width);
                 (here.iter())
                     .filter(|branch| {

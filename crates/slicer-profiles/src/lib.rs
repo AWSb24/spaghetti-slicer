@@ -170,6 +170,9 @@ pub enum SupportStyle {
     /// Branches that grow down from points under the overhangs, lean
     /// towards each other and merge into trunks.
     Tree,
+    /// Tree supports whose branches bend smoothly instead of in steps from
+    /// layer to layer: easier to remove, and they print more cleanly.
+    Organic,
 }
 
 /// Pattern of the body of a support, below its dense interface.

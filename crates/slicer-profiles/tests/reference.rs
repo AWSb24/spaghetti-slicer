@@ -75,7 +75,7 @@ fn settings_reference_is_current() {
                 "wall_order" => "`inner_outer`, `outer_inner`".to_string(),
                 "seam_position" => "`rear`, `corner`, `nearest`, `random`, `aligned`".to_string(),
                 "seam_slope_type" => "`none`, `external`, `all`".to_string(),
-                "support_style" => "`normal`, `tree`".to_string(),
+                "support_style" => "`normal`, `tree`, `organic`".to_string(),
                 "brim_type" => "`outer`, `inner`, `outer_and_inner`, `ears`".to_string(),
                 "support_interface_pattern" => "`lines`, `concentric`, `grid`".to_string(),
                 "support_pattern" => "`lines`, `grid`, `hollow`".to_string(),

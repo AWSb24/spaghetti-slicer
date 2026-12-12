@@ -879,14 +879,21 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                 Kind::BrimType if value == "no_brim" => Ok(vec![("brim_width".into(), "0".into())]),
                 // Manual supports: only under painted support enforcers,
                 // which get supports even with `supports` off.
-                Kind::Choice(_) if key == "support_type" && value.ends_with("(manual)") => {
-                    convert(*kind, &value).map(|value| {
-                        vec![
-                            ("support_style".to_string(), value),
-                            ("supports".to_string(), "false".to_string()),
-                        ]
-                    })
-                }
+                // Tree supports of Orca's organic style bend smoothly.
+                Kind::Choice(_) if key == "support_type" => convert(*kind, &value).map(|style| {
+                    let organic =
+                        entries.get("support_style").and_then(text).as_deref() == Some("organic");
+                    let style = if style == "tree" && organic {
+                        "organic".to_string()
+                    } else {
+                        style
+                    };
+                    let mut pairs = vec![("support_style".to_string(), style)];
+                    if value.ends_with("(manual)") {
+                        pairs.push(("supports".to_string(), "false".to_string()));
+                    }
+                    pairs
+                }),
                 _ => convert(*kind, &value).map(|value| vec![((*ours).to_string(), value)]),
             }
         };
@@ -941,6 +948,13 @@ mod tests {
         assert!(import.skipped.is_empty(), "{:?}", import.skipped);
         assert_eq!(settings.support_style, crate::SupportStyle::Tree);
         assert!(!settings.supports);
+        let json = r#"{"support_type": "tree(auto)", "support_style": "organic"}"#;
+        let import = import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings.support_style, crate::SupportStyle::Organic);
+        assert_eq!(
+            import.skipped,
+            [("support_style".into(), "no matching setting".into())]
+        );
         let json = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
         import_orca(json, &mut settings).unwrap();
         assert_eq!(settings.support_style, crate::SupportStyle::Normal);
