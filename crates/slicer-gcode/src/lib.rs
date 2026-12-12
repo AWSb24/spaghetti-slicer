@@ -2184,7 +2184,14 @@ fn write_layer(
         // started, a scarf joint below the layer; a lifted travel comes down
         // there.
         w.land = rise_from.or(scarf.map(|s| layer.z - s.drop));
-        w.travel(&path.travel, first, path.travel_inside);
+        // An outer wall comes from inside the part.
+        let inside = (own.wipe_before_external_loop
+            && path.kind == PathKind::OuterWall
+            && rise_from.is_none()
+            && scarf.is_none())
+        .then(|| inward(path, own.nozzle_diameter))
+        .flatten();
+        w.travel(&path.travel, inside.unwrap_or(first), path.travel_inside);
         w.land = None;
         if carry.restore_z {
             w.move_z(layer.z);
@@ -2196,6 +2203,11 @@ fn write_layer(
             && w.nozzle_z != Some(from)
         {
             w.move_z(from);
+        }
+        // Pushed forward inside the part, then over to the start.
+        if inside.is_some() {
+            w.unretract();
+            w.go(first);
         }
         w.retraction = Retraction::of(own);
         let wanted = match path.kind {
@@ -2278,7 +2290,8 @@ fn write_layer(
 }
 
 /// Where a closed wall loop moves into the part at its end
-/// (`wipe_on_loops`): `by` mm from its start, along the bisector of its
+/// (`wipe_on_loops`) and where an outer one has the filament pushed
+/// forward before it (`wipe_before_external_loop`): `by` mm from its start, along the bisector of its
 /// corner there. The part lies left of the way of every loop (outer
 /// contours run counterclockwise, holes clockwise).
 fn inward(path: &Path, by: f64) -> Option<Point> {
@@ -3594,6 +3607,45 @@ mod tests {
             let r = distance(p, centre);
             assert!((5.3..9.7).contains(&r), "{r}");
         }
+    }
+
+    #[test]
+    fn outer_walls_start_after_pushing_forward_inside() {
+        let mesh = slicer_core::primitives::tube(10.0, 5.0, 2.0, 64);
+        let mut settings = Settings::default();
+        settings.wipe_before_external_loop = true;
+        // Outer walls first: they start after travels that retract.
+        settings.wall_order = slicer_profiles::WallOrder::OuterInner;
+        let toolpaths = slicer_fdm::generate(&mesh, &settings).unwrap();
+        let gcode = write_gcode(&toolpaths, &settings).unwrap().gcode;
+        let lines: Vec<&str> = gcode.lines().collect();
+        // Travel inside, push forward if retracted, travel to the start,
+        // the outer wall.
+        let at = |l: &str| [word(l, 'X').unwrap(), word(l, 'Y').unwrap()];
+        let (mut walls, mut pushed) = (0, 0);
+        for (i, line) in lines.iter().enumerate() {
+            if *line != ";TYPE:Outer wall" {
+                continue;
+            }
+            walls += 1;
+            let before: Vec<&str> = (lines[..i].iter().rev())
+                .filter(|l| !l.starts_with(';') && !l.starts_with("M10"))
+                .take(3)
+                .copied()
+                .collect();
+            assert!(before[0].starts_with("G0 X"), "{}", before[0]);
+            let other = match before[1].starts_with("G1 E") {
+                true => {
+                    pushed += 1;
+                    before[2]
+                }
+                false => before[1],
+            };
+            assert!(other.starts_with("G0 X"), "{other}");
+            let d = distance(at(before[0]), at(other));
+            assert!((d - settings.nozzle_diameter).abs() < 2e-3, "{d}");
+        }
+        assert!(walls > 5 && pushed >= 1, "{walls} {pushed}");
     }
 
     #[test]

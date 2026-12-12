@@ -228,6 +228,7 @@
     ("wipe_speed", "mm/s"),
     ("retract_before_wipe", "%"),
     ("wipe_on_loops", ""),
+    ("wipe_before_external_loop", ""),
     ("start_gcode", ""),
     ("end_gcode", ""),
     ("toolchange_gcode", ""),

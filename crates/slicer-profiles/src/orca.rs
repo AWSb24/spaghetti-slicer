@@ -96,6 +96,11 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("wipe_speed", "wipe_speed", Kind::Number),
     ("retract_before_wipe", "retract_before_wipe", Kind::Percent),
     ("wipe_on_loops", "wipe_on_loops", Kind::Flag),
+    (
+        "wipe_before_external_loop",
+        "wipe_before_external_loop",
+        Kind::Flag,
+    ),
     // Machine limits, by the names in Orca's user documentation (motion
     // ability) and the user's own project files; of the lists for normal
     // and silent mode the first, normal one is taken.

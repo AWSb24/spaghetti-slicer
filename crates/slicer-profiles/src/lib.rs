@@ -1137,6 +1137,10 @@ pub struct Settings {
     /// into the part before it travels on, so that what oozes stays
     /// inside and the seam shows less.
     pub wipe_on_loops: bool,
+    /// The nozzle comes to every outer wall loop from a nozzle diameter
+    /// inside the part, where a retracted filament is pushed forward
+    /// again, so that no blob shows at the seam.
+    pub wipe_before_external_loop: bool,
 
     // Custom G-code
     /// G-code inserted before the print. `{setting_name}` placeholders are
@@ -1438,6 +1442,7 @@ impl Default for Settings {
             wipe_speed: 0.0,
             retract_before_wipe: 0.0,
             wipe_on_loops: false,
+            wipe_before_external_loop: false,
             start_gcode: "M140 S{bed_temp_first_layer}\nM104 S{nozzle_temp_first_layer}\nG28\nM190 S{bed_temp_first_layer}\nM109 S{nozzle_temp_first_layer}"
                 .to_owned(),
             end_gcode: "M104 S0\nM140 S0\nM107\nG91\nG1 Z10 F600\nG90\nM84".to_owned(),

@@ -115,6 +115,7 @@ fn settings_reference_is_current() {
                 | "support_on_build_plate_only"
                 | "firmware_retraction"
                 | "wipe_on_loops"
+                | "wipe_before_external_loop"
                 | "support_remove_small_overhangs"
                 | "support_ironing"
                 | "retract_on_layer_change"
