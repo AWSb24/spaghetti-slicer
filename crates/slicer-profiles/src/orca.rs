@@ -251,6 +251,11 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("only_one_wall_top", "only_one_wall_top", Kind::Flag),
     ("alternate_extra_wall", "alternate_extra_wall", Kind::Flag),
     (
+        "extra_perimeters_on_overhangs",
+        "extra_perimeters_on_overhangs",
+        Kind::Flag,
+    ),
+    (
         "ensure_vertical_shell_thickness",
         "ensure_vertical_shell_thickness",
         // Bambu Studio's flag, and Orca's choices: moderate and all add

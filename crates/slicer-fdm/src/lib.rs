@@ -43,7 +43,7 @@ use slicer_core::slice::{slice_mesh, slice_mesh_counting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
     BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
-    SupportPattern, SupportStyle, WallGenerator, WallOrder,
+    SupportPattern, SupportStyle, SurfacePattern, WallGenerator, WallOrder,
 };
 
 use seam_paint::{NO_MARKS, SeamMarks};
@@ -4197,7 +4197,21 @@ fn region_work(
             }
             false => (width, None),
         };
-        for (bridge, across) in bridges {
+        for (bridge, across, anchored) in bridges {
+            // A bridge without anchors at both ends grows from its edge in
+            // loops instead.
+            if !anchored && settings.extra_perimeters_on_overhangs {
+                let (_, loops) = infill::surface(
+                    bridge,
+                    None,
+                    SurfacePattern::Concentric,
+                    0.0,
+                    width,
+                    PathKind::Bridge,
+                );
+                work.extend(loops);
+                continue;
+            }
             let lines = polygon::hatch(&bridge, spacing, across, min_length);
             let lines = Work::Lines(lines, PathKind::Bridge, 2.0 * spacing);
             work.push(match round {
@@ -5159,7 +5173,7 @@ fn split_bridges(
     solid: Shapes,
     sparse: Shapes,
     width: f64,
-) -> (Vec<(Shapes, HatchDirection)>, Shapes, Shapes) {
+) -> (Vec<(Shapes, HatchDirection, bool)>, Shapes, Shapes) {
     if solid.is_empty() {
         return (Vec::new(), solid, sparse);
     }
@@ -5175,19 +5189,21 @@ fn split_bridges(
         .iter()
         .map(|shape| {
             let bridge = vec![shape.clone()];
-            let mut best = (f64::INFINITY, HatchDirection::Diagonal45);
+            let mut best = (f64::INFINITY, HatchDirection::Diagonal45, 0.0);
             for direction in bridge_directions(shape) {
                 // Length of the lines with an end in the air.
-                let loose: f64 = polygon::hatch(&bridge, width, direction, 0.0)
-                    .iter()
+                let lines = polygon::hatch(&bridge, width, direction, 0.0);
+                let loose: f64 = (lines.iter())
                     .filter(|line| !line.iter().all(|&end| point_inside(below, end)))
                     .map(|line| distance(line[0], line[1]))
                     .sum();
                 if loose < best.0 - 1e-6 {
-                    best = (loose, direction);
+                    let total = lines.iter().map(|line| distance(line[0], line[1])).sum();
+                    best = (loose, direction, total);
                 }
             }
-            (bridge, best.1)
+            // Anchored where at most a quarter of the lines hang loose.
+            (bridge, best.1, best.0 <= 0.25 * best.2)
         })
         .collect();
     (
@@ -6116,6 +6132,46 @@ mod tests {
             extruded_length(&toolpaths.layers[12], PathKind::SolidInfill),
             0.0
         );
+    }
+
+    #[test]
+    fn unanchored_overhangs_get_loops() {
+        // A shelf hanging 15 mm out from a pillar: its bridge has one end
+        // in the air whichever way it runs.
+        let mut mesh = Mesh::cuboid(10.0, 20.0, 5.0);
+        let mut shelf = Mesh::cuboid(25.0, 20.0, 2.0);
+        shelf.translate([0.0, 0.0, 5.0]);
+        mesh.merge(&shelf);
+        let bridges = |extra: bool| -> (usize, usize) {
+            let settings = Settings {
+                extra_perimeters_on_overhangs: extra,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&mesh, &settings).unwrap();
+            let layer = &toolpaths.layers[25];
+            let bridge = || layer.paths.iter().filter(|p| p.kind == PathKind::Bridge);
+            (bridge().filter(|p| p.closed).count(), bridge().count())
+        };
+        let (loops, all) = bridges(false);
+        assert!(all > 0 && loops == 0, "{loops} of {all}");
+        let (loops, all) = bridges(true);
+        assert!(loops > 3 && loops == all, "{loops} of {all}");
+        // A deck between two pillars is anchored at both ends and keeps
+        // its lines.
+        let mut mesh = Mesh::cuboid(5.0, 20.0, 5.0);
+        let mut pillar = Mesh::cuboid(5.0, 20.0, 5.0);
+        pillar.translate([25.0, 0.0, 0.0]);
+        mesh.merge(&pillar);
+        let mut deck = Mesh::cuboid(30.0, 20.0, 2.0);
+        deck.translate([0.0, 0.0, 5.0]);
+        mesh.merge(&deck);
+        let settings = Settings {
+            extra_perimeters_on_overhangs: true,
+            ..Settings::default()
+        };
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let mut bridge = (toolpaths.layers[25].paths.iter()).filter(|p| p.kind == PathKind::Bridge);
+        assert!(bridge.clone().count() > 0 && bridge.all(|p| !p.closed));
     }
 
     #[test]

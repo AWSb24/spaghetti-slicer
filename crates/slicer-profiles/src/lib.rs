@@ -587,6 +587,10 @@ pub struct Settings {
     /// bottom shell is closer than the walls are thick, so that sloping
     /// surfaces keep the thickness of the shells.
     pub ensure_vertical_shell_thickness: bool,
+    /// Where a bridge cannot be anchored at both ends in any direction (an
+    /// overhang hanging out into the air), loops along its edge instead of
+    /// lines, each one held by the one before.
+    pub extra_perimeters_on_overhangs: bool,
     /// Narrowest top surface in mm that gets only the outer wall with
     /// `only_one_wall_top`; narrower strips keep their walls. 0 takes three
     /// line widths.
@@ -1328,6 +1332,7 @@ impl Default for Settings {
             only_one_wall_top: false,
             alternate_extra_wall: false,
             ensure_vertical_shell_thickness: false,
+            extra_perimeters_on_overhangs: false,
             min_width_top_surface: 0.0,
             avoid_crossing_walls: false,
             fuzzy_skin: false,

@@ -99,6 +99,7 @@ fn settings_reference_is_current() {
                 | "only_one_wall_top"
                 | "alternate_extra_wall"
                 | "ensure_vertical_shell_thickness"
+                | "extra_perimeters_on_overhangs"
                 | "thick_bridges"
                 | "extrusion_rate_smoothing_external_perimeter_only"
                 | "seam_slope_inner_walls"
