@@ -123,6 +123,7 @@
     ("support_angle", "°"),
     ("support_pattern", ""),
     ("support_remove_small_overhangs", ""),
+    ("support_ironing", ""),
     ("support_expansion", "mm"),
     ("tree_branch_angle", "°"),
     ("support_threshold_angle", "°"),

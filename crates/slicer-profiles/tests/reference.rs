@@ -112,6 +112,7 @@ fn settings_reference_is_current() {
                 | "support_soluble"
                 | "support_on_build_plate_only"
                 | "support_remove_small_overhangs"
+                | "support_ironing"
                 | "retract_on_layer_change"
                 | "draft_shield" =>"`true`, `false`".to_string(),
                 "thumbnails" => "sizes like `48x48,300x300`, empty for none".to_string(),

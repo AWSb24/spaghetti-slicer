@@ -376,6 +376,9 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Number,
     ),
     ("support_angle", "support_angle", Kind::Number),
+    // ponytail: support_ironing_flow and _spacing are not taken; the
+    // interface is ironed with the flow and spacing of the top surfaces.
+    ("support_ironing", "support_ironing", Kind::Flag),
     (
         "support_remove_small_overhang",
         "support_remove_small_overhangs",

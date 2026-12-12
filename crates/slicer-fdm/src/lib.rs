@@ -3513,6 +3513,21 @@ fn shared_work(
     // Supports may have a width of their own.
     shared.support = with_widths(shared.support, settings);
     shared.interface = with_widths(shared.interface, settings);
+    // The top of the interface, with no support on the layer above it:
+    // ironed, across the support lines at 45 degrees.
+    if let Some((area, dense)) = support.filter(|_| settings.support_ironing) {
+        let inner = polygon::offset(&polygon::intersection(area, dense), -0.5 * width);
+        let top = match supports.get(index + 1) {
+            Some((above, _)) if !above.is_empty() => polygon::difference(&inner, above),
+            _ => inner,
+        };
+        let top = polygon::clean(top, width * width, 0.0);
+        if !top.is_empty() {
+            let direction = HatchDirection::degrees(settings.support_angle + 45.0);
+            let lines = polygon::hatch(&top, settings.ironing_spacing, direction, 0.5 * width);
+            (shared.interface).push(Work::Lines(lines, PathKind::Ironing, 2.0 * width));
+        }
+    }
     shared
 }
 
@@ -7797,6 +7812,36 @@ mod tests {
         assert!(knob > 0.0 && ledge > 0.0, "{knob} {ledge}");
         let (knob, ledge) = support(true);
         assert!(knob == 0.0 && ledge > 0.0, "{knob} {ledge}");
+    }
+
+    #[test]
+    fn support_interfaces_can_be_ironed() {
+        // The T of `supports_stand_under_overhangs`: the plate starts at
+        // 10 mm, so the top of the interface is a layer or two below.
+        let mut t = Mesh::cuboid(10.0, 10.0, 10.0);
+        t.translate([10.0, 0.0, 0.0]);
+        let mut plate = Mesh::cuboid(30.0, 10.0, 2.0);
+        plate.translate([0.0, 0.0, 10.0]);
+        t.merge(&plate);
+        let ironed = |on: bool| -> Vec<(usize, f64)> {
+            let settings = Settings {
+                supports: true,
+                support_ironing: on,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&t, &settings).unwrap();
+            (toolpaths.layers.iter().enumerate())
+                .map(|(i, layer)| (i, extruded_length(layer, PathKind::Ironing)))
+                .filter(|&(_, length)| length > 0.0)
+                .collect()
+        };
+        assert!(ironed(false).is_empty());
+        let layers = ironed(true);
+        // One layer, under the plate (at 10 mm, layer 49), on both sides.
+        assert_eq!(layers.len(), 1, "{layers:?}");
+        let (layer, length) = layers[0];
+        assert!((45..49).contains(&layer), "{layer}");
+        assert!(length > 2.0 * 2.0 * 10.0 * 4.0, "{length}");
     }
 
     #[test]

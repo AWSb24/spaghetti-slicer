@@ -103,6 +103,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `ironing_type` | all |  | `top`, `all` | Which top surfaces are ironed: only the topmost one of every part (`top`) or every one (`all`). |
 | `ironing_flow` | 10 | % | 0 to 100 | Material extruded while ironing, in percent of a normal line. |
 | `ironing_spacing` | 0.1 | mm | 0.01 to 2 | Distance between the lines of ironing. |
+| `support_ironing` | false |  | `true`, `false` | Whether the top of the dense support interface is ironed like a top surface (with `ironing_flow`, `ironing_spacing` and `ironing_speed`), so that the surface printed on it comes out smoother. |
 | `skirt_loops` | 2 |  | 0 to 20 | Number of skirt loops around the first layer. |
 | `skirt_distance` | 4 | mm | 0 to 50 | Distance between skirt and model. |
 | `skirt_height` | 1 |  | 1 to 10000 | Number of layers the skirt goes up, the same loops on every one. |

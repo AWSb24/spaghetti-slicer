@@ -602,6 +602,11 @@ pub struct Settings {
     pub ironing_flow: f64,
     /// Distance between the lines of ironing.
     pub ironing_spacing: f64,
+    /// Whether the top of the dense support interface is ironed like a top
+    /// surface (with `ironing_flow`, `ironing_spacing` and
+    /// `ironing_speed`), so that the surface printed on it comes out
+    /// smoother.
+    pub support_ironing: bool,
     /// Number of skirt loops around the first layer.
     pub skirt_loops: u32,
     /// Distance between skirt and model.
@@ -1236,6 +1241,7 @@ impl Default for Settings {
             support_angle: 45.0,
             support_pattern: SupportPattern::Lines,
             support_remove_small_overhangs: false,
+            support_ironing: false,
             support_expansion: 0.0,
             tree_branch_angle: 45.0,
             support_threshold_angle: 0.0,
