@@ -534,6 +534,11 @@ pub struct Settings {
     /// the middle of a tapering strip, its changing thickness is spread;
     /// the walls further out keep `line_width`.
     pub wall_distribution_count: u32,
+    /// With `wall_generator = arachne`, the angle of a wedge from which on
+    /// the number of walls no longer changes gradually where it gets
+    /// thinner, in degrees: in steeper places (sharp corners) the walls keep
+    /// their width and the middle stays open.
+    pub wall_transition_angle: f64,
     /// Where the walls of a layer start and end.
     pub seam_position: SeamPosition,
     /// Seams set by hand: points on the bed as `X,Y` in mm (the coordinates
@@ -1346,6 +1351,7 @@ impl Default for Settings {
             min_feature_size: 25.0,
             min_bead_width: 85.0,
             wall_distribution_count: 1,
+            wall_transition_angle: 10.0,
             seam_position: SeamPosition::Rear,
             seam_points: String::new(),
             seam_slope_type: SeamSlopeType::None,
@@ -2333,6 +2339,12 @@ impl Settings {
                 1000.0,
             ),
             ("min_feature_size", self.min_feature_size, 0.0, 100.0),
+            (
+                "wall_transition_angle",
+                self.wall_transition_angle,
+                1.0,
+                59.0,
+            ),
             ("min_bead_width", self.min_bead_width, 0.0, 200.0),
             (
                 "infill_combination_max_layer_height",

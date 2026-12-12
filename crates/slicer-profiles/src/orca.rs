@@ -425,8 +425,12 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "raft_contact_distance",
         Kind::Number,
     ),
-    // ponytail: Arachne's wall_transition_angle and
-    // wall_transition_filter_deviation are not taken.
+    // ponytail: Arachne's wall_transition_filter_deviation is not taken.
+    (
+        "wall_transition_angle",
+        "wall_transition_angle",
+        Kind::Number,
+    ),
     (
         "wall_distribution_count",
         "wall_distribution_count",

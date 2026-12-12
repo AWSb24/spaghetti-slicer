@@ -5905,8 +5905,16 @@ fn across(points: &[Point], closed: bool) -> Vec<Point> {
 /// lines deposit the shape's area. None where shrinking the shape by its
 /// walls leaves something, for shapes that are not strips (shorter than
 /// four times their thickness) and where no line comes about.
-// ponytail: the number of lines changes from one piece to the next at
-// once; Arachne moves its lines over gradually there.
+///
+/// Where the number of lines changes from one piece to the next, the piece
+/// with more lines takes them over gradually, as Arachne does: over
+/// `wall_transition_length` from the shared end, in steps, the new lines
+/// grow out of the middle while the others move over. Where the thickness
+/// changes faster than a wedge of `wall_transition_angle` (as in sharp
+/// corners), there is no such transition: the lines keep `line_width`, as
+/// many as fit, and what is left in the middle stays open.
+// ponytail: the transition goes in TRANSITION_STEPS pieces of constant
+// width each, since a line has one width; Arachne varies it along the line.
 fn tapered_walls(shape: &polygon::Shape, index: usize, settings: &Settings) -> Option<Vec<Work>> {
     let walls = wall_count(settings, index) as usize;
     let width = settings.line_width;
@@ -5930,39 +5938,130 @@ fn tapered_walls(shape: &polygon::Shape, index: usize, settings: &Settings) -> O
     let least = 0.01 * settings.min_feature_size * settings.nozzle_diameter;
     let narrowest = 0.01 * settings.min_bead_width * settings.nozzle_diameter;
     let axis = medial::medial_axis(shape, AXIS_SPACING * width, 0.5 * least.max(1e-3), width);
-    let pieces: Vec<CentreLine> = axis
-        .iter()
-        .flat_map(|line| width_pieces(line, WIDTH_STEP * width))
+    let lines: Vec<Vec<CentreLine>> = (axis.iter())
+        .map(|line| width_pieces(line, WIDTH_STEP * width))
         .collect();
-    let deposit: f64 = pieces
-        .iter()
+    let deposit: f64 = (lines.iter().flatten())
         .map(|(points, closed, w)| line_length(points, *closed) * w)
         .sum();
     if deposit <= 0.0 {
         return None;
     }
     let scale = area / deposit;
-    let (mut outer, mut inner) = (Vec::new(), Vec::new());
-    for (points, closed, w) in pieces {
-        let w = w * scale;
-        let lines = ((w / width).round() as usize).clamp(1, 2 * walls);
-        if lines == 1 {
-            outer.push((points, closed, (w / lines as f64).max(narrowest)));
-            continue;
+    let transition = 0.01 * settings.wall_transition_length * settings.nozzle_diameter;
+    // The fastest change of thickness along the middle that still gets
+    // transitions: the two sides of a wedge of that angle.
+    let steepest = 2.0 * (0.5 * settings.wall_transition_angle.to_radians()).sin();
+    let count = settings.wall_distribution_count as usize;
+    let number = |w: f64| ((w / width).round() as usize).clamp(1, 2 * walls);
+    // The widths of the lines across a piece `w` thick, `lines` of them;
+    // false for gaps.
+    let layout = |w: f64, lines: usize| -> Vec<(f64, bool)> {
+        match lines {
+            1 => vec![(w, true)],
+            _ => (bead_widths(w, lines, width, count).into_iter())
+                .map(|b| (b, true))
+                .collect(),
         }
-        let beads = bead_widths(w, lines, width, settings.wall_distribution_count as usize);
-        let across = across(&points, closed);
-        let mut edge = -0.5 * w;
-        for (k, &bead) in beads.iter().enumerate() {
-            let shift = edge + 0.5 * bead;
-            edge += bead;
-            let moved = (points.iter().zip(&across))
-                .map(|(p, a)| [p[0] + shift * a[0], p[1] + shift * a[1]])
-                .collect();
-            let bead = bead.max(narrowest);
-            match k == 0 || k + 1 == lines {
-                true => outer.push((moved, closed, bead)),
-                false => inner.push((moved, closed, bead)),
+    };
+    let (mut outer, mut inner) = (Vec::new(), Vec::new());
+    for pieces in &lines {
+        let n = pieces.len();
+        let cyclic = n > 1 && pieces[0].0.first() == pieces[n - 1].0.last();
+        let info: Vec<(f64, f64)> = (pieces.iter())
+            .map(|(points, closed, w)| (w * scale, line_length(points, *closed)))
+            .collect();
+        let neighbour = |i: usize, after: bool| match (after, i) {
+            (false, 0) => cyclic.then_some(n - 1),
+            (false, _) => Some(i - 1),
+            (true, _) if i + 1 < n => Some(i + 1),
+            (true, _) => cyclic.then_some(0),
+        };
+        let slope = |i: usize, j: usize| {
+            (info[i].0 - info[j].0).abs() / (0.5 * (info[i].1 + info[j].1)).max(1e-9)
+        };
+        let steep = |i: usize| {
+            [false, true]
+                .iter()
+                .filter_map(|&after| neighbour(i, after))
+                .any(|j| slope(i, j) > steepest)
+        };
+        for (i, (points, closed, _)) in pieces.iter().enumerate() {
+            let (w, length) = info[i];
+            if steep(i) {
+                // As many lines of line width as fit, from both sides.
+                let fit = ((w / width).floor() as usize).clamp(1, 2 * walls);
+                let full = match fit {
+                    1 => vec![(w, true)],
+                    _ => {
+                        let side = vec![(width, true); fit / 2];
+                        let gap = 0.5 * (w - fit as f64 * width).max(0.0);
+                        let mut out = side.clone();
+                        out.push((gap, false));
+                        if fit % 2 == 1 {
+                            out.push((width, true));
+                        }
+                        out.push((gap, false));
+                        out.extend(side);
+                        out
+                    }
+                };
+                place(points, *closed, w, &full, narrowest, &mut outer, &mut inner);
+                continue;
+            }
+            let here = number(w);
+            let full = layout(w, here);
+            // The fewer lines of a neighbour at either end, if they are
+            // taken over here.
+            let fewer = |after: bool| {
+                let j = neighbour(i, after)?;
+                let there = number(info[j].0);
+                (there < here && !steep(j) && transition > 0.0)
+                    .then(|| stretch(&layout(w, there), here))
+            };
+            let (start, end) = (fewer(false), fewer(true));
+            let zones = match (&start, &end) {
+                (Some(_), Some(_)) => transition.min(0.5 * length),
+                _ => transition.min(length),
+            };
+            // Cut the piece: transition steps at either end, the rest in one.
+            let mut cuts = Vec::new();
+            let step = zones / TRANSITION_STEPS as f64;
+            if let Some(from) = &start {
+                for k in 0..TRANSITION_STEPS {
+                    let t = (k as f64 + 0.5) / TRANSITION_STEPS as f64;
+                    cuts.push((k as f64 * step, (k + 1) as f64 * step, Some((from, t))));
+                }
+            }
+            let a = if start.is_some() { zones } else { 0.0 };
+            let b = if end.is_some() {
+                length - zones
+            } else {
+                length
+            };
+            if b - a > 1e-6 {
+                cuts.push((a, b, None));
+            }
+            if let Some(from) = &end {
+                for k in (0..TRANSITION_STEPS).rev() {
+                    let t = (k as f64 + 0.5) / TRANSITION_STEPS as f64;
+                    let to = length - k as f64 * step;
+                    cuts.push((to - step, to, Some((from, t))));
+                }
+            }
+            if cuts.len() == 1 {
+                place(points, *closed, w, &full, narrowest, &mut outer, &mut inner);
+                continue;
+            }
+            for (from, to, blend) in cuts {
+                let part = sub_line(points, from, to);
+                let mixed: Vec<(f64, bool)> = match blend {
+                    None => full.clone(),
+                    Some((fewer, t)) => (fewer.iter().zip(&full))
+                        .map(|(&(f, _), &(g, _))| ((1.0 - t) * f + t * g, true))
+                        .collect(),
+                };
+                place(&part, false, w, &mixed, narrowest, &mut outer, &mut inner);
             }
         }
     }
@@ -5974,6 +6073,89 @@ fn tapered_walls(shape: &polygon::Shape, index: usize, settings: &Settings) -> O
         work.push(Work::Centred(outer, PathKind::OuterWall));
     }
     (!work.is_empty()).then_some(work)
+}
+
+/// How many steps a transition between numbers of lines takes.
+const TRANSITION_STEPS: usize = 4;
+
+/// The lines `fewer` (widths across, from one side to the other) as `lines`
+/// lines: the same lines on either side, the middle one (if their number is
+/// odd) split into as many equal parts as are missing, or lines of no width
+/// in the middle (if it is even). Side by side they cover the same.
+fn stretch(fewer: &[(f64, bool)], lines: usize) -> Vec<(f64, bool)> {
+    let side = fewer.len() / 2;
+    let middle: f64 = fewer[side..fewer.len() - side].iter().map(|b| b.0).sum();
+    let parts = lines - 2 * side;
+    let mut out = fewer[..side].to_vec();
+    out.extend(vec![(middle / parts as f64, true); parts]);
+    out.extend_from_slice(&fewer[fewer.len() - side..]);
+    out
+}
+
+/// Lines along `points` (a piece of the middle of a strip `w` thick), side
+/// by side across it with the widths `beads` (false for gaps): the first and
+/// last as outer walls, the others as inner walls. Lines thinner than half
+/// of `narrowest` are left out, the others are at least that wide.
+fn place(
+    points: &[Point],
+    closed: bool,
+    w: f64,
+    beads: &[(f64, bool)],
+    narrowest: f64,
+    outer: &mut Vec<CentreLine>,
+    inner: &mut Vec<CentreLine>,
+) {
+    if beads.len() == 1 {
+        outer.push((points.to_vec(), closed, w.max(narrowest)));
+        return;
+    }
+    let across = across(points, closed);
+    let mut edge = -0.5 * w;
+    let last = beads.len() - 1;
+    for (k, &(bead, printed)) in beads.iter().enumerate() {
+        let shift = edge + 0.5 * bead;
+        edge += bead;
+        if !printed || bead < 0.5 * narrowest {
+            continue;
+        }
+        let moved = (points.iter().zip(&across))
+            .map(|(p, a)| [p[0] + shift * a[0], p[1] + shift * a[1]])
+            .collect();
+        match k == 0 || k == last {
+            true => outer.push((moved, closed, bead.max(narrowest))),
+            false => inner.push((moved, closed, bead.max(narrowest))),
+        }
+    }
+}
+
+/// The part of the open line `points` from `from` to `to` millimetres
+/// along it.
+fn sub_line(points: &[Point], from: f64, to: f64) -> Vec<Point> {
+    let mut out = Vec::new();
+    let mut along = 0.0;
+    for s in points.windows(2) {
+        let d = distance(s[0], s[1]);
+        let at = |x: f64| {
+            let f = ((x - along) / d.max(1e-12)).clamp(0.0, 1.0);
+            [
+                s[0][0] + f * (s[1][0] - s[0][0]),
+                s[0][1] + f * (s[1][1] - s[0][1]),
+            ]
+        };
+        if along + d >= from && along <= to {
+            if out.is_empty() {
+                out.push(at(from));
+            }
+            if along + d <= to {
+                out.push(s[1]);
+            } else {
+                out.push(at(to));
+                break;
+            }
+        }
+        along += d;
+    }
+    out
 }
 
 /// The widths of `lines` lines side by side across a thickness `w`, from
@@ -6691,6 +6873,74 @@ mod tests {
         assert!(arachne.iter().any(|p| p.kind == PathKind::InnerWall));
         let classic = walls(WallGenerator::Classic);
         assert!(classic.iter().any(|p| p.closed));
+    }
+
+    /// The walls of layer 5 of `outline` extruded 2 mm high, with Arachne
+    /// and `change` applied to the settings.
+    fn arachne_walls(outline: &[Point], change: impl Fn(&mut Settings)) -> Vec<Path> {
+        let mesh = slicer_core::primitives::extrude(outline, [10.0, 0.0], 2.0, 1, 0.0);
+        let mut settings = Settings {
+            wall_generator: WallGenerator::Arachne,
+            ..Settings::default()
+        };
+        change(&mut settings);
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        (toolpaths.layers[5].paths.iter())
+            .filter(|p| matches!(p.kind, PathKind::OuterWall | PathKind::InnerWall))
+            .cloned()
+            .collect()
+    }
+
+    /// What the lines `paths` cover: length times width.
+    fn covered(paths: &[Path]) -> f64 {
+        (paths.iter())
+            .map(|p| line_length(&p.points, p.closed) * p.width.unwrap_or(0.0))
+            .sum()
+    }
+
+    #[test]
+    fn arachne_moves_lines_over_gradually() {
+        // Three lines become four: the middle one splits into two halves
+        // that side by side cover the same; two lines become three: a line
+        // of no width comes in between.
+        let three = [(0.45, true), (0.6, true), (0.45, true)];
+        let four = stretch(&three, 4);
+        assert_eq!(four.len(), 4);
+        assert!((four[1].0 - 0.3).abs() < 1e-9 && (four[2].0 - 0.3).abs() < 1e-9);
+        assert_eq!(four[0], three[0]);
+        let three = stretch(&[(0.5, true), (0.5, true)], 3);
+        assert!(three[1].0.abs() < 1e-9 && (three[0].0 - 0.5).abs() < 1e-9);
+        // On a strip tapering from 0.5 to 1.7 mm the number of lines changes
+        // in steps, so there are more, shorter lines than with abrupt
+        // changes, and both cover the strip.
+        let strip = [[0.0, -0.25], [20.0, -0.85], [20.0, 0.85], [0.0, 0.25]];
+        let gradual = arachne_walls(&strip, |_| {});
+        let abrupt = arachne_walls(&strip, |s| s.wall_transition_length = 0.0);
+        assert!(
+            gradual.len() > abrupt.len(),
+            "{} {}",
+            gradual.len(),
+            abrupt.len()
+        );
+        let area = 20.0 * (0.5 + 1.7) / 2.0;
+        for paths in [&gradual, &abrupt] {
+            let c = covered(paths);
+            assert!((c - area).abs() < 0.15 * area, "{c} {area}");
+        }
+    }
+
+    #[test]
+    fn arachne_leaves_steep_wedges_open_in_the_middle() {
+        // A wedge from 0.2 to 1.7 mm over 6 mm tapers faster than a wedge of
+        // 10 degrees: its lines keep their width and the middle stays open,
+        // so they cover less than with a threshold of 59 degrees, where
+        // they fill it.
+        let wedge = [[0.0, -0.1], [6.0, -0.85], [6.0, 0.85], [0.0, 0.1]];
+        let steep = covered(&arachne_walls(&wedge, |_| {}));
+        let filled = covered(&arachne_walls(&wedge, |s| s.wall_transition_angle = 59.0));
+        let area = 6.0 * (0.2 + 1.7) / 2.0;
+        assert!(steep < 0.95 * filled, "{steep} {filled}");
+        assert!((filled - area).abs() < 0.15 * area, "{filled} {area}");
     }
 
     #[test]
