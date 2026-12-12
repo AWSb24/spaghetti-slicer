@@ -1082,6 +1082,10 @@ pub struct Settings {
     /// millimetres, and pushed forward again when the extruder prints next;
     /// 0 takes `retraction_length`.
     pub retraction_length_toolchange: f64,
+    /// The firmware retracts: `G10` and `G11` in place of moves of the
+    /// filament, with the length and speeds set in the printer. Retraction
+    /// still needs a `retraction_length` above 0; there is no wipe.
+    pub firmware_retraction: bool,
     /// Speed of retraction and unretraction.
     pub retraction_speed: f64,
     /// Speed of pushing the filament forward again after a retraction; 0
@@ -1395,6 +1399,7 @@ impl Default for Settings {
             emit_machine_limits: false,
             retraction_length: 0.8,
             retraction_length_toolchange: 0.0,
+            firmware_retraction: false,
             retraction_speed: 35.0,
             deretraction_speed: 0.0,
             retract_restart_extra: 0.0,

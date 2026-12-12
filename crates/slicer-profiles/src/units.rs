@@ -213,6 +213,7 @@
     ("emit_machine_limits", ""),
     ("retraction_length", "mm"),
     ("retraction_length_toolchange", "mm"),
+    ("firmware_retraction", ""),
     ("retraction_speed", "mm/s"),
     ("deretraction_speed", "mm/s"),
     ("retract_restart_extra", "mm"),

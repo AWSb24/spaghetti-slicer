@@ -1175,9 +1175,13 @@ impl<'a> Writer<'a> {
     fn retract(&mut self) {
         let r = self.retraction;
         if r.length > 0.0 && self.retracted[self.tool].is_none() {
-            let f = self.feed_word(r.speed);
-            let e = self.e_word(-r.length);
-            let _ = writeln!(self.out, "G1{e}{f}");
+            if self.settings.firmware_retraction {
+                self.out.push_str("G10\n");
+            } else {
+                let f = self.feed_word(r.speed);
+                let e = self.e_word(-r.length);
+                let _ = writeln!(self.out, "G1{e}{f}");
+            }
             self.retracted[self.tool] = Some(r);
             self.filament[self.tool] -= r.length;
             self.record([0.0, 0.0, 0.0, -1.0], r.length, r.speed, None);
@@ -1189,10 +1193,18 @@ impl<'a> Writer<'a> {
     /// settings of the next path say.
     fn unretract(&mut self) {
         if let Some(r) = self.retracted[self.tool].take() {
-            let amount = (r.length + r.extra).max(0.0);
-            let f = self.feed_word(r.restart_speed);
-            let e = self.e_word(amount);
-            let _ = writeln!(self.out, "G1{e}{f}");
+            let firmware = self.settings.firmware_retraction;
+            let amount = match firmware {
+                true => r.length,
+                false => (r.length + r.extra).max(0.0),
+            };
+            if firmware {
+                self.out.push_str("G11\n");
+            } else {
+                let f = self.feed_word(r.restart_speed);
+                let e = self.e_word(amount);
+                let _ = writeln!(self.out, "G1{e}{f}");
+            }
             self.filament[self.tool] += amount;
             self.record([0.0, 0.0, 0.0, 1.0], amount, r.restart_speed, None);
         }
@@ -1602,7 +1614,8 @@ impl<'a> Writer<'a> {
             return self.retract();
         };
         let pulled = self.retracted[self.tool].is_some();
-        if wipe <= 0.0 || length <= 0.0 || pulled || self.trail.len() < 2 {
+        let firmware = self.settings.firmware_retraction;
+        if wipe <= 0.0 || length <= 0.0 || pulled || firmware || self.trail.len() < 2 {
             return self.retract();
         }
         let mut legs = Vec::new();
@@ -3406,6 +3419,25 @@ mod tests {
         // A tiny loop turns sharply within the quarter of its length.
         let tiny = slicer_core::primitives::regular_polygon(0.2, 64);
         assert!(sharp(&tiny, 91.0));
+    }
+
+    #[test]
+    fn firmware_retraction() {
+        let mut settings = Settings::default();
+        settings.wipe_distance = 1.0;
+        let toolpaths = slicer_fdm::generate(&two_cubes(), &settings).unwrap();
+        let plain = write_gcode(&toolpaths, &settings).unwrap();
+        settings.firmware_retraction = true;
+        let firmware = write_gcode(&toolpaths, &settings).unwrap();
+        let count = |gcode: &str, word: &str| gcode.lines().filter(|l| *l == word).count();
+        let pulls = count(&firmware.gcode, "G10");
+        assert!(pulls > 10, "{pulls}");
+        // Every pull is undone, no filament moves on its own, no wipe.
+        assert!((pulls - count(&firmware.gcode, "G11")) <= 1);
+        let alone = |l: &&str| l.starts_with("G1 E") || l.starts_with("G1 X") && l.contains("E-");
+        assert!(plain.gcode.lines().any(|l| alone(&l)));
+        assert!(!firmware.gcode.lines().any(|l| alone(&l)));
+        assert!((firmware.stats.filament_length_mm - plain.stats.filament_length_mm).abs() < 1.0);
     }
 
     #[test]
