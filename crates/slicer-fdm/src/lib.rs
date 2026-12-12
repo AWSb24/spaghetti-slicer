@@ -4245,7 +4245,17 @@ fn fixed_walls(
         let inside_area = polygon::area(inside);
         // Growing a shape is slow; most of the time an estimate shows that
         // nothing worth a line is missed.
-        let least = MIN_THIN_WIDTH * width * width;
+        // With Arachne, thin parts of the model get lines from
+        // `min_feature_size` on, at least `min_bead_width` wide.
+        let arachne = k == 0 && settings.wall_generator == WallGenerator::Arachne;
+        let (thinnest, narrowest) = match arachne {
+            true => (
+                0.01 * settings.min_feature_size * settings.nozzle_diameter,
+                0.01 * settings.min_bead_width * settings.nozzle_diameter,
+            ),
+            false => (MIN_THIN_WIDTH * width, 0.0),
+        };
+        let least = thinnest * width;
         let estimate = inside_area - grown_area(centre, reach) - corner_loss(inside, reach);
         let reached = if estimate < least {
             None
@@ -4261,7 +4271,8 @@ fn fixed_walls(
         let Some(reached) = reached.filter(|_| missed_area >= least) else {
             continue;
         };
-        let (lines, regions) = centre_lines(polygon::difference(inside, &reached), width);
+        let missed = polygon::difference(inside, &reached);
+        let (lines, regions) = centre_lines_from(missed, width, thinnest, narrowest);
         let lines = match settings.wall_generator {
             WallGenerator::Arachne => split_wide(
                 lines,
@@ -5754,7 +5765,17 @@ fn corner_loss(shapes: &Shapes, reach: f64) -> f64 {
 /// widths of a region are scaled so that its lines deposit its area, and
 /// none is wider than [`MAX_CENTRED_WIDTH`] line widths.
 fn centre_lines(missed: Shapes, width: f64) -> (Vec<CentreLine>, Shapes) {
-    let least = MIN_THIN_WIDTH * width;
+    centre_lines_from(missed, width, MIN_THIN_WIDTH * width, 0.0)
+}
+
+/// [`centre_lines`] in regions from `least` millimetres wide on, with no
+/// line narrower than `narrowest`.
+fn centre_lines_from(
+    missed: Shapes,
+    width: f64,
+    least: f64,
+    narrowest: f64,
+) -> (Vec<CentreLine>, Shapes) {
     let mut lines = Vec::new();
     let mut regions = Vec::new();
     for region in polygon::clean(missed, least * width, 0.0) {
@@ -5770,11 +5791,9 @@ fn centre_lines(missed: Shapes, width: f64) -> (Vec<CentreLine>, Shapes) {
         if deposit > 0.0 {
             let scale = polygon::area(std::slice::from_ref(&region)) / deposit;
             let widest = MAX_CENTRED_WIDTH * width;
-            lines.extend(
-                found
-                    .into_iter()
-                    .map(|(points, closed, w)| (points, closed, (w * scale).min(widest))),
-            );
+            lines.extend(found.into_iter().map(|(points, closed, w)| {
+                (points, closed, (w * scale).max(narrowest).min(widest))
+            }));
             regions.push(region);
         }
     }
@@ -6511,6 +6530,30 @@ mod tests {
         assert!((thin.z - 4.7).abs() < 1e-6, "{}", thin.z);
         // The layers stay in order.
         assert!(exact.windows(2).all(|w| w[0].z < w[1].z));
+    }
+
+    #[test]
+    fn arachne_prints_features_from_min_feature_size() {
+        // A fin 0.15 mm thin: too thin for a classic line, enough for
+        // Arachne's 25 % of the 0.4 mm nozzle, at 85 % of it wide.
+        let mesh = Mesh::cuboid(20.0, 0.15, 2.0);
+        let lines = |generator: WallGenerator| -> Vec<f64> {
+            let settings = Settings {
+                wall_generator: generator,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&mesh, &settings).unwrap();
+            (toolpaths.layers[5].paths.iter())
+                .map(|p| p.width.unwrap_or(settings.line_width))
+                .collect()
+        };
+        assert!(lines(WallGenerator::Classic).is_empty());
+        let arachne = lines(WallGenerator::Arachne);
+        assert!(!arachne.is_empty());
+        assert!(
+            arachne.iter().all(|&w| (w - 0.34).abs() < 1e-9),
+            "{arachne:?}"
+        );
     }
 
     #[test]

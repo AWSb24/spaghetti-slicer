@@ -67,6 +67,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `wall_order` | inner_outer |  | `inner_outer`, `outer_inner` | Order in which the walls of a layer are printed. |
 | `wall_generator` | classic |  | `classic`, `arachne` | How narrow parts are filled: `classic` or `arachne`. |
 | `wall_transition_length` | 100 | % | 0 to 1000 | With `wall_generator = arachne`, how long a line along the middle of a narrow region takes to part into two where the region gets wide enough for them, in percent of the nozzle diameter. |
+| `min_feature_size` | 25 | % | 0 to 100 | With `wall_generator = arachne`, the thinnest part of the model that gets a line, in percent of the nozzle diameter. |
+| `min_bead_width` | 85 | % | 0 to 200 | With `wall_generator = arachne`, the narrowest line in a thin part of the model, in percent of the nozzle diameter: thinner parts get lines this wide. |
 | `seam_position` | rear |  | `rear`, `corner`, `nearest`, `random`, `aligned` | Where the walls of a layer start and end. |
 | `seam_points` |  | mm | points like `110,140;150,90`, X and Y from -10000 to 10000, empty for none | Seams set by hand: points on the bed as `X,Y` in mm (the coordinates of the G-code), separated by semicolons, such as `110,140;150,90`; empty for none. Every wall loop starts at its point nearest to the nearest of them, whatever `seam_position` says. Triangles of a model painted to take the seam win over the points. |
 | `seam_gap` | 0 | mm | 0 to 5 | Closed wall loops stop this far before where they started, in mm, so that the end does not bulge over the start at the seam; 0 for none. |

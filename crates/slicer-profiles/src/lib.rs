@@ -523,6 +523,13 @@ pub struct Settings {
     /// a narrow region takes to part into two where the region gets wide
     /// enough for them, in percent of the nozzle diameter.
     pub wall_transition_length: f64,
+    /// With `wall_generator = arachne`, the thinnest part of the model
+    /// that gets a line, in percent of the nozzle diameter.
+    pub min_feature_size: f64,
+    /// With `wall_generator = arachne`, the narrowest line in a thin part
+    /// of the model, in percent of the nozzle diameter: thinner parts get
+    /// lines this wide.
+    pub min_bead_width: f64,
     /// Where the walls of a layer start and end.
     pub seam_position: SeamPosition,
     /// Seams set by hand: points on the bed as `X,Y` in mm (the coordinates
@@ -1332,6 +1339,8 @@ impl Default for Settings {
             wall_order: WallOrder::InnerOuter,
             wall_generator: WallGenerator::Classic,
             wall_transition_length: 100.0,
+            min_feature_size: 25.0,
+            min_bead_width: 85.0,
             seam_position: SeamPosition::Rear,
             seam_points: String::new(),
             seam_slope_type: SeamSlopeType::None,
@@ -2312,6 +2321,8 @@ impl Settings {
                 0.0,
                 1000.0,
             ),
+            ("min_feature_size", self.min_feature_size, 0.0, 100.0),
+            ("min_bead_width", self.min_bead_width, 0.0, 200.0),
             (
                 "infill_combination_max_layer_height",
                 self.infill_combination_max_layer_height,

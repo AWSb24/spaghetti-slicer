@@ -66,6 +66,8 @@
     ("wall_order", ""),
     ("wall_generator", ""),
     ("wall_transition_length", "%"),
+    ("min_feature_size", "%"),
+    ("min_bead_width", "%"),
     ("seam_position", ""),
     ("seam_points", "mm"),
     ("seam_slope_type", ""),
