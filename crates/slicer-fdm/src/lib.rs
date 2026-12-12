@@ -4280,6 +4280,10 @@ fn sparse_infill(
                         work.push(Work::Lines(lines, PathKind::SparseInfill, 0.0));
                     }
                 }
+                InfillPattern::HilbertCurve => {
+                    let lines = infill::hilbert(sparse, width / density, min_length);
+                    work.push(Work::Polylines(lines, PathKind::SparseInfill, 0.0));
+                }
                 InfillPattern::Gyroid => {
                     let angle = settings.infill_angle;
                     let lines = infill::gyroid(sparse, width / density, z, angle, min_length);
@@ -6594,7 +6598,8 @@ mod tests {
         assert!(sparse.iter().all(|p| p.points.len() == 2));
     }
 
-    const PATTERNS: [InfillPattern; 10] = [
+    const PATTERNS: [InfillPattern; 11] = [
+        InfillPattern::HilbertCurve,
         InfillPattern::TriHexagon,
         InfillPattern::Rectilinear,
         InfillPattern::AlignedRectilinear,
@@ -6658,7 +6663,7 @@ mod tests {
                     .sum()
             })
             .collect();
-        let grid = lengths[4];
+        let grid = lengths[5];
         assert!(grid > 1000.0, "{grid}");
         for (pattern, length) in PATTERNS.iter().zip(&lengths) {
             // Rectilinear lines are as long as the others; the connections
@@ -7014,6 +7019,11 @@ mod tests {
         let (rectilinear, ..) = top_surface(SurfacePattern::Rectilinear);
         let total = |paths: &[Path]| paths.iter().map(Path::length).sum::<f64>();
         let ratio = total(&top) / total(&rectilinear);
+        assert!((ratio - 1.0).abs() < 0.1, "{ratio}");
+        // A Hilbert curve covers the surface with as much line.
+        let (hilbert, ..) = top_surface(SurfacePattern::HilbertCurve);
+        assert!(hilbert.iter().all(|p| p.points.iter().all(|&q| inside(q))));
+        let ratio = total(&hilbert) / total(&rectilinear);
         assert!((ratio - 1.0).abs() < 0.1, "{ratio}");
     }
 

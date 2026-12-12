@@ -628,6 +628,69 @@ pub(crate) fn monotonic(
     order
 }
 
+/// A Hilbert curve through `area`: through the middles of the squares of
+/// a grid `spacing` wide, anchored at the origin so that it lines up from
+/// layer to layer, cut to the area. Pieces shorter than `min_length` go.
+// ponytail: the curve covers a square of 2^n squares on the area's corner;
+// it does not turn with the infill angle, and an area much wider than
+// 1000 spacings makes millions of points.
+pub(crate) fn hilbert(area: &Shapes, spacing: f64, min_length: f64) -> Vec<Vec<Point>> {
+    let points = area.iter().flatten().flatten();
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in points {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    if spacing <= 0.0 || lo[0] > hi[0] {
+        return Vec::new();
+    }
+    let corner = lo.map(|v| (v / spacing).floor() * spacing);
+    let cells = ((hi[0] - corner[0]).max(hi[1] - corner[1]) / spacing).ceil();
+    let n = (cells.max(1.0) as u64).next_power_of_two();
+    let mut curve: Vec<Point> = Vec::new();
+    let mut last_step = (0, 0);
+    for d in 0..n * n {
+        // Position number `d` along the curve (Hilbert's d2xy).
+        let (mut x, mut y, mut t, mut s) = (0u64, 0u64, d, 1u64);
+        while s < n {
+            let rx = 1 & (t / 2);
+            let ry = 1 & (t ^ rx);
+            if ry == 0 {
+                if rx == 1 {
+                    x = s - 1 - x;
+                    y = s - 1 - y;
+                }
+                std::mem::swap(&mut x, &mut y);
+            }
+            x += s * rx;
+            y += s * ry;
+            t /= 4;
+            s *= 2;
+        }
+        let point = [
+            corner[0] + (x as f64 + 0.5) * spacing,
+            corner[1] + (y as f64 + 0.5) * spacing,
+        ];
+        // Points in the middle of a straight run go.
+        if let Some(&previous) = curve.last() {
+            // Grid steps of one square: -1, 0 or 1 each way.
+            let step = (
+                ((point[0] - previous[0]) / spacing).round() as i8,
+                ((point[1] - previous[1]) / spacing).round() as i8,
+            );
+            if step == last_step && curve.len() > 1 {
+                curve.pop();
+            }
+            last_step = step;
+        }
+        curve.push(point);
+    }
+    polygon::clip_polylines(area, &[curve])
+        .into_iter()
+        .filter(|line| line.windows(2).map(|w| distance(w[0], w[1])).sum::<f64>() >= min_length)
+        .collect()
+}
+
 /// Splits the solid infill of a layer into the surface that gets `pattern`
 /// and is printed as `kind`, and the rest, which keeps straight lines: the
 /// part with nothing `above` it, or all of it without anything above (the
@@ -678,6 +741,10 @@ pub(crate) fn surface(
                 Work::Centred(gaps, kind),
             ]
         }
+        SurfacePattern::HilbertCurve => {
+            let lines = hilbert(&surface, width, 0.5 * width);
+            vec![Work::Polylines(lines, kind, 0.0)]
+        }
         SurfacePattern::Monotonic => vec![Work::Ordered(
             monotonic(&surface, width, angle, 0.5 * width),
             kind,
@@ -701,6 +768,45 @@ mod tests {
 
     fn square(lo: f64, hi: f64) -> Shapes {
         vec![vec![vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]]]]
+    }
+
+    #[test]
+    fn a_hilbert_curve_visits_every_square_once() {
+        // 8 x 8 squares of 1 mm: one line of 63 mm through all their
+        // middles, with no point in the middle of a straight run.
+        let lines = hilbert(&square(0.0, 8.0), 1.0, 0.0);
+        assert_eq!(lines.len(), 1);
+        assert!((length(&lines) - 63.0).abs() < 1e-6, "{}", length(&lines));
+        let mut middles: Vec<Point> = Vec::new();
+        for w in lines[0].windows(2) {
+            let steps = distance(w[0], w[1]).round() as usize;
+            for k in 0..steps {
+                let f = k as f64 / steps as f64;
+                middles.push([
+                    w[0][0] + f * (w[1][0] - w[0][0]),
+                    w[0][1] + f * (w[1][1] - w[0][1]),
+                ]);
+            }
+        }
+        middles.push(*lines[0].last().unwrap());
+        let mut seen: Vec<(i64, i64)> =
+            middles.iter().map(|p| (p[0] as i64, p[1] as i64)).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 64);
+        for w in lines[0].windows(3) {
+            let a = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+            let b = [w[2][0] - w[1][0], w[2][1] - w[1][1]];
+            assert!((a[0] * b[1] - a[1] * b[0]).abs() > 1e-9, "{w:?}");
+        }
+        // Cut to a smaller area, still all inside.
+        let lines = hilbert(&square(0.3, 5.0), 0.5, 0.0);
+        assert!(
+            lines
+                .iter()
+                .flatten()
+                .all(|p| p.iter().all(|v| (0.3..=5.0).contains(v)))
+        );
     }
 
     #[test]

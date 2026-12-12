@@ -65,6 +65,10 @@ pub enum InfillPattern {
     /// do not all meet in one point: they form hexagons with a triangle at
     /// every corner (a trihexagonal tiling).
     TriHexagon,
+    /// One line winding through the area in a Hilbert curve, a fractal
+    /// that visits every square of a grid without crossing itself; the
+    /// same on every layer.
+    HilbertCurve,
 }
 
 /// Pattern of the solid infill of a top or bottom surface.
@@ -79,6 +83,9 @@ pub enum SurfacePattern {
     Monotonic,
     /// Loops following the outline of the surface, one inside the other.
     Concentric,
+    /// One line winding through the surface in a Hilbert curve, for a
+    /// pattern that catches the light.
+    HilbertCurve,
 }
 
 /// Order in which the walls of a layer are printed.

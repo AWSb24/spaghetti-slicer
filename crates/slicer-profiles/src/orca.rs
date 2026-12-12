@@ -23,6 +23,7 @@ const SURFACE_PATTERNS: &[(&str, &str)] = &[
     ("zig-zag", "rectilinear"),
     ("alignedrectilinear", "rectilinear"),
     ("concentric", "concentric"),
+    ("hilbertcurve", "hilbertcurve"),
 ];
 
 /// How the value of an Orca setting becomes one of ours.
@@ -252,6 +253,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
             ("grid", "grid"),
             ("triangles", "triangles"),
             ("tri-hexagon", "trihexagon"),
+            ("hilbertcurve", "hilbertcurve"),
             ("gyroid", "gyroid"),
             ("honeycomb", "honeycomb"),
             ("cubic", "cubic"),
