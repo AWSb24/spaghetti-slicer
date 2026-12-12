@@ -86,6 +86,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `fuzzy_skin_point_distance` | 0.8 | mm | 0.1 to 10 | Distance between the moved points of fuzzy skin. |
 | `top_layers` | 5 |  | 0 to 1000 | Number of solid layers at the top. |
 | `bottom_layers` | 4 |  | 0 to 1000 | Number of solid layers at the bottom. |
+| `top_shell_thickness` | 0 | mm | 0 to 100 | Least thickness of the top shell in millimetres: where `top_layers` layers are thinner (thin layers), there are as many more as it takes. 0 turns it off, and so do 0 `top_layers`. For the whole plate; objects keep their own `top_layers`. |
+| `bottom_shell_thickness` | 0 | mm | 0 to 100 | Least thickness of the bottom shell in millimetres, like `top_shell_thickness` for `bottom_layers`. |
 | `top_surface_pattern` | rectilinear |  | `rectilinear`, `monotonic`, `concentric` | Pattern of the solid infill of top surfaces: the parts of a layer with nothing above them. Other solid infill and bridges keep rectilinear lines. |
 | `bottom_surface_pattern` | rectilinear |  | `rectilinear`, `monotonic`, `concentric` | Pattern of the solid infill of the first layer, the bottom surface on the bed. |
 | `spiral_vase` | false |  | `true`, `false` | Vase mode: above the solid bottom layers, the outer wall alone is printed as one line rising continuously, without seams, infill or top layers. With several islands each one rises as a spiral of its own, with a travel between them; holes of the outline are left out. One wall loop, no supports. |

@@ -85,6 +85,8 @@
     ("fuzzy_skin_point_distance", "mm"),
     ("top_layers", ""),
     ("bottom_layers", ""),
+    ("top_shell_thickness", "mm"),
+    ("bottom_shell_thickness", "mm"),
     ("top_surface_pattern", ""),
     ("bottom_surface_pattern", ""),
     ("spiral_vase", ""),

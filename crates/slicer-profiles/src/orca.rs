@@ -216,6 +216,12 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ),
     ("top_shell_layers", "top_layers", Kind::Number),
     ("bottom_shell_layers", "bottom_layers", Kind::Number),
+    ("top_shell_thickness", "top_shell_thickness", Kind::Number),
+    (
+        "bottom_shell_thickness",
+        "bottom_shell_thickness",
+        Kind::Number,
+    ),
     ("sparse_infill_density", "infill_density", Kind::Percent),
     (
         "sparse_infill_pattern",

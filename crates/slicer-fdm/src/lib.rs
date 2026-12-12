@@ -1340,8 +1340,8 @@ fn generate_together(
         // the others take the walls and shells under their triangles.
         let depths = painted::Depths {
             side: f64::from(settings.wall_loops) * settings.line_width,
-            top: f64::from(settings.top_layers.max(1)) * settings.layer_height,
-            bottom: f64::from(settings.bottom_layers.max(1)) * settings.layer_height,
+            top: f64::from(settings.top_layer_count().max(1)) * settings.layer_height,
+            bottom: f64::from(settings.bottom_layer_count().max(1)) * settings.layer_height,
         };
         let own = painted::regions(&mesh, &used, &cut_heights, &depths).unwrap_or_else(|| {
             (used.iter())
@@ -1657,7 +1657,7 @@ fn generate_together(
                     path.extruder = e;
                 }
             }
-            let spiral = settings.spiral_vase && index >= settings.bottom_layers as usize;
+            let spiral = settings.spiral_vase && index >= settings.bottom_layer_count() as usize;
             if settings.spiral_vase {
                 if spiral && vase::drop_holes(&mut paths) {
                     holed.push(index);
@@ -4744,7 +4744,7 @@ fn modifier_shells(
     let (mut solid, sparse) = split;
     let mut changed = false;
     for (area, inside) in modifiers {
-        let shells = |s: &Settings| (s.top_layers, s.bottom_layers);
+        let shells = |s: &Settings| (s.top_layer_count(), s.bottom_layer_count());
         if shells(inside) == shells(settings) || polygon::intersection(fill_area, area).is_empty() {
             continue;
         }
@@ -4767,11 +4767,12 @@ fn modifier_shells(
 /// surface itself. With adaptive layers, and where layer heights of height
 /// ranges make the layers around it thinner or thicker than
 /// `layer_height`, the shells keep the thickness they have with constant
-/// layers, `bottom_layers` or `top_layers` times `layer_height`, however
-/// many layers that takes.
+/// layers, `bottom_layers` or `top_layers` (or as many more as
+/// `bottom_shell_thickness` and `top_shell_thickness` take) times
+/// `layer_height`, however many layers that takes.
 fn shell_layers(heights: &[f64], index: usize, settings: &Settings) -> Option<(usize, usize)> {
-    let bottom = settings.bottom_layers as usize;
-    let top = settings.top_layers as usize;
+    let bottom = settings.bottom_layer_count() as usize;
+    let top = settings.top_layer_count() as usize;
     // The first layer has a height of its own either way.
     let near = heights
         .get(index.saturating_sub(bottom).max(1)..(index + top + 1).min(heights.len()))
@@ -9334,6 +9335,36 @@ mod tests {
             solid_on_top > wanted - 1e-6 && solid_on_top < wanted + settings.max_layer_height,
             "{solid_on_top}"
         );
+    }
+
+    #[test]
+    fn shells_are_at_least_as_thick_as_asked() {
+        let cube = Mesh::cuboid(20.0, 20.0, 10.0);
+        let solid_layers = |settings: &Settings| -> (usize, usize) {
+            let layers = generate(&cube, settings).unwrap().layers;
+            let solid: Vec<bool> = (layers.iter())
+                .map(|l| extruded_length(l, PathKind::SparseInfill) == 0.0)
+                .collect();
+            let bottom = solid.iter().take_while(|&&s| s).count();
+            let top = solid.iter().rev().take_while(|&&s| s).count();
+            (bottom, top)
+        };
+        let mut settings = Settings {
+            layer_height: 0.1,
+            first_layer_height: 0.1,
+            top_layers: 3,
+            bottom_layers: 2,
+            ..Settings::default()
+        };
+        assert_eq!(solid_layers(&settings), (2, 3));
+        settings.top_shell_thickness = 0.8;
+        settings.bottom_shell_thickness = 0.5;
+        assert_eq!(solid_layers(&settings), (5, 8));
+        // Thinner than the layers ask for changes nothing; no top layers
+        // stay none.
+        settings.top_shell_thickness = 0.2;
+        settings.bottom_layers = 0;
+        assert_eq!(solid_layers(&settings), (0, 3));
     }
 
     #[test]

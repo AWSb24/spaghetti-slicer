@@ -522,6 +522,14 @@ pub struct Settings {
     pub top_layers: u32,
     /// Number of solid layers at the bottom.
     pub bottom_layers: u32,
+    /// Least thickness of the top shell in millimetres: where `top_layers`
+    /// layers are thinner (thin layers), there are as many more as it
+    /// takes. 0 turns it off, and so do 0 `top_layers`. For the whole
+    /// plate; objects keep their own `top_layers`.
+    pub top_shell_thickness: f64,
+    /// Least thickness of the bottom shell in millimetres, like
+    /// `top_shell_thickness` for `bottom_layers`.
+    pub bottom_shell_thickness: f64,
     /// Pattern of the solid infill of top surfaces: the parts of a layer
     /// with nothing above them. Other solid infill and bridges keep
     /// rectilinear lines.
@@ -1137,6 +1145,8 @@ impl Default for Settings {
             fuzzy_skin_point_distance: 0.8,
             top_layers: 5,
             bottom_layers: 4,
+            top_shell_thickness: 0.0,
+            bottom_shell_thickness: 0.0,
             top_surface_pattern: SurfacePattern::Rectilinear,
             bottom_surface_pattern: SurfacePattern::Rectilinear,
             spiral_vase: false,
@@ -1355,6 +1365,16 @@ fn range(key: &'static str, value: f64, min: f64, max: f64) -> Result<(), Settin
 
 /// The numbers of a list of volumetric speeds in mm³/s separated by commas
 /// (setting `key`); empty for an empty text. Each lies between 0 and 1000.
+/// `layers` solid layers, or as many of `layer_height` as `thickness` (mm)
+/// takes if that is more; none for 0 `layers`.
+fn shell_count(layers: u32, thickness: f64, layer_height: f64) -> u32 {
+    if layers == 0 || thickness <= 0.0 || layer_height <= 0.0 {
+        return layers;
+    }
+    // At most 100 mm over at least 0.02 mm (see `Settings::limits`).
+    layers.max((thickness / layer_height - 1e-6).ceil() as u32)
+}
+
 fn volumetric_list(key: &'static str, text: &str) -> Result<Vec<f64>, SettingsError> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
@@ -1578,6 +1598,22 @@ impl Settings {
             )));
         }
         Ok(types)
+    }
+
+    /// Number of solid layers at the top: `top_layers`, or more if
+    /// `top_shell_thickness` takes more.
+    pub fn top_layer_count(&self) -> u32 {
+        shell_count(self.top_layers, self.top_shell_thickness, self.layer_height)
+    }
+
+    /// Number of solid layers at the bottom: `bottom_layers`, or more if
+    /// `bottom_shell_thickness` takes more.
+    pub fn bottom_layer_count(&self) -> u32 {
+        shell_count(
+            self.bottom_layers,
+            self.bottom_shell_thickness,
+            self.layer_height,
+        )
     }
 
     /// The heights of `pause_heights` in mm, lowest first; empty if none
@@ -1989,6 +2025,13 @@ impl Settings {
             ("wall_loops", f64::from(self.wall_loops), 1.0, 50.0),
             ("top_layers", f64::from(self.top_layers), 0.0, 1000.0),
             ("bottom_layers", f64::from(self.bottom_layers), 0.0, 1000.0),
+            ("top_shell_thickness", self.top_shell_thickness, 0.0, 100.0),
+            (
+                "bottom_shell_thickness",
+                self.bottom_shell_thickness,
+                0.0,
+                100.0,
+            ),
             ("infill_density", self.infill_density, 0.0, 100.0),
             ("infill_overlap", self.infill_overlap, 0.0, 50.0),
             (
