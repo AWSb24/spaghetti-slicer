@@ -330,6 +330,16 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Number,
     ),
     ("enable_support", "supports", Kind::Flag),
+    (
+        "support_threshold_angle",
+        "support_threshold_angle",
+        Kind::Number,
+    ),
+    (
+        "support_on_build_plate_only",
+        "support_on_build_plate_only",
+        Kind::Flag,
+    ),
     // ponytail: Orca's 0 (no gap, for soluble supports) becomes one layer
     // here unless `support_soluble` is set, which has no Orca key of its
     // own (Orca marks the filament as soluble instead).

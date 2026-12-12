@@ -119,6 +119,8 @@
     ("support_style", ""),
     ("support_spacing", "mm"),
     ("tree_branch_angle", "°"),
+    ("support_threshold_angle", "°"),
+    ("support_on_build_plate_only", ""),
     ("tree_tip_diameter", "mm"),
     ("tree_branch_diameter", "mm"),
     ("tree_contact_spacing", "mm"),

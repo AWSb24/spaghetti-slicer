@@ -1228,11 +1228,18 @@ fn generate_together(
     // on it. Putting the pieces in printing order depends on where the
     // previous layer ended and happens one layer after the other.
     // What every layer has beyond the layer below. With supports the limit
-    // is half a line width (about 50 degrees from vertical at the default
-    // layer height); without, only a full line width is worth a warning.
+    // is `support_threshold_angle`, or half a line width (about 50 degrees
+    // from vertical at the default layer height); without, only a full line
+    // width is worth a warning.
     progress.start(Step::Geometry, slices.len());
     let (reach, least) = if any_supports || enforcing {
-        (0.5 * settings.line_width, 0.01)
+        let angle = settings.support_threshold_angle;
+        let reach = if angle > 0.0 {
+            settings.layer_height / angle.to_radians().tan()
+        } else {
+            0.5 * settings.line_width
+        };
+        (reach, 0.01)
     } else {
         (settings.line_width, MIN_OVERHANG_AREA)
     };
@@ -1263,6 +1270,14 @@ fn generate_together(
             } else {
                 Vec::new()
             };
+            // What hangs free reaches back to the edge of the layer below, so
+            // that the supports of a slope join up from layer to layer
+            // instead of leaving strips too thin to print.
+            if !carried.is_empty() {
+                let grown = polygon::offset(&carried, reach_at(index));
+                let grown = polygon::intersection(&grown, &slices[index]);
+                carried = polygon::difference(&grown, &slices[index - 1]);
+            }
             if let Some(supported) = &supported {
                 carried = polygon::intersection(&carried, &supported[index]);
             }
@@ -2902,15 +2917,18 @@ fn support_areas(
     let xy = support_xy_distance(settings);
     // Where no support may be depends only on the model, so all cores work
     // on it; the supports themselves grow downwards layer by layer.
-    let keep_out = parallel_map(slices.len(), |index| {
+    let model = parallel_map(slices.len(), |index| {
         let mut model = slices[index].clone();
         for below in slices[..index].iter().rev().take(bottom[index]) {
             model = polygon::union(&model, below);
         }
+        model
+    });
+    let keep_out = parallel_map(slices.len(), |index| {
         if xy > 0.0 {
-            polygon::offset(&model, xy)
+            polygon::offset(&model[index], xy)
         } else {
-            model
+            model[index].clone()
         }
     });
     // The overhangs whose supports end on every layer: those `top[j]`
@@ -2953,10 +2971,13 @@ fn support_areas(
             }
         });
     }
-    let areas = match settings.support_style {
-        SupportStyle::Normal => column_areas(&starts, &keep_out),
+    let mut areas = match settings.support_style {
+        SupportStyle::Normal => column_areas(&starts, &model, &keep_out),
         SupportStyle::Tree => tree::areas(&starts, &keep_out, blockers, cut_heights, settings),
     };
+    if settings.support_on_build_plate_only {
+        on_the_plate(&mut areas, settings);
+    }
     let dense_layers = settings.support_interface_layers as usize;
     let bottom_layers = settings.support_bottom_interface_layers as usize;
     parallel_map(areas.len(), |index| {
@@ -2977,6 +2998,35 @@ fn support_areas(
         let dense = polygon::intersection(&area, &carried);
         (area, dense)
     })
+}
+
+/// Keeps of the supports `areas` (on every layer) only what stands on the
+/// build plate: from the first layer up, what rests on the kept support of
+/// the layer below, so that a column standing on the model loses everything
+/// above where it stands. Tree branches lean from one layer to the next, so
+/// a branch is kept whole where it rests on a kept one.
+// ponytail: a tree branch that stands partly on the model and partly on a
+// kept branch is kept whole.
+fn on_the_plate(areas: &mut [Shapes], settings: &Settings) {
+    for index in 1..areas.len() {
+        if areas[index].is_empty() {
+            continue;
+        }
+        let (below, here) = (&areas[index - 1], &areas[index]);
+        areas[index] = match settings.support_style {
+            SupportStyle::Normal => polygon::intersection(here, below),
+            SupportStyle::Tree => {
+                let below = polygon::offset(below, 0.5 * settings.line_width);
+                (here.iter())
+                    .filter(|branch| {
+                        let on = polygon::intersection(&vec![(*branch).clone()], &below);
+                        polygon::area(&on) > 0.01
+                    })
+                    .cloned()
+                    .collect()
+            }
+        };
+    }
 }
 
 /// Where a straight column starting on a layer would reach one of the
@@ -3074,19 +3124,25 @@ fn up_to_walls(carried: &Shapes, slices: &[Shapes], reach: f64) -> Shapes {
 }
 
 /// Straight columns under everything that hangs free, starting on the
-/// layers of `starts` and going down to the bed or to the model, clear of
-/// `keep_out`.
-fn column_areas(starts: &[Shapes], keep_out: &[Shapes]) -> Vec<Shapes> {
+/// layers of `starts` and going down to the bed or to the `model`, clear of
+/// `keep_out` (the model and the gap kept to its sides). A column goes on
+/// down where it only kept its distance to the side of the model, so that
+/// under a slope, whose edge moves away layer by layer, the columns of
+/// neighbouring layers join up instead of leaving strips too thin to print.
+fn column_areas(starts: &[Shapes], model: &[Shapes], keep_out: &[Shapes]) -> Vec<Shapes> {
     let mut areas: Vec<Shapes> = vec![Vec::new(); starts.len()];
+    let mut column: Shapes = Vec::new();
     for index in (0..starts.len()).rev() {
-        let above = match areas.get(index + 1) {
-            Some(upper) => polygon::union(&starts[index], upper),
-            None => starts[index].clone(),
+        column = if column.is_empty() {
+            starts[index].clone()
+        } else {
+            polygon::union(&starts[index], &column)
         };
-        if above.is_empty() {
+        if column.is_empty() {
             continue;
         }
-        areas[index] = tidy_support(polygon::difference(&above, &keep_out[index]));
+        column = tidy_support(polygon::difference(&column, &model[index]));
+        areas[index] = tidy_support(polygon::difference(&column, &keep_out[index]));
     }
     areas
 }
@@ -7383,6 +7439,58 @@ mod tests {
             })
             .collect();
         assert_eq!(layers, (11..59).collect::<Vec<usize>>());
+    }
+
+    #[test]
+    fn support_threshold_and_build_plate_only() {
+        let support_length = |mesh: &Mesh, settings: &Settings| -> f64 {
+            let toolpaths = generate(mesh, settings).unwrap();
+            (toolpaths.layers.iter())
+                .flat_map(|layer| &layer.paths)
+                .filter(|p| SUPPORT_KINDS.contains(&p.kind))
+                .flat_map(|p| p.points.windows(2))
+                .map(|w| distance(w[0], w[1]))
+                .sum()
+        };
+        // A box leaning 30 degrees from the vertical: its underside rises at
+        // 30 degrees from the horizontal, one side hangs over at 60.
+        let mut leaning = Mesh::cuboid(10.0, 10.0, 20.0);
+        leaning.rotate_x(30f64.to_radians());
+        let (low, _) = leaning.bounds().unwrap();
+        leaning.translate([0.0, 0.0, -low[2]]);
+        let mut settings = Settings {
+            supports: true,
+            ..Settings::default()
+        };
+        let default = support_length(&leaning, &settings);
+        settings.support_threshold_angle = 20.0;
+        assert_eq!(support_length(&leaning, &settings), 0.0);
+        settings.support_threshold_angle = 70.0;
+        let steep = support_length(&leaning, &settings);
+        assert!(default > 0.0 && steep > 2.0 * default, "{default} {steep}");
+
+        // The T of `supports_stand_under_overhangs` keeps its supports; on
+        // a base they stand on the model and are left out.
+        let mut t = Mesh::cuboid(10.0, 10.0, 10.0);
+        t.translate([10.0, 0.0, 2.0]);
+        let mut plate = Mesh::cuboid(30.0, 10.0, 2.0);
+        plate.translate([0.0, 0.0, 12.0]);
+        t.merge(&plate);
+        let mut on_base = Mesh::cuboid(30.0, 10.0, 2.0);
+        on_base.merge(&t);
+        t.translate([0.0, 0.0, -2.0]);
+        for style in [SupportStyle::Normal, SupportStyle::Tree] {
+            settings = Settings {
+                supports: true,
+                support_style: style,
+                ..Settings::default()
+            };
+            let standing = support_length(&t, &settings);
+            assert!(support_length(&on_base, &settings) > 0.0);
+            settings.support_on_build_plate_only = true;
+            assert!((support_length(&t, &settings) - standing).abs() < 1e-6);
+            assert_eq!(support_length(&on_base, &settings), 0.0, "{style:?}");
+        }
     }
 
     #[test]

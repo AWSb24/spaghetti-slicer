@@ -620,6 +620,14 @@ pub struct Settings {
     /// Shape of the supports: straight columns (`normal`) or branches that
     /// merge into trunks (`tree`).
     pub support_style: SupportStyle,
+    /// Overhangs flatter than this angle from the horizontal, in degrees
+    /// from 0 to 89, get supports; steeper ones print without. 0 supports
+    /// what reaches more than half a line width beyond the layer below
+    /// (about 45 degrees at a layer height of half the line width).
+    pub support_threshold_angle: f64,
+    /// Supports only stand on the build plate: a support that would stand
+    /// on the model is left out.
+    pub support_on_build_plate_only: bool,
     /// Distance between the lines of a support. A tree branch that carries
     /// this much overhang squared is as thick as a tip (see
     /// `tree_tip_diameter`); one carrying more has as much more cross-section.
@@ -1147,6 +1155,8 @@ impl Default for Settings {
             support_style: SupportStyle::Normal,
             support_spacing: 2.5,
             tree_branch_angle: 45.0,
+            support_threshold_angle: 0.0,
+            support_on_build_plate_only: false,
             tree_tip_diameter: 0.0,
             tree_branch_diameter: 0.0,
             tree_contact_spacing: 5.0,
@@ -2039,6 +2049,12 @@ impl Settings {
             ("infill_angle", self.infill_angle, 0.0, 180.0),
             ("support_spacing", self.support_spacing, 0.5, 20.0),
             ("tree_branch_angle", self.tree_branch_angle, 0.0, 75.0),
+            (
+                "support_threshold_angle",
+                self.support_threshold_angle,
+                0.0,
+                89.0,
+            ),
             ("tree_tip_diameter", self.tree_tip_diameter, 0.0, 20.0),
             (
                 "tree_branch_diameter",
