@@ -289,8 +289,8 @@ M623
 M400
 M17 S
 M17 Z0.4 ; lower z current in case something is below the bed
-G1 Z{min(max_layer_z+100, 250)} F600 ; lower the bed 100 mm below the print
-G1 Z{min(max_layer_z+98, 248)}
+G1 Z{min(max_layer_z+100, max_print_height)} F600 ; lower the bed 100 mm below the print, at most to the bottom
+G1 Z{min(max_layer_z+98, max_print_height-2)}
 M400 P100
 M17 R
 M220 S100
