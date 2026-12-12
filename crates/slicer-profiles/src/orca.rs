@@ -443,8 +443,8 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     // Tree supports, by the names in Orca's user documentation. Orca's
     // branch distance is the distance between neighbouring branches where
     // they start.
-    // ponytail: the organic style has keys of its own for branch distance,
-    // diameter and angle (`..._organic`); only the plain ones are taken.
+    // The organic style has keys of its own for branch distance, diameter
+    // and angle (`..._organic`), taken instead with that style (see below).
     (
         "tree_support_branch_angle",
         "tree_branch_angle",
@@ -822,7 +822,23 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                 plate_mapping = (key.as_str(), ours, Kind::Number);
                 Some(&plate_mapping)
             }
-            None => MAPPING.iter().find(|(orca, ..)| orca == key),
+            None => {
+                // Values of organic tree supports count only with that
+                // style; then they take the place of the plain ones, which
+                // sort before them.
+                let organic =
+                    entries.get("support_style").and_then(text).as_deref() == Some("organic");
+                let name = match key.strip_suffix("_organic") {
+                    Some(plain) if organic => plain,
+                    Some(_) if text(value).is_some() => {
+                        let reason = "only for organic tree supports".to_string();
+                        import.skipped.push((key.clone(), reason));
+                        continue;
+                    }
+                    _ => key.as_str(),
+                };
+                MAPPING.iter().find(|(orca, ..)| *orca == name)
+            }
         };
         let Some((_, ours, kind)) = mapping else {
             if text(value).is_some() {
@@ -954,6 +970,24 @@ mod tests {
         assert_eq!(
             import.skipped,
             [("support_style".into(), "no matching setting".into())]
+        );
+        // Organic trees take the values of their own.
+        let json = r#"{"support_type": "tree(auto)", "support_style": "organic",
+            "tree_support_branch_angle": "45", "tree_support_branch_angle_organic": "40",
+            "tree_support_branch_diameter_organic": "2"}"#;
+        import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings.tree_branch_angle, 40.0);
+        assert_eq!(settings.tree_branch_diameter, 2.0);
+        let json = r#"{"support_type": "tree(auto)", "support_style": "tree_hybrid",
+            "tree_support_branch_angle": "45", "tree_support_branch_angle_organic": "40"}"#;
+        let import = import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings.tree_branch_angle, 45.0);
+        assert!(
+            import
+                .skipped
+                .iter()
+                .any(|(key, reason)| key == "tree_support_branch_angle_organic"
+                    && reason == "only for organic tree supports")
         );
         let json = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
         import_orca(json, &mut settings).unwrap();
