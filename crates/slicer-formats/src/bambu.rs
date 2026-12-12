@@ -13,7 +13,11 @@
 //! `Metadata/plate_1.json`), which the printer shows and checks before a
 //! print; without them an X1 Carbon showed an unknown plate and nozzle,
 //! warned that the nozzle does not match and offered no mapping of the
-//! filaments to the AMS.
+//! filaments to the AMS. A file with the same tool change written by this
+//! writer did not change colour on an X1 Carbon while Bambu Studio's did;
+//! the G-code commands matched, so the G-code now sits in a header and an
+//! executable block as in Bambu Studio's files, and the settings name the
+//! one extruder with several filaments as Bambu Studio does.
 
 use crate::threemf::{ThreeMfError, write_binary_package};
 
@@ -299,8 +303,13 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
     let settings_rels = format!(
         "{XML}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n <Relationship Target=\"/Metadata/plate_1.gcode\" Id=\"rel-1\" Type=\"http://schemas.bambulab.com/package/2021/gcode\"/>\n</Relationships>\n"
     );
+    // Every filament up to the highest one prints with the one nozzle,
+    // none bound to it.
+    let count = filament_columns(info)[0].len();
+    let filament_maps = vec!["1"; count].join(" ");
+    let limit_maps = vec!["0"; count].join(" ");
     let model_settings = format!(
-        "{XML}<config>\n  <plate>\n    <metadata key=\"plater_id\" value=\"1\"/>\n    <metadata key=\"plater_name\" value=\"\"/>\n    <metadata key=\"locked\" value=\"false\"/>\n    <metadata key=\"gcode_file\" value=\"Metadata/plate_1.gcode\"/>\n{thumbnail_file}  </plate>\n</config>\n"
+        "{XML}<config>\n  <plate>\n    <metadata key=\"plater_id\" value=\"1\"/>\n    <metadata key=\"plater_name\" value=\"\"/>\n    <metadata key=\"locked\" value=\"false\"/>\n    <metadata key=\"filament_map_mode\" value=\"Auto For Flush\"/>\n    <metadata key=\"filament_maps\" value=\"{filament_maps}\"/>\n    <metadata key=\"filament_volume_maps\" value=\"{limit_maps}\"/>\n    <metadata key=\"gcode_file\" value=\"Metadata/plate_1.gcode\"/>\n{thumbnail_file}  </plate>\n</config>\n"
     );
     let filaments: String = info
         .filament_list()
@@ -347,11 +356,6 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
         .model_id()
         .map(|id| format!("    <metadata key=\"printer_model_id\" value=\"{id}\"/>\n"))
         .unwrap_or_default();
-    // Every filament up to the highest one prints with the one nozzle,
-    // none bound to it.
-    let count = filament_columns(info)[0].len();
-    let filament_maps = vec!["1"; count].join(" ");
-    let limit_maps = vec!["0"; count].join(" ");
     // As Bambu Studio writes them: one direct drive extruder (type 0) with a
     // standard nozzle (volume type 0), no timelapse and no pauses. Objects
     // are not listed and not labelled, so the printer cannot skip one.
@@ -362,6 +366,7 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
     let project_settings = project_settings(info);
     let plate_json = plate_json(info);
     let sequence = filament_sequence(info);
+    let gcode = with_blocks(gcode, info);
     let checksum = md5_hex(gcode.as_bytes());
     let mut parts: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", content_types.as_bytes()),
@@ -388,6 +393,43 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
         }
     }
     write_binary_package(&parts)
+}
+
+/// The G-code as Bambu Studio lays it out in the container: a header block
+/// with the figures of the print, then the commands in an executable block.
+/// The header says which filaments the plate uses (`; filament: 1,4`).
+// ponytail: only the header lines that can be worked out from `PrintInfo`;
+// Bambu Studio also writes the volumes, densities, the highest Z and a
+// block with all its settings, which the printer was not seen to need.
+fn with_blocks(gcode: &str, info: &PrintInfo) -> String {
+    let used = info.filament_list();
+    let column =
+        |value: &dyn Fn(&Filament) -> String| used.iter().map(value).collect::<Vec<_>>().join(",");
+    format!(
+        "; HEADER_BLOCK_START\n; Spaghetti Slicer {}\n; total estimated time: {}\n; total layer number: {}\n; total filament length [mm] : {}\n; total filament weight [g] : {}\n; filament: {}\n; HEADER_BLOCK_END\n\n; EXECUTABLE_BLOCK_START\n{gcode}{}; EXECUTABLE_BLOCK_END\n",
+        env!("CARGO_PKG_VERSION"),
+        duration(info.seconds),
+        info.layers,
+        column(&|f| format!("{:.2}", f.used_m * 1000.0)),
+        column(&|f| format!("{:.2}", f.used_g)),
+        column(&|f| f.id.to_string()),
+        if gcode.ends_with('\n') || gcode.is_empty() {
+            ""
+        } else {
+            "\n"
+        },
+    )
+}
+
+/// Seconds as Bambu Studio writes a time, such as `1h 2m 3s` or `19m 49s`.
+fn duration(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+    match (h, m) {
+        (0, 0) => format!("{s}s"),
+        (0, _) => format!("{m}m {s}s"),
+        _ => format!("{h}h {m}m {s}s"),
+    }
 }
 
 /// The filaments by number, counted from 1 up to the highest one used:
@@ -431,9 +473,18 @@ fn project_settings(info: &PrintInfo) -> String {
     if let Some(plate) = machine.plate_name() {
         lines.push(format!("    \"curr_bed_type\": \"{plate}\""));
     }
+    // One extruder with the filaments of the AMS, which Bambu Studio marks
+    // as single extruder multi material; the map binds every filament to it.
+    let ones = vec!["1"; kinds.len()];
+    lines.push(format!("    \"filament_map\": {}", json_list(&ones)));
+    lines.push("    \"filament_map_mode\": \"Auto For Flush\"".to_owned());
+    lines.push("    \"single_extruder_multi_material\": \"1\"".to_owned());
     lines.push(format!("    \"filament_type\": {}", json_list(&kinds)));
     lines.push(format!("    \"filament_colour\": {}", json_list(&colours)));
     lines.push(format!("    \"filament_ids\": {}", json_list(&ids)));
+    lines.push("    \"from\": \"project\"".to_owned());
+    lines.push("    \"name\": \"project_settings\"".to_owned());
+    lines.push(format!("    \"version\": \"{BAMBU_STUDIO_VERSION}\""));
     format!("{{\n{}\n}}\n", lines.join(",\n"))
 }
 
@@ -533,10 +584,25 @@ mod tests {
                 .unwrap();
             text
         };
-        assert_eq!(read("Metadata/plate_1.gcode"), gcode);
+        let stored = read("Metadata/plate_1.gcode");
+        assert!(
+            stored.contains(&format!(
+                "; EXECUTABLE_BLOCK_START\n{gcode}; EXECUTABLE_BLOCK_END\n"
+            )),
+            "{stored}"
+        );
+        for line in [
+            "; HEADER_BLOCK_START\n",
+            "; total estimated time: 20m 34s\n",
+            "; total layer number: 100\n",
+            "; total filament length [mm] : 1200.00\n",
+            "; filament: 1\n",
+        ] {
+            assert!(stored.contains(line), "{line} in {stored}");
+        }
         assert_eq!(
             read("Metadata/plate_1.gcode.md5"),
-            md5_hex(gcode.as_bytes())
+            md5_hex(stored.as_bytes())
         );
         let info = read("Metadata/slice_info.config");
         assert!(info.contains("key=\"prediction\" value=\"1234\""), "{info}");
@@ -645,6 +711,9 @@ mod tests {
             // Filaments 2 and 3 are unused and repeat the first.
             "\"filament_type\": [\"PLA\", \"PLA\", \"PLA\", \"TPU\"]",
             "\"filament_ids\": [\"GFL99\", \"GFL99\", \"GFL99\", \"\"]",
+            "\"filament_map\": [\"1\", \"1\", \"1\", \"1\"]",
+            "\"single_extruder_multi_material\": \"1\"",
+            "\"from\": \"project\"",
         ] {
             assert!(settings.contains(line), "{line} in {settings}");
         }
