@@ -5946,17 +5946,20 @@ fn tapered_walls(shape: &polygon::Shape, index: usize, settings: &Settings) -> O
     for (points, closed, w) in pieces {
         let w = w * scale;
         let lines = ((w / width).round() as usize).clamp(1, 2 * walls);
-        let bead = (w / lines as f64).max(narrowest);
         if lines == 1 {
-            outer.push((points, closed, bead));
+            outer.push((points, closed, (w / lines as f64).max(narrowest)));
             continue;
         }
+        let beads = bead_widths(w, lines, width, settings.wall_distribution_count as usize);
         let across = across(&points, closed);
-        for k in 0..lines {
-            let shift = -0.5 * w + (k as f64 + 0.5) * w / lines as f64;
+        let mut edge = -0.5 * w;
+        for (k, &bead) in beads.iter().enumerate() {
+            let shift = edge + 0.5 * bead;
+            edge += bead;
             let moved = (points.iter().zip(&across))
                 .map(|(p, a)| [p[0] + shift * a[0], p[1] + shift * a[1]])
                 .collect();
+            let bead = bead.max(narrowest);
             match k == 0 || k + 1 == lines {
                 true => outer.push((moved, closed, bead)),
                 false => inner.push((moved, closed, bead)),
@@ -5971,6 +5974,29 @@ fn tapered_walls(shape: &polygon::Shape, index: usize, settings: &Settings) -> O
         work.push(Work::Centred(outer, PathKind::OuterWall));
     }
     (!work.is_empty()).then_some(work)
+}
+
+/// The widths of `lines` lines side by side across a thickness `w`, from
+/// one side to the other: the middle ones, up to `count` walls from the
+/// middle on either side (one line in the middle for an odd number), share
+/// what the others, `width` wide each, leave; all are equal where the
+/// middle ones would get too thin or too wide for that.
+fn bead_widths(w: f64, lines: usize, width: f64, count: usize) -> Vec<f64> {
+    let middle = match lines % 2 {
+        0 => (2 * count).min(lines),
+        _ => (2 * count).saturating_sub(1).max(1).min(lines),
+    };
+    let fixed = lines - middle;
+    let shared = (w - fixed as f64 * width) / middle as f64;
+    if fixed == 0 || !(0.5 * width..=1.5 * width).contains(&shared) {
+        return vec![w / lines as f64; lines];
+    }
+    (0..lines)
+        .map(|k| match k < fixed / 2 || k >= lines - fixed / 2 {
+            true => width,
+            false => shared,
+        })
+        .collect()
 }
 
 /// An axis line in pieces of about the same width, each thinned out: a
@@ -6665,6 +6691,31 @@ mod tests {
         assert!(arachne.iter().any(|p| p.kind == PathKind::InnerWall));
         let classic = walls(WallGenerator::Classic);
         assert!(classic.iter().any(|p| p.closed));
+    }
+
+    #[test]
+    fn arachne_spreads_the_thickness_over_the_middle_walls() {
+        // Four lines over 2 mm with 0.45 mm walls: the outer two keep their
+        // width, the middle two share the rest; with two walls from the
+        // middle all four are equal.
+        let beads = bead_widths(2.0, 4, 0.45, 1);
+        assert_eq!(beads.len(), 4);
+        assert!((beads[0] - 0.45).abs() < 1e-9 && (beads[3] - 0.45).abs() < 1e-9);
+        assert!((beads[1] - 0.55).abs() < 1e-9 && (beads[2] - 0.55).abs() < 1e-9);
+        assert!(
+            bead_widths(2.0, 4, 0.45, 2)
+                .iter()
+                .all(|b| (b - 0.5).abs() < 1e-9)
+        );
+        // Three lines: one in the middle takes the rest.
+        let beads = bead_widths(1.5, 3, 0.45, 1);
+        assert!((beads[1] - 0.6).abs() < 1e-9, "{beads:?}");
+        // The middle would get too thin: all equal.
+        let beads = bead_widths(1.1, 3, 0.45, 1);
+        assert!(
+            beads.iter().all(|b| (b - 1.1 / 3.0).abs() < 1e-9),
+            "{beads:?}"
+        );
     }
 
     #[test]

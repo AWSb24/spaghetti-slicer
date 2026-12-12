@@ -530,6 +530,10 @@ pub struct Settings {
     /// of the model, in percent of the nozzle diameter: thinner parts get
     /// lines this wide.
     pub min_bead_width: f64,
+    /// With `wall_generator = arachne`, over how many walls, counted from
+    /// the middle of a tapering strip, its changing thickness is spread;
+    /// the walls further out keep `line_width`.
+    pub wall_distribution_count: u32,
     /// Where the walls of a layer start and end.
     pub seam_position: SeamPosition,
     /// Seams set by hand: points on the bed as `X,Y` in mm (the coordinates
@@ -1341,6 +1345,7 @@ impl Default for Settings {
             wall_transition_length: 100.0,
             min_feature_size: 25.0,
             min_bead_width: 85.0,
+            wall_distribution_count: 1,
             seam_position: SeamPosition::Rear,
             seam_points: String::new(),
             seam_slope_type: SeamSlopeType::None,
@@ -2304,6 +2309,12 @@ impl Settings {
                 2.5 * self.nozzle_diameter,
             ),
             ("wall_loops", f64::from(self.wall_loops), 1.0, 50.0),
+            (
+                "wall_distribution_count",
+                f64::from(self.wall_distribution_count),
+                1.0,
+                50.0,
+            ),
             ("top_layers", f64::from(self.top_layers), 0.0, 1000.0),
             ("bottom_layers", f64::from(self.bottom_layers), 0.0, 1000.0),
             ("top_shell_thickness", self.top_shell_thickness, 0.0, 100.0),
