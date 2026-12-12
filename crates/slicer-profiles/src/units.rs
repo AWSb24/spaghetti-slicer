@@ -81,6 +81,7 @@
     ("scarf_angle_threshold", "°"),
     ("scarf_overhang_threshold", "%"),
     ("only_one_wall_top", ""),
+    ("alternate_extra_wall", ""),
     ("min_width_top_surface", "mm"),
     ("avoid_crossing_walls", ""),
     ("fuzzy_skin", ""),

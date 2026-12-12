@@ -97,6 +97,7 @@ fn settings_reference_is_current() {
                 | "avoid_crossing_walls"
                 | "fuzzy_skin"
                 | "only_one_wall_top"
+                | "alternate_extra_wall"
                 | "thick_bridges"
                 | "extrusion_rate_smoothing_external_perimeter_only"
                 | "seam_slope_inner_walls"

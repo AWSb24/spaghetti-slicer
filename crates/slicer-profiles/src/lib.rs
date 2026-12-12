@@ -579,6 +579,10 @@ pub struct Settings {
     /// surface, which reaches out to the outer wall. Strips narrower than
     /// three line widths keep their walls.
     pub only_one_wall_top: bool,
+    /// One wall more on every other layer, so that the sparse infill is
+    /// wedged between the walls; not with 0 walls, 0 % infill or in vase
+    /// mode.
+    pub alternate_extra_wall: bool,
     /// Narrowest top surface in mm that gets only the outer wall with
     /// `only_one_wall_top`; narrower strips keep their walls. 0 takes three
     /// line widths.
@@ -1318,6 +1322,7 @@ impl Default for Settings {
             scarf_angle_threshold: 155.0,
             scarf_overhang_threshold: 40.0,
             only_one_wall_top: false,
+            alternate_extra_wall: false,
             min_width_top_surface: 0.0,
             avoid_crossing_walls: false,
             fuzzy_skin: false,

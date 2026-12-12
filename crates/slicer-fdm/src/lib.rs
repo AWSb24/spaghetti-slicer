@@ -3887,7 +3887,7 @@ fn walls(
     settings: &Settings,
 ) -> (Vec<Work>, Shapes, bool) {
     let width = settings.line_width;
-    let walls = settings.wall_loops as usize;
+    let walls = wall_count(settings, index) as usize;
     let mut work = Vec::new();
     // Wall 0 is the outer one; walls and infill may have widths of their own.
     let wall_width = |k: usize| {
@@ -3938,7 +3938,7 @@ fn walls(
     }
 
     let overlap = settings.infill_overlap / 100.0;
-    let fill_area = fill_area(slice, settings);
+    let fill_area = fill_area(slice, settings, index);
 
     // Wall k covers its centre line grown by half a width, but nothing of
     // the area k + 1 widths inside the contour; the infill covers the fill
@@ -4619,17 +4619,29 @@ fn compensated(slices: Vec<Shapes>, values: impl Fn(usize) -> (f64, f64) + Sync)
     })
 }
 
+/// The walls of layer `index`: `wall_loops`, and one more on every other
+/// layer with `alternate_extra_wall`.
+fn wall_count(settings: &Settings, index: usize) -> u32 {
+    let extra = settings.alternate_extra_wall
+        && index % 2 == 1
+        && settings.wall_loops > 0
+        && settings.infill_density > 0.0
+        && !settings.spiral_vase;
+    settings.wall_loops + u32::from(extra)
+}
+
 /// The area the centre lines of the infill of a slice go into. They stay
 /// half a width away from the inner edge of the innermost wall, so line
 /// ends and the links between lines do not deposit material twice. The
 /// overlap setting pushes them back out.
-fn fill_area(slice: &Shapes, settings: &Settings) -> Shapes {
+fn fill_area(slice: &Shapes, settings: &Settings, index: usize) -> Shapes {
     let overlap = settings.infill_overlap / 100.0;
-    let walls = f64::from(settings.wall_loops);
+    let count = wall_count(settings, index);
+    let walls = f64::from(count);
     let solid = width_of(settings, PathKind::SolidInfill);
     // Walls as wide as the solid infill, and what wider or narrower ones
     // add: with equal widths exactly what it is without widths of their own.
-    let wider = match settings.wall_loops {
+    let wider = match count {
         0 => 0.0,
         n => {
             (width_of(settings, PathKind::OuterWall) - solid)
@@ -4701,7 +4713,7 @@ fn lightning_infill(
         if !lightning(settings) {
             return Vec::new();
         }
-        let fill_area = fill_area(&printed_slice(slices, index, settings), settings);
+        let fill_area = fill_area(&printed_slice(slices, index, settings), settings, index);
         if fill_area.is_empty() {
             return fill_area;
         }
@@ -4849,7 +4861,7 @@ fn combined_sparse<'a>(
     for layer in group.clone() {
         let own = layers.at(layer);
         let inside = layers.modifiers(layer);
-        let fill = fill_area(&printed_slice(slices, layer, own), own);
+        let fill = fill_area(&printed_slice(slices, layer, own), own, layer);
         let split = split_solid_sparse(model, heights, layer, &fill, own);
         let (_, area) = match inside.is_empty() {
             true => split,
@@ -6652,6 +6664,29 @@ mod tests {
             settings.seam_points = bad.into();
             assert!(settings.validate().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn every_other_layer_can_have_an_extra_wall() {
+        let loops = |extra: bool| -> Vec<usize> {
+            let settings = Settings {
+                alternate_extra_wall: extra,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&Mesh::cuboid(20.0, 20.0, 5.0), &settings).unwrap();
+            (toolpaths.layers[4..8].iter())
+                .map(|layer| {
+                    (layer.paths.iter())
+                        .filter(|p| {
+                            p.closed && matches!(p.kind, PathKind::OuterWall | PathKind::InnerWall)
+                        })
+                        .count()
+                })
+                .collect()
+        };
+        let walls = Settings::default().wall_loops as usize;
+        assert_eq!(loops(false), [walls; 4]);
+        assert_eq!(loops(true), [walls, walls + 1, walls, walls + 1]);
     }
 
     #[test]
