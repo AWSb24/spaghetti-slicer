@@ -952,7 +952,16 @@ fn slice(
     .map_err(|e| thumbnail_error(&e))?;
 
     let first = inputs.first().map_or_else(PathBuf::new, PathBuf::clone);
-    let output = output.unwrap_or_else(|| first.with_extension("gcode"));
+    let output = match output {
+        Some(output) => output,
+        // Beside the first model, named as `filename_format` says.
+        None => {
+            let base = first.file_stem().unwrap_or_default().to_string_lossy();
+            let name = slicer_gcode::output_filename(&settings, &base, &result.stats)
+                .map_err(|e| e.diagnostic())?;
+            first.with_file_name(name)
+        }
+    };
     // A name ending in .gcode.3mf asks for the container of Bambu Lab
     // printers around the same G-code.
     let container = output

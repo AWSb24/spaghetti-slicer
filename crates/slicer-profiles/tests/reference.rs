@@ -151,6 +151,7 @@ fn settings_reference_is_current() {
                 | "change_extrusion_role_gcode"
                 | "printing_by_object_gcode"
                 | "file_start_gcode"
+                | "filename_format"
                 | "before_layer_change_gcode"
                 | "layer_change_gcode"
                 | "timelapse_gcode"

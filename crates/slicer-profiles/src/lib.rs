@@ -1173,6 +1173,13 @@ pub struct Settings {
     /// G-code for the filament before a change away from it and before the
     /// end G-code. Placeholders as in `filament_start_gcode`.
     pub filament_end_gcode: String,
+    /// Name of the output file where the command line is given none,
+    /// beside the first model. Placeholders as in `start_gcode`, and
+    /// `{input_filename_base}` (the name of the model without its
+    /// extension), `{print_time}` (such as `1h02m03s`) and
+    /// `{used_filament_length}` (in mm). A name ending in `.gcode.3mf`
+    /// gives the container of Bambu Lab printers.
+    pub filename_format: String,
     /// G-code at the very top of the file, before anything else, for
     /// printers that read the time and filament of a print from its first
     /// lines. Placeholders as in `start_gcode`, and `{print_time_total_sec}`
@@ -1470,6 +1477,7 @@ impl Default for Settings {
             change_extrusion_role_gcode: String::new(),
             printing_by_object_gcode: String::new(),
             file_start_gcode: String::new(),
+            filename_format: "{input_filename_base}.gcode".to_owned(),
             layer_change_gcode: String::new(),
             timelapse_gcode: String::new(),
             pause_heights: String::new(),
