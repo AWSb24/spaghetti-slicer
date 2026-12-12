@@ -310,7 +310,7 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
                 .map(|id| format!(" tray_info_idx=\"{id}\""))
                 .unwrap_or_default();
             format!(
-                "    <filament id=\"{}\"{tray} type=\"{}\" color=\"{}\" used_m=\"{:.2}\" used_g=\"{:.2}\" nozzle_diameter=\"{:.2}\" volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\"/>\n",
+                "    <filament id=\"{}\"{tray} type=\"{}\" color=\"{}\" used_m=\"{:.2}\" used_g=\"{:.2}\" group_id=\"0\" nozzle_diameter=\"{:.2}\" volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\" directly_used=\"true\"/>\n",
                 f.id, f.kind, f.colour, f.used_m, f.used_g, info.nozzle_diameter
             )
         })
@@ -347,17 +347,21 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
         .model_id()
         .map(|id| format!("    <metadata key=\"printer_model_id\" value=\"{id}\"/>\n"))
         .unwrap_or_default();
-    // Every filament up to the highest one prints with the one nozzle.
-    let filament_maps = vec!["1"; filament_columns(info)[0].len()].join(" ");
+    // Every filament up to the highest one prints with the one nozzle,
+    // none bound to it.
+    let count = filament_columns(info)[0].len();
+    let filament_maps = vec!["1"; count].join(" ");
+    let limit_maps = vec!["0"; count].join(" ");
     // As Bambu Studio writes them: one direct drive extruder (type 0) with a
     // standard nozzle (volume type 0), no timelapse and no pauses. Objects
     // are not listed and not labelled, so the printer cannot skip one.
     let slice_info = format!(
-        "{XML}<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n    <header_item key=\"X-BBL-Client-Version\" value=\"{BAMBU_STUDIO_VERSION}\"/>\n  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>\n    <metadata key=\"extruder_type\" value=\"0\"/>\n    <metadata key=\"nozzle_volume_type\" value=\"0\"/>\n{model_id}    <metadata key=\"nozzle_diameters\" value=\"{}\"/>\n    <metadata key=\"timelapse_type\" value=\"0\"/>\n    <metadata key=\"prediction\" value=\"{:.0}\"/>\n    <metadata key=\"weight\" value=\"{:.2}\"/>\n    <metadata key=\"pause_count\" value=\"0\"/>\n    <metadata key=\"outside\" value=\"false\"/>\n    <metadata key=\"support_used\" value=\"false\"/>\n    <metadata key=\"label_object_enabled\" value=\"false\"/>\n    <metadata key=\"support_material_on_wipe_tower\" value=\"false\"/>\n    <metadata key=\"enable_filament_dynamic_map\" value=\"false\"/>\n    <metadata key=\"has_filament_switcher\" value=\"false\"/>\n    <metadata key=\"multi_nozzle_diameter_mode\" value=\"0\"/>\n    <metadata key=\"filament_maps\" value=\"{filament_maps}\"/>\n{filaments}    <layer_filament_lists>\n{layer_lists}    </layer_filament_lists>\n  </plate>\n</config>\n",
-        info.nozzle_diameter, info.seconds, info.weight_g,
+        "{XML}<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n    <header_item key=\"X-BBL-Client-Version\" value=\"{BAMBU_STUDIO_VERSION}\"/>\n  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>\n    <metadata key=\"extruder_type\" value=\"0\"/>\n    <metadata key=\"nozzle_volume_type\" value=\"0\"/>\n{model_id}    <metadata key=\"nozzle_diameters\" value=\"{}\"/>\n    <metadata key=\"timelapse_type\" value=\"0\"/>\n    <metadata key=\"prediction\" value=\"{:.0}\"/>\n    <metadata key=\"weight\" value=\"{:.2}\"/>\n    <metadata key=\"pause_count\" value=\"0\"/>\n    <metadata key=\"outside\" value=\"false\"/>\n    <metadata key=\"support_used\" value=\"false\"/>\n    <metadata key=\"label_object_enabled\" value=\"false\"/>\n    <metadata key=\"support_material_on_wipe_tower\" value=\"false\"/>\n    <metadata key=\"enable_filament_dynamic_map\" value=\"false\"/>\n    <metadata key=\"has_filament_switcher\" value=\"false\"/>\n    <metadata key=\"multi_nozzle_diameter_mode\" value=\"0\"/>\n    <metadata key=\"filament_maps\" value=\"{filament_maps}\"/>\n    <metadata key=\"limit_filament_maps\" value=\"{limit_maps}\"/>\n{filaments}    <nozzle id=\"0\" extruder_id=\"1\" nozzle_diameter=\"{}\" volume_type=\"Standard\"/>\n    <layer_filament_lists>\n{layer_lists}    </layer_filament_lists>\n  </plate>\n</config>\n",
+        info.nozzle_diameter, info.seconds, info.weight_g, info.nozzle_diameter,
     );
     let project_settings = project_settings(info);
     let plate_json = plate_json(info);
+    let sequence = filament_sequence(info);
     let checksum = md5_hex(gcode.as_bytes());
     let mut parts: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", content_types.as_bytes()),
@@ -376,6 +380,7 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
             project_settings.as_bytes(),
         ),
         ("Metadata/plate_1.json", plate_json.as_bytes()),
+        ("Metadata/filament_sequence.json", sequence.as_bytes()),
     ];
     for (name, png) in [(LARGE, &info.thumbnail), (SMALL, &info.thumbnail_small)] {
         if !png.is_empty() {
@@ -432,9 +437,13 @@ fn project_settings(info: &PrintInfo) -> String {
     format!("{{\n{}\n}}\n", lines.join(",\n"))
 }
 
-/// `Metadata/plate_1.json`: plate, nozzle and filaments of the plate.
+/// `Metadata/plate_1.json`: plate, nozzle and the filaments the plate
+/// uses, with their colours and their numbers counted from 0. The printer
+/// offers the AMS spools for exactly these.
 fn plate_json(info: &PrintInfo) -> String {
-    let [_, colours, ids] = filament_columns(info);
+    let used = info.filament_list();
+    let colours: Vec<&str> = used.iter().map(|f| f.colour.as_str()).collect();
+    let ids: Vec<String> = used.iter().map(|f| (f.id - 1).to_string()).collect();
     let first = info
         .layer_filaments
         .first()
@@ -447,10 +456,36 @@ fn plate_json(info: &PrintInfo) -> String {
         ""
     };
     format!(
-        "{{\"bed_type\": \"{bed}\", \"filament_colors\": {}, \"filament_ids\": {}, \"first_extruder\": {first}, \"is_seq_print\": false, \"nozzle_diameter\": {}, \"version\": 2}}\n",
+        "{{\"bed_type\": \"{bed}\", \"filament_colors\": {}, \"filament_ids\": [{}], \"first_extruder\": {first}, \"is_seq_print\": false, \"nozzle_diameter\": {}, \"version\": 2}}\n",
         json_list(&colours),
-        json_list(&ids),
+        ids.join(","),
         info.nozzle_diameter
+    )
+}
+
+/// `Metadata/filament_sequence.json`: the filaments of the plate, counted
+/// from 1, in the order they are first printed, all with the one nozzle.
+fn filament_sequence(info: &PrintInfo) -> String {
+    let mut sequence: Vec<u32> = Vec::new();
+    for run in &info.layer_filaments {
+        for &f in &run.filaments {
+            if !sequence.contains(&(f + 1)) {
+                sequence.push(f + 1);
+            }
+        }
+    }
+    for f in info.filament_list() {
+        if !sequence.contains(&f.id) {
+            sequence.push(f.id);
+        }
+    }
+    let zeros = |n: usize| vec!["0"; n].join(",");
+    let list: Vec<String> = sequence.iter().map(u32::to_string).collect();
+    format!(
+        "{{\"plate_1\":{{\"nozzle_sequence\":[{}],\"optimal_assignment\":[{}],\"sequence\":[{}]}}}}\n",
+        zeros(sequence.len()),
+        zeros(filament_columns(info)[0].len()),
+        list.join(",")
     )
 }
 
@@ -508,7 +543,7 @@ mod tests {
         assert!(info.contains("key=\"weight\" value=\"3.46\""), "{info}");
         assert!(info.contains("layer_ranges=\"0 99\""), "{info}");
         assert!(
-            info.contains("<filament id=\"1\" tray_info_idx=\"GFL99\" type=\"PLA\" color=\"#FFFFFF\" used_m=\"1.20\" used_g=\"3.46\" nozzle_diameter=\"0.40\" volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\"/>"),
+            info.contains("<filament id=\"1\" tray_info_idx=\"GFL99\" type=\"PLA\" color=\"#FFFFFF\" used_m=\"1.20\" used_g=\"3.46\" group_id=\"0\" nozzle_diameter=\"0.40\" volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\" directly_used=\"true\"/>"),
             "{info}"
         );
         assert!(read("Metadata/model_settings.config").contains("Metadata/plate_1.gcode"));
@@ -543,8 +578,8 @@ mod tests {
             .unwrap()
             .read_to_string(&mut text)
             .unwrap();
-        let rest = "volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\"/>";
-        assert!(text.contains(&format!("    <filament id=\"1\" tray_info_idx=\"GFL99\" type=\"PLA\" color=\"#FF8000\" used_m=\"1.50\" used_g=\"4.50\" nozzle_diameter=\"0.00\" {rest}\n    <filament id=\"3\" tray_info_idx=\"GFG99\" type=\"PETG\" color=\"#202020\" used_m=\"0.25\" used_g=\"0.75\" nozzle_diameter=\"0.00\" {rest}\n    <layer_filament_lists>")), "{text}");
+        let rest = "volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\" directly_used=\"true\"/>";
+        assert!(text.contains(&format!("    <filament id=\"1\" tray_info_idx=\"GFL99\" type=\"PLA\" color=\"#FF8000\" used_m=\"1.50\" used_g=\"4.50\" group_id=\"0\" nozzle_diameter=\"0.00\" {rest}\n    <filament id=\"3\" tray_info_idx=\"GFG99\" type=\"PETG\" color=\"#202020\" used_m=\"0.25\" used_g=\"0.75\" group_id=\"0\" nozzle_diameter=\"0.00\" {rest}\n    <nozzle id=\"0\"")), "{text}");
         assert!(
             text.contains("key=\"filament_maps\" value=\"1 1 1\""),
             "{text}"
@@ -619,6 +654,19 @@ mod tests {
             "{plate}"
         );
         assert!(plate.contains("\"first_extruder\": 3"), "{plate}");
+        // Only the filaments the plate uses, numbered from 0, as Bambu
+        // Studio writes them.
+        assert!(plate.contains("\"filament_ids\": [0,3]"), "{plate}");
+        assert!(
+            slice_info.contains("<nozzle id=\"0\" extruder_id=\"1\""),
+            "{slice_info}"
+        );
+        let sequence = read("Metadata/filament_sequence.json");
+        assert!(sequence.contains("\"sequence\":[4,1]"), "{sequence}");
+        assert!(
+            sequence.contains("\"optimal_assignment\":[0,0,0,0]"),
+            "{sequence}"
+        );
         assert!(plate.contains("\"nozzle_diameter\": 0.4"), "{plate}");
 
         // Without a printer only the nozzle and the filaments are named.
