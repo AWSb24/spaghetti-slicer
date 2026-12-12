@@ -52,7 +52,7 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
 - **Platten-Temperaturen** je Plattentyp (siehe A3) und `curr_bed_type` beim Import.
 - **Naht**: ~~`aligned`~~ (erledigt), `staggered_inner_seams`, `seam_gap`, Naht weg von Überhängen.
 - **Muster**:
-  - Füllung: ~~`crosshatch`, `alignedrectilinear`~~ erledigt; Bambus `zig-zag`, Orcas `rectilinear` und `line` werden als `rectilinear`, `adaptivecubic` als `cubic` übernommen (ohne Verdichtung an den Wänden); offen: `3dhoneycomb`, `zigzag`, `tri-hexagon`, `quartercubic`, `supportcubic`, `tpmsd`/`tpmsfk`, `hilbertcurve`, `archimedeanchords`, `octagramspiral`, `lateral-lattice`;
+  - Füllung: ~~`crosshatch`, `alignedrectilinear`, `tri-hexagon`~~ erledigt; Bambus `zig-zag`, Orcas `rectilinear` und `line` werden als `rectilinear`, `adaptivecubic` als `cubic` übernommen (ohne Verdichtung an den Wänden); offen: `3dhoneycomb`, `zigzag`, `quartercubic`, `supportcubic`, `tpmsd`/`tpmsfk`, `hilbertcurve`, `archimedeanchords`, `octagramspiral`, `lateral-lattice`;
   - Oberseite: ~~`monotonicline`~~ erledigt (Bambus Standard; wurde vorher beim Import übersprungen, unser `monotonic` entspricht ihm), offen: `hilbertcurve`, `archimedeanchords`, `octagramspiral`, `spiralinset`;
   - Innere Vollfüllung: eigenes Muster (`internal_solid_infill_pattern`).
 - **Schalen**: ~~Mindestdicke (`top_shell_thickness`/`bottom_shell_thickness`)~~ erledigt (für die ganze Platte), `ensure_vertical_shell_thickness`, `alternate_extra_wall`, Extrawände an Überhängen.

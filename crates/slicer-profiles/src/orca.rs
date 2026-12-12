@@ -251,6 +251,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
             ("crosshatch", "crosshatch"),
             ("grid", "grid"),
             ("triangles", "triangles"),
+            ("tri-hexagon", "trihexagon"),
             ("gyroid", "gyroid"),
             ("honeycomb", "honeycomb"),
             ("cubic", "cubic"),

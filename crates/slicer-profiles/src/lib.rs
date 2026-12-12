@@ -61,6 +61,10 @@ pub enum InfillPattern {
     /// has risen by the distance between them, so that they form a
     /// three-dimensional lattice of crossed layers.
     CrossHatch,
+    /// Lines in three directions 60° apart, the same on every layer, that
+    /// do not all meet in one point: they form hexagons with a triangle at
+    /// every corner (a trihexagonal tiling).
+    TriHexagon,
 }
 
 /// Pattern of the solid infill of a top or bottom surface.

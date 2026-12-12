@@ -4270,6 +4270,16 @@ fn sparse_infill(
                         work.push(Work::Lines(lines, PathKind::SparseInfill, 0.0));
                     }
                 }
+                InfillPattern::TriHexagon => {
+                    // As much material as triangles; the middle set is not
+                    // moved to meet the crossings of the other two.
+                    let spacing = 3.0 * width / density;
+                    for turn in [0.0, 60.0, 120.0] {
+                        let d = HatchDirection::degrees(settings.infill_angle + turn);
+                        let lines = polygon::hatch(sparse, spacing, d, min_length);
+                        work.push(Work::Lines(lines, PathKind::SparseInfill, 0.0));
+                    }
+                }
                 InfillPattern::Gyroid => {
                     let angle = settings.infill_angle;
                     let lines = infill::gyroid(sparse, width / density, z, angle, min_length);
@@ -6584,7 +6594,8 @@ mod tests {
         assert!(sparse.iter().all(|p| p.points.len() == 2));
     }
 
-    const PATTERNS: [InfillPattern; 9] = [
+    const PATTERNS: [InfillPattern; 10] = [
+        InfillPattern::TriHexagon,
         InfillPattern::Rectilinear,
         InfillPattern::AlignedRectilinear,
         InfillPattern::CrossHatch,
@@ -6647,7 +6658,7 @@ mod tests {
                     .sum()
             })
             .collect();
-        let grid = lengths[3];
+        let grid = lengths[4];
         assert!(grid > 1000.0, "{grid}");
         for (pattern, length) in PATTERNS.iter().zip(&lengths) {
             // Rectilinear lines are as long as the others; the connections
@@ -6765,6 +6776,31 @@ mod tests {
                         .map(|m| near_line(p, m))
                         .fold(f64::MAX, f64::min);
                     assert!(off < 1e-6, "{p:?} is {off} mm off the middle lines");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 4, "{checked}");
+
+        // Tri-hexagon: the same directions, but no crossing of the first and
+        // the last lies on a middle line.
+        settings.infill_pattern = InfillPattern::TriHexagon;
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        assert_eq!(sparse(&toolpaths.layers[10]), sparse(&toolpaths.layers[11]));
+        let lines: Vec<[Point; 2]> = sparse(&toolpaths.layers[10])
+            .iter()
+            .flat_map(|points| points.windows(2).map(|w| [w[0], w[1]]))
+            .filter(|s| distance(s[0], s[1]) > 5.0)
+            .collect();
+        let family = |deg: f64| lines.iter().filter(move |s| (angle(s) - deg).abs() < 0.01);
+        let mut checked = 0;
+        for a in family(45.0) {
+            for b in family(165.0) {
+                if let Some(p) = crossing(a, b) {
+                    let off = family(105.0)
+                        .map(|m| near_line(p, m))
+                        .fold(f64::MAX, f64::min);
+                    assert!(off > 0.5, "{p:?} lies on a middle line");
                     checked += 1;
                 }
             }
