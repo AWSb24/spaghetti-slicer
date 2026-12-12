@@ -273,6 +273,11 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "bottom_surface_pattern",
         Kind::Choice(SURFACE_PATTERNS),
     ),
+    (
+        "internal_solid_infill_pattern",
+        "internal_solid_pattern",
+        Kind::Choice(SURFACE_PATTERNS),
+    ),
     ("infill_direction", "infill_angle", Kind::Angle),
     ("infill_wall_overlap", "infill_overlap", Kind::Percent),
     ("infill_combination", "infill_combination", Kind::Flag),

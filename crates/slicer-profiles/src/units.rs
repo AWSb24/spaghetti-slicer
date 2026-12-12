@@ -90,6 +90,7 @@
     ("bottom_shell_thickness", "mm"),
     ("top_surface_pattern", ""),
     ("bottom_surface_pattern", ""),
+    ("internal_solid_pattern", ""),
     ("spiral_vase", ""),
     ("infill_density", "%"),
     ("infill_pattern", ""),

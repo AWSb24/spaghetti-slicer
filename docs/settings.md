@@ -91,6 +91,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `bottom_shell_thickness` | 0 | mm | 0 to 100 | Least thickness of the bottom shell in millimetres, like `top_shell_thickness` for `bottom_layers`. |
 | `top_surface_pattern` | rectilinear |  | `rectilinear`, `monotonic`, `concentric`, `hilbertcurve` | Pattern of the solid infill of top surfaces: the parts of a layer with nothing above them. Other solid infill and bridges keep rectilinear lines. |
 | `bottom_surface_pattern` | rectilinear |  | `rectilinear`, `monotonic`, `concentric`, `hilbertcurve` | Pattern of the solid infill of the first layer, the bottom surface on the bed. |
+| `internal_solid_pattern` | rectilinear |  | `rectilinear`, `monotonic`, `concentric`, `hilbertcurve` | Pattern of the solid infill inside the part, below top and above bottom surfaces. |
 | `spiral_vase` | false |  | `true`, `false` | Vase mode: above the solid bottom layers, the outer wall alone is printed as one line rising continuously, without seams, infill or top layers. With several islands each one rises as a spiral of its own, with a travel between them; holes of the outline are left out. One wall loop, no supports. |
 | `infill_density` | 15 | % | 0 to 100 | Sparse infill density in percent. |
 | `infill_pattern` | grid |  | `rectilinear`, `grid`, `triangles`, `gyroid`, `honeycomb`, `cubic`, `concentric`, `lightning`, `alignedrectilinear`, `crosshatch`, `trihexagon`, `hilbertcurve`, `3dhoneycomb` | Sparse infill pattern. |

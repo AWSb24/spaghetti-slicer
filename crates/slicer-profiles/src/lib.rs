@@ -594,6 +594,9 @@ pub struct Settings {
     /// Pattern of the solid infill of the first layer, the bottom surface
     /// on the bed.
     pub bottom_surface_pattern: SurfacePattern,
+    /// Pattern of the solid infill inside the part, below top and above
+    /// bottom surfaces.
+    pub internal_solid_pattern: SurfacePattern,
     /// Vase mode: above the solid bottom layers, the outer wall alone is
     /// printed as one line rising continuously, without seams, infill or
     /// top layers. With several islands each one rises as a spiral of its
@@ -1261,6 +1264,7 @@ impl Default for Settings {
             bottom_shell_thickness: 0.0,
             top_surface_pattern: SurfacePattern::Rectilinear,
             bottom_surface_pattern: SurfacePattern::Rectilinear,
+            internal_solid_pattern: SurfacePattern::Rectilinear,
             spiral_vase: false,
             infill_density: 15.0,
             infill_pattern: InfillPattern::Grid,

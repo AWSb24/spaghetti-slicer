@@ -69,7 +69,7 @@ fn settings_reference_is_current() {
                     "`rectilinear`, `grid`, `triangles`, `gyroid`, `honeycomb`, `cubic`, `concentric`, `lightning`, `alignedrectilinear`, `crosshatch`, `trihexagon`, `hilbertcurve`, `3dhoneycomb`"
                         .to_string()
                 }
-                "top_surface_pattern" | "bottom_surface_pattern" => {
+                "top_surface_pattern" | "bottom_surface_pattern" | "internal_solid_pattern" => {
                     "`rectilinear`, `monotonic`, `concentric`, `hilbertcurve`".to_string()
                 }
                 "wall_order" => "`inner_outer`, `outer_inner`".to_string(),

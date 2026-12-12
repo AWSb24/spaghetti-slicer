@@ -4216,6 +4216,17 @@ fn region_work(
             PathKind::TopSurface,
         ),
     };
+    // The rest in its own pattern, all of it a surface without anything
+    // above that counts; straight lines need no split.
+    let (solid, inside) = infill::surface(
+        solid,
+        None,
+        settings.internal_solid_pattern,
+        angle,
+        solid_width,
+        PathKind::SolidInfill,
+    );
+    work.extend(inside);
     let solid_lines = polygon::hatch(&solid, solid_width, direction, min_length);
     // Joined by straight links; following the boundary instead (as sparse
     // rectilinear infill does) saves a few travels but adds many points.
@@ -8070,6 +8081,34 @@ mod tests {
             "{} {}",
             count(&thick),
             count(&plain)
+        );
+    }
+
+    #[test]
+    fn internal_solid_infill_has_a_pattern_of_its_own() {
+        // The layer right below the top surface of a cube: solid infill,
+        // but no surface.
+        let closed = |pattern: SurfacePattern| -> (usize, f64) {
+            let settings = Settings {
+                internal_solid_pattern: pattern,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&Mesh::cuboid(20.0, 20.0, 5.0), &settings).unwrap();
+            let layer = &toolpaths.layers[toolpaths.layers.len() - 2];
+            let solid = layer
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::SolidInfill);
+            let loops = solid.filter(|p| p.closed).count();
+            (loops, extruded_length(layer, PathKind::SolidInfill))
+        };
+        let (plain, length) = closed(SurfacePattern::Rectilinear);
+        let (loops, concentric) = closed(SurfacePattern::Concentric);
+        assert_eq!(plain, 0);
+        assert!(loops > 10, "{loops}");
+        assert!(
+            (concentric / length - 1.0).abs() < 0.1,
+            "{concentric} {length}"
         );
     }
 
