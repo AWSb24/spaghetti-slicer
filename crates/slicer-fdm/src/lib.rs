@@ -1913,6 +1913,8 @@ fn generate_together(
             }
         }
     }
+    // Supports end exactly the top distance below what they carry.
+    exact_support_tops(&mut layers, &supports, &heights, settings);
     // The raft goes under everything the first layer prints; the layers of
     // the model and their supports move up onto it.
     if shared.raft_lift.is_some() {
@@ -3191,7 +3193,13 @@ fn gap_layers(distance: f64, heights: &[f64], settings: &Settings) -> Vec<usize>
     }
     if heights.iter().skip(1).all(|&h| h == layer_height) {
         // At most 10 mm over at least 0.02 mm (see `Settings::limits`).
-        let layers = ((distance / layer_height + 0.5).floor() as usize).max(least);
+        // Rounded up when a thin layer on the support makes up the rest
+        // (see `exact_support_tops`).
+        let layers = match settings.independent_support_layer_height {
+            true => (distance / layer_height - 1e-9).ceil() as usize,
+            false => (distance / layer_height + 0.5).floor() as usize,
+        };
+        let layers = layers.max(least);
         return vec![layers; heights.len()];
     }
     (0..heights.len())
@@ -3592,6 +3600,80 @@ fn shared_work(
         }
     }
     shared
+}
+
+/// With `independent_support_layer_height` and layers all of
+/// `layer_height`, a thin layer of interface on every top of the supports
+/// of `layers` (the model's, `supports` their areas), as thick as the gap
+/// to what they carry was rounded up by (see [`gap_layers`]), so that the
+/// gap is exactly `support_top_z_distance`. Each goes right after the
+/// layer whose supports it covers, with that layer's support extruder.
+fn exact_support_tops(
+    layers: &mut Vec<Layer>,
+    supports: &[(Shapes, Shapes)],
+    heights: &[f64],
+    settings: &Settings,
+) {
+    let h = settings.layer_height;
+    let distance = settings.support_top_z_distance;
+    if !settings.independent_support_layer_height
+        || distance <= 0.0
+        || h <= 0.0
+        || heights.iter().skip(1).any(|&x| x != h)
+    {
+        return;
+    }
+    let extra = (distance / h - 1e-9).ceil() * h - distance;
+    // Thinner than this the gap is close enough.
+    if extra < 0.01 {
+        return;
+    }
+    let width = width_of(settings, PathKind::Support);
+    let spacing = match settings.support_interface_spacing {
+        s if s > 0.0 => s.max(width),
+        _ => SUPPORT_INTERFACE_SPACING * width,
+    };
+    let (_, across) = support_directions(settings);
+    for index in (0..supports.len().min(layers.len())).rev() {
+        let (area, _) = &supports[index];
+        if area.is_empty() {
+            continue;
+        }
+        let top = match supports.get(index + 1) {
+            Some((above, _)) if !above.is_empty() => polygon::difference(area, above),
+            _ => area.clone(),
+        };
+        let top = polygon::clean(polygon::offset(&top, -0.5 * width), width * width, 0.0);
+        if top.is_empty() {
+            continue;
+        }
+        let layer = &layers[index];
+        let support = (layer.paths.iter())
+            .find(|p| matches!(p.kind, PathKind::Support | PathKind::SupportInterface));
+        let Some(extruder) = support.map(|p| p.extruder) else {
+            continue;
+        };
+        let last = layer.paths.last().and_then(|p| p.points.last());
+        let mut position = last.copied().unwrap_or([0.0, 0.0]);
+        let lines = polygon::hatch(&top, spacing, across, 0.5 * width);
+        let mut paths = Vec::new();
+        for piece in with_widths(
+            vec![Work::Lines(lines, PathKind::SupportInterface, 0.0)],
+            settings,
+        ) {
+            push_work(piece, &mut position, &mut paths, &NO_MARKS);
+        }
+        for path in &mut paths {
+            path.extruder = extruder;
+        }
+        let thin = Layer {
+            z: layer.z + extra,
+            height: extra,
+            paths,
+            spiral: false,
+        };
+        layers.insert(index + 1, thin);
+    }
 }
 
 /// The layers whose support lines are printed together with those of layer
@@ -6218,6 +6300,49 @@ mod tests {
             extruded_length(&toolpaths.layers[12], PathKind::SolidInfill),
             0.0
         );
+    }
+
+    #[test]
+    fn supports_end_exactly_the_top_distance_below() {
+        // A shelf 5 mm up, hanging out 15 mm from a pillar, on supports
+        // 0.3 mm below it with layers of 0.2 mm.
+        let mut mesh = Mesh::cuboid(10.0, 20.0, 5.0);
+        let mut shelf = Mesh::cuboid(25.0, 20.0, 2.0);
+        shelf.translate([0.0, 0.0, 5.0]);
+        mesh.merge(&shelf);
+        let layers = |independent: bool| -> Vec<Layer> {
+            let settings = Settings {
+                supports: true,
+                support_top_z_distance: 0.3,
+                independent_support_layer_height: independent,
+                ..Settings::default()
+            };
+            generate(&mesh, &settings).unwrap().layers
+        };
+        let plain = layers(false);
+        assert!(
+            plain
+                .iter()
+                .all(|l| (l.height - 0.2).abs() < 1e-9 || l.z < 0.3)
+        );
+        let exact = layers(true);
+        assert_eq!(exact.len(), plain.len() + 1);
+        let thin: Vec<&Layer> = exact
+            .iter()
+            .filter(|l| (l.height - 0.1).abs() < 1e-9)
+            .collect();
+        assert_eq!(thin.len(), 1);
+        let thin = thin[0];
+        assert!(!thin.paths.is_empty());
+        assert!(
+            thin.paths
+                .iter()
+                .all(|p| p.kind == PathKind::SupportInterface)
+        );
+        // Its top lies 0.3 mm below the bottom of the shelf.
+        assert!((thin.z - 4.7).abs() < 1e-6, "{}", thin.z);
+        // The layers stay in order.
+        assert!(exact.windows(2).all(|w| w[0].z < w[1].z));
     }
 
     #[test]

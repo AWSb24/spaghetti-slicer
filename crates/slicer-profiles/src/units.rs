@@ -132,6 +132,7 @@
     ("support_layer_height", "mm"),
     ("support_remove_small_overhangs", ""),
     ("support_ironing", ""),
+    ("independent_support_layer_height", ""),
     ("support_expansion", "mm"),
     ("tree_branch_angle", "°"),
     ("support_threshold_angle", "°"),

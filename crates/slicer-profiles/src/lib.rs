@@ -679,6 +679,12 @@ pub struct Settings {
     /// `ironing_speed`), so that the surface printed on it comes out
     /// smoother.
     pub support_ironing: bool,
+    /// Supports keep exactly `support_top_z_distance` below the surface
+    /// they carry instead of a whole number of layers: the gap is rounded
+    /// up to whole layers and the top of the support gets a thin layer of
+    /// interface of its own height that makes up the difference. Only with
+    /// layers all of `layer_height`.
+    pub independent_support_layer_height: bool,
     /// Number of skirt loops around the first layer.
     pub skirt_loops: u32,
     /// Distance between skirt and model.
@@ -1383,6 +1389,7 @@ impl Default for Settings {
             support_layer_height: 0.0,
             support_remove_small_overhangs: false,
             support_ironing: false,
+            independent_support_layer_height: false,
             support_expansion: 0.0,
             tree_branch_angle: 45.0,
             support_threshold_angle: 0.0,

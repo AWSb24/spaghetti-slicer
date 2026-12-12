@@ -454,6 +454,11 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     // interface is ironed with the flow and spacing of the top surfaces.
     ("support_ironing", "support_ironing", Kind::Flag),
     (
+        "independent_support_layer_height",
+        "independent_support_layer_height",
+        Kind::Flag,
+    ),
+    (
         "support_remove_small_overhang",
         "support_remove_small_overhangs",
         Kind::Flag,

@@ -122,6 +122,7 @@ fn settings_reference_is_current() {
                 | "staggered_inner_seams"
                 | "support_remove_small_overhangs"
                 | "support_ironing"
+                | "independent_support_layer_height"
                 | "retract_on_layer_change"
                 | "draft_shield" =>"`true`, `false`".to_string(),
                 "thumbnails" => "sizes like `48x48,300x300`, empty for none".to_string(),
