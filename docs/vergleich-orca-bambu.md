@@ -47,7 +47,7 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
 - **Wandgenerator Arachne** (`wall_generator`, `min_bead_width`, `min_feature_size`, Übergangslängen). Bei uns sind die Wandschleifen klassisch mit fester Breite. Was keine Wand mehr fasst (dünne Wände, Lücken zwischen Wänden und zur Füllung), füllt eine Linie entlang der Mittelachse, deren Breite der Stelle folgt; das ist Arachnes Hauptnutzen. Mit `wall_generator = arachne` (aus Orca übernommen) wird eine solche Linie, die breiter als 1,5 Linienbreiten wäre, zu zwei halb so breiten Linien nebeneinander. Es fehlt, dass sich Anzahl und Breite der Wandschleifen selbst über die Dicke verteilen (z. B. zwei 0,5-mm-Wände statt zweier 0,42-mm-Wände und einer schmalen Mittellinie), mit allmählichen Übergängen, und Arachnes Längen und Mindestbreiten.
 - **Rückzug**:
   - ~~Rückzug beim Schichtwechsel~~ erledigt (`retract_on_layer_change`, X1C wie Bambu Studio);
-  - Z-Hop-Arten (schräg, spiralförmig: `z_hop_types`, `travel_slope`), ~~Z-Hop nur in einem Höhenbereich~~ erledigt (`z_hop_above`/`z_hop_below`);
+  - ~~Z-Hop-Arten (schräg, spiralförmig: `z_hop_types`, `travel_slope`)~~ erledigt (`z_hop_type`, `travel_slope`; Orcas „Auto“ wird spiralförmig), ~~Z-Hop nur in einem Höhenbereich~~ erledigt (`z_hop_above`/`z_hop_below`);
   - ~~`retract_before_wipe`~~ erledigt, ~~`wipe_speed`~~ (erledigt, in mm/s), Wischen an Schleifen (`wipe_on_loops`, `wipe_before_external_loop`);
   - ~~eigene Rückzugslänge beim Werkzeugwechsel~~ erledigt (`retraction_length_toolchange`, aus Orcas `retract_length_toolchange`), ~~Firmware-Rückzug~~ erledigt (`firmware_retraction`: `G10`/`G11`, ohne Wischen).
 - **Platten-Temperaturen** je Plattentyp (siehe A3) und `curr_bed_type` beim Import.

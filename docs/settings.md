@@ -222,6 +222,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `z_hop` | 0 | mm | 0 to 10 | Nozzle lift during retracted travel moves; 0 disables it. |
 | `z_hop_above` | 0 | mm | 0 to 2000 | The nozzle only lifts (`z_hop`) on layers at least this high, in millimetres. |
 | `z_hop_below` | 0 | mm | 0 to 2000 | The nozzle only lifts (`z_hop`) on layers at most this high, in millimetres; 0 sets no limit. |
+| `z_hop_type` | normal |  | `normal`, `slope`, `spiral` | How the nozzle lifts: `normal`, `slope` or `spiral`. |
+| `travel_slope` | 3 | ° | 1 to 90 | Angle above the horizontal at which the nozzle lifts with `z_hop_type` `slope` or `spiral`, in degrees. |
 | `retract_on_layer_change` | false |  | `true`, `false` | Retract (and wipe) before going up to the next layer, whatever the travel there. |
 | `wipe_distance` | 0 | mm | 0 to 20 | Before a travel, the nozzle goes back this far along the line just printed while it retracts, wiping off what oozes; 0 turns it off. |
 | `wipe_speed` | 0 | mm/s | 0 to 1000 | Speed of that wipe in mm/s; 0 takes `travel_speed`. |

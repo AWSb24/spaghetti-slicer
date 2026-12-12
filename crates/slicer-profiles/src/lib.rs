@@ -188,6 +188,18 @@ pub enum WallGenerator {
     Arachne,
 }
 
+/// How the nozzle lifts for `z_hop`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ZHopType {
+    /// Straight up, then over.
+    Normal,
+    /// Up on the way of the travel, at `travel_slope`.
+    Slope,
+    /// Up on a small circle (`G2` with Z) at `travel_slope`, then over.
+    Spiral,
+}
+
 /// Pattern of the body of a support, below its dense interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1105,6 +1117,11 @@ pub struct Settings {
     /// The nozzle only lifts (`z_hop`) on layers at most this high, in
     /// millimetres; 0 sets no limit.
     pub z_hop_below: f64,
+    /// How the nozzle lifts: `normal`, `slope` or `spiral`.
+    pub z_hop_type: ZHopType,
+    /// Angle above the horizontal at which the nozzle lifts with
+    /// `z_hop_type` `slope` or `spiral`, in degrees.
+    pub travel_slope: f64,
     /// Retract (and wipe) before going up to the next layer, whatever the
     /// travel there.
     pub retract_on_layer_change: bool,
@@ -1410,6 +1427,8 @@ impl Default for Settings {
             z_hop: 0.0,
             z_hop_above: 0.0,
             z_hop_below: 0.0,
+            z_hop_type: ZHopType::Normal,
+            travel_slope: 3.0,
             retract_on_layer_change: false,
             wipe_distance: 0.0,
             wipe_speed: 0.0,
@@ -2507,6 +2526,7 @@ impl Settings {
             ("z_hop", self.z_hop, 0.0, 10.0),
             ("z_hop_above", self.z_hop_above, 0.0, 2000.0),
             ("z_hop_below", self.z_hop_below, 0.0, 2000.0),
+            ("travel_slope", self.travel_slope, 1.0, 90.0),
             ("wipe_speed", self.wipe_speed, 0.0, 1000.0),
             ("retract_before_wipe", self.retract_before_wipe, 0.0, 100.0),
             (

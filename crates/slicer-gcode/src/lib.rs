@@ -16,7 +16,7 @@ use slicer_core::Point;
 use slicer_core::polygon::{convex_hull, distance, signed_area, sin_cos_degrees};
 use slicer_core::thumbnail::DEFAULT_COLORS;
 use slicer_fdm::{Layer, NO_OBJECT, Path, PathKind, Progress, Step, Toolpaths};
-use slicer_profiles::{ExtrusionMode, Flavor, SeamSlopeType, Settings};
+use slicer_profiles::{ExtrusionMode, Flavor, SeamSlopeType, Settings, ZHopType};
 
 /// Summary of a generated print.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1289,7 +1289,11 @@ impl<'a> Writer<'a> {
             self.wipe_and_retract();
         }
         if hop {
-            self.move_z(self.z + self.retraction.z_hop);
+            let first = match inside {
+                false => via.first().copied().unwrap_or(to),
+                true => to,
+            };
+            self.lift(self.z + self.retraction.z_hop, first);
         }
         if !inside {
             for &corner in via {
@@ -1371,6 +1375,63 @@ impl<'a> Writer<'a> {
     }
 
     /// A straight move without extrusion, retraction or lift.
+    /// Lifts the nozzle to `z` for a travel toward `toward`, as
+    /// `z_hop_type` says.
+    fn lift(&mut self, z: f64, toward: Point) {
+        let settings = self.settings;
+        let (Some(from), Some(below)) = (self.position, self.nozzle_z) else {
+            return self.move_z(z);
+        };
+        let way = distance(from, toward);
+        let rise = z - below;
+        let (sin, cos) = slicer_core::polygon::sin_cos_degrees(settings.travel_slope);
+        // Horizontal way per mm of rise.
+        let run = cos / sin.max(1e-9);
+        let f = self.feed_word(settings.travel_speed);
+        match settings.z_hop_type {
+            ZHopType::Slope if way >= 1e-3 && settings.travel_slope < 90.0 => {
+                // Up within the first leg, steeper if it is too short.
+                let along = (rise * run).min(way);
+                let to = [
+                    from[0] + (toward[0] - from[0]) * along / way,
+                    from[1] + (toward[1] - from[1]) * along / way,
+                ];
+                let _ = writeln!(self.out, "G1 X{:.3} Y{:.3} Z{z:.3}{f}", to[0], to[1]);
+                let length = (along * along + rise * rise).sqrt();
+                let axes = [
+                    (to[0] - from[0]) / length,
+                    (to[1] - from[1]) / length,
+                    rise / length,
+                    0.0,
+                ];
+                self.record(axes, length, settings.travel_speed, None);
+                self.position = Some(to);
+                self.nozzle_z = Some(z);
+                self.trail.clear();
+            }
+            ZHopType::Spiral if settings.travel_slope < 90.0 => {
+                // One turn round a circle beside the start, its centre
+                // toward the travel.
+                let radius = rise * run / (2.0 * PI);
+                let direction = match way >= 1e-3 {
+                    true => [(toward[0] - from[0]) / way, (toward[1] - from[1]) / way],
+                    false => [1.0, 0.0],
+                };
+                let (i, j) = (direction[0] * radius, direction[1] * radius);
+                let _ = writeln!(self.out, "G2 Z{z:.3} I{i:.3} J{j:.3}{f}");
+                let length = (rise * run).hypot(rise);
+                self.record(
+                    [0.0, 0.0, rise / length, 0.0],
+                    length,
+                    settings.travel_speed,
+                    None,
+                );
+                self.nozzle_z = Some(z);
+            }
+            _ => self.move_z(z),
+        }
+    }
+
     fn go(&mut self, to: Point) {
         let Some(from) = self.position else { return };
         let length = distance(from, to);
@@ -5280,6 +5341,58 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         settings.z_hop = 0.4;
         let gcode = slice(&mesh, &settings).gcode;
         assert!(gcode.contains("G1 Z0.600"), "first layer hop missing");
+    }
+
+    #[test]
+    fn z_hop_on_a_slope_or_a_spiral() {
+        let mut settings = Settings::default();
+        settings.z_hop = 0.4;
+        let toolpaths = slicer_fdm::generate(&two_cubes(), &settings).unwrap();
+        let gcode = |settings: &Settings| write_gcode(&toolpaths, settings).unwrap();
+        let normal = gcode(&settings);
+        let up = |l: &str| l.starts_with("G1 Z") && word(l, 'X').is_none();
+        let hops = normal.gcode.lines().filter(|l| up(l)).count();
+        // Up on the way: X, Y and Z in one move, 0.4 mm over 7.6 mm at 3°.
+        settings.z_hop_type = ZHopType::Slope;
+        let slope = gcode(&settings);
+        let mut sloped = 0;
+        let mut at = [0.0, 0.0];
+        for line in slope.gcode.lines() {
+            let (x, y, z) = (word(line, 'X'), word(line, 'Y'), word(line, 'Z'));
+            if let (Some(x), Some(y), Some(_)) = (x, y, z)
+                && line.starts_with("G1")
+                && word(line, 'E').is_none()
+            {
+                let along = distance(at, [x, y]);
+                assert!(along <= 0.4 / 3f64.to_radians().tan() + 1e-3, "{line}");
+                sloped += 1;
+            }
+            if let (Some(x), Some(y)) = (x, y) {
+                at = [x, y];
+            }
+        }
+        assert!(sloped > 10, "{sloped}");
+        assert!(slope.gcode.lines().filter(|l| up(l)).count() < hops / 2 + 30);
+        assert!(slope.stats.print_time_s > 0.0);
+        // Up on a circle of 7.6 / 2π mm.
+        settings.z_hop_type = ZHopType::Spiral;
+        let spiral = gcode(&settings);
+        let turns: Vec<&str> = spiral
+            .gcode
+            .lines()
+            .filter(|l| l.starts_with("G2 Z"))
+            .collect();
+        assert!(turns.len() > 10, "{}", turns.len());
+        let radius = word(turns[0], 'I')
+            .unwrap()
+            .hypot(word(turns[0], 'J').unwrap());
+        assert!((radius - 0.4 / 3f64.to_radians().tan() / (2.0 * PI)).abs() < 2e-3);
+        // Filament stays the same.
+        for other in [&slope, &spiral] {
+            assert!(
+                (other.stats.filament_length_mm - normal.stats.filament_length_mm).abs() < 1e-6
+            );
+        }
     }
 
     #[test]

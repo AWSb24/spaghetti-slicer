@@ -75,6 +75,18 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("retract_lift_above", "z_hop_above", Kind::Number),
     ("retract_lift_below", "z_hop_below", Kind::Number),
     (
+        "z_hop_types",
+        "z_hop_type",
+        // Orca's automatic lift goes up in a spiral over the print.
+        Kind::Choice(&[
+            ("Auto Lift", "spiral"),
+            ("Normal Lift", "normal"),
+            ("Slope Lift", "slope"),
+            ("Spiral Lift", "spiral"),
+        ]),
+    ),
+    ("travel_slope", "travel_slope", Kind::Number),
+    (
         "retract_when_changing_layer",
         "retract_on_layer_change",
         Kind::Flag,

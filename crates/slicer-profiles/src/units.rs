@@ -221,6 +221,8 @@
     ("z_hop", "mm"),
     ("z_hop_above", "mm"),
     ("z_hop_below", "mm"),
+    ("z_hop_type", ""),
+    ("travel_slope", "°"),
     ("retract_on_layer_change", ""),
     ("wipe_distance", "mm"),
     ("wipe_speed", "mm/s"),

@@ -80,6 +80,7 @@ fn settings_reference_is_current() {
                 "brim_type" => "`outer`, `inner`, `outer_and_inner`, `ears`".to_string(),
                 "support_interface_pattern" => "`lines`, `concentric`, `grid`".to_string(),
                 "support_pattern" => "`lines`, `grid`, `hollow`".to_string(),
+                "z_hop_type" => "`normal`, `slope`, `spiral`".to_string(),
                 "ironing_type" => "`top`, `all`".to_string(),
                 "extrusion_mode" => "`relative`, `absolute`".to_string(),
                 "nozzle_type" => "`none`, `stainless_steel`, `hardened_steel`".to_string(),
