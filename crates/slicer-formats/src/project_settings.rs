@@ -27,6 +27,12 @@
 //!   `<metadata key="…" value="…"/>` entries or as
 //!   `<option opt_key="…">value</option>` elements.
 //!
+//! - `Metadata/custom_gcode_per_layer.xml` is XML: per `<plate>` (numbered
+//!   by `<plate_info id="…"/>`, from 1) one `<layer top_z="…" type="…"
+//!   extruder="…" color="…" gcode="…"/>` for every G-code placed at a
+//!   layer in the preview. Types seen in users' files: 1 for a pause
+//!   (`gcode="M400 U1"`), 2 for a change to `extruder`.
+//!
 //! The values are returned as text; turning them into settings is up to the
 //! caller (`slicer_profiles::orca`).
 
@@ -36,6 +42,27 @@ use crate::threemf::{PLATE_PART, Package, ThreeMfError, attributes};
 
 /// Name of the part with the settings of the whole project.
 pub const PROJECT_CONFIG_PART: &str = "Metadata/project_settings.config";
+
+/// Name of the part with the G-code placed at layers.
+const LAYER_GCODE_PART: &str = "Metadata/custom_gcode_per_layer.xml";
+
+/// G-code placed at a layer of a plate in the preview of Orca Slicer or
+/// Bambu Studio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerGcode {
+    /// The plate, counted from 1.
+    pub plate: u32,
+    /// Height in mm of the top of the layer it comes before.
+    pub top_z: f64,
+    /// What it does: 0 a colour change, 1 a pause, 2 a change of extruder,
+    /// others a template or custom G-code.
+    pub kind: u32,
+}
+
+impl LayerGcode {
+    /// The `kind` of a pause.
+    pub const PAUSE: u32 = 1;
+}
 
 /// Largest settings part that is read, in bytes. The parts seen in project
 /// files are below 100 kB.
@@ -115,6 +142,8 @@ pub struct ProjectSettings {
     pub config: Option<String>,
     /// The objects with settings of their own, in the order of the file.
     pub objects: Vec<ObjectSettings>,
+    /// The G-code placed at layers, plate by plate.
+    pub layer_gcode: Vec<LayerGcode>,
 }
 
 impl ProjectSettings {
@@ -140,7 +169,50 @@ pub fn read_project_settings(bytes: &[u8]) -> Result<ProjectSettings, ThreeMfErr
         Some(text) => object_settings(&text)?,
         None => Vec::new(),
     };
-    Ok(ProjectSettings { config, objects })
+    let layer_gcode = match package.read_limited(LAYER_GCODE_PART, MAX_CONFIG_BYTES)? {
+        Some(text) => layer_gcode(&text)?,
+        None => Vec::new(),
+    };
+    Ok(ProjectSettings {
+        config,
+        objects,
+        layer_gcode,
+    })
+}
+
+/// The entries of `Metadata/custom_gcode_per_layer.xml`.
+fn layer_gcode(text: &str) -> Result<Vec<LayerGcode>, ThreeMfError> {
+    let mut found = Vec::new();
+    let mut plate = 1;
+    let mut reader = quick_xml::Reader::from_str(text);
+    loop {
+        let event = reader.read_event().map_err(|e| ThreeMfError::Xml {
+            part: LAYER_GCODE_PART.to_string(),
+            message: e.to_string(),
+        })?;
+        match event {
+            Event::Start(element) | Event::Empty(element) => {
+                match element.local_name().into_inner() {
+                    "plate_info" => {
+                        let [id] = attributes(&element, ["id"]);
+                        plate = id.and_then(|id| id.parse().ok()).unwrap_or(plate);
+                    }
+                    "layer" => {
+                        let [top_z, kind] = attributes(&element, ["top_z", "type"]);
+                        let top_z = top_z.and_then(|z| z.parse::<f64>().ok());
+                        let kind = kind.and_then(|k| k.parse().ok());
+                        if let (Some(top_z), Some(kind)) = (top_z.filter(|z| z.is_finite()), kind) {
+                            found.push(LayerGcode { plate, top_z, kind });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(found)
 }
 
 /// The objects of `Metadata/model_settings.config` that set anything.
@@ -454,5 +526,30 @@ mod tests {
         for _ in 0..300 {
             let _ = read_project_settings(&crate::mutate(&original, &mut state));
         }
+    }
+
+    #[test]
+    fn layer_gcode_is_read_per_plate() {
+        let text = r##"<?xml version="1.0" encoding="utf-8"?>
+<custom_gcodes_per_layer>
+<plate>
+<plate_info id="1"/>
+<layer top_z="1" type="1" extruder="1" color="" extra="" gcode="M400 U1"/>
+<mode value="SingleExtruder"/>
+</plate>
+<plate>
+<plate_info id="2"/>
+<layer top_z="0.30000001192092896" type="2" extruder="2" color="#161616" extra="" gcode="tool_change"/>
+<layer top_z="nan" type="1"/>
+</plate>
+</custom_gcodes_per_layer>"##;
+        let found = layer_gcode(text).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            (found[0].plate, found[0].top_z, found[0].kind),
+            (1, 1.0, LayerGcode::PAUSE)
+        );
+        assert_eq!((found[1].plate, found[1].kind), (2, 2));
+        assert!((found[1].top_z - 0.3).abs() < 1e-6);
     }
 }

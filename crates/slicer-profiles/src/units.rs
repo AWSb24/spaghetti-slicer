@@ -208,4 +208,9 @@
     ("start_gcode", ""),
     ("end_gcode", ""),
     ("toolchange_gcode", ""),
+    ("before_layer_change_gcode", ""),
+    ("layer_change_gcode", ""),
+    ("timelapse_gcode", ""),
+    ("pause_heights", "mm"),
+    ("pause_gcode", ""),
 ]

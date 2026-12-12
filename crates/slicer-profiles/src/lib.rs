@@ -1005,6 +1005,29 @@ pub struct Settings {
     /// selects the new extruder in place of the `T<n>` after the G-code, so
     /// that the G-code can wrap the change, as Bambu Lab printers need.
     pub toolchange_gcode: String,
+    /// G-code inserted at the start of every layer, right after the
+    /// `;LAYER_CHANGE` comment and before the nozzle moves to the new
+    /// height. Placeholders as in `start_gcode`, and `{layer_num}` (the
+    /// layer, counted from 0 over the whole print), `{layer_z}` (its height
+    /// in mm) and `{total_layer_count}`.
+    pub before_layer_change_gcode: String,
+    /// G-code inserted at the start of every layer after
+    /// `before_layer_change_gcode`, such as the layer progress of a
+    /// printer's display (`M73 L{layer_num+1}`). Placeholders as there.
+    pub layer_change_gcode: String,
+    /// G-code inserted at the start of every layer after
+    /// `layer_change_gcode` to take a picture for a timelapse, such as
+    /// `TIMELAPSE_TAKE_FRAME` for Klipper. Placeholders as there.
+    pub timelapse_gcode: String,
+    /// Heights in mm, separated by commas, at which the print pauses: before
+    /// the first layer whose top lies at or above each height, the printer
+    /// gets `pause_gcode`, such as to insert a magnet or change the
+    /// filament by hand. Empty for none.
+    pub pause_heights: String,
+    /// G-code that pauses the print, see `pause_heights`; empty for the
+    /// usual command of the flavor (`M601` for Marlin, `PAUSE` for
+    /// Klipper). Placeholders as in `before_layer_change_gcode`.
+    pub pause_gcode: String,
 }
 
 impl Default for Settings {
@@ -1214,6 +1237,11 @@ impl Default for Settings {
                 .to_owned(),
             end_gcode: "M104 S0\nM140 S0\nM107\nG91\nG1 Z10 F600\nG90\nM84".to_owned(),
             toolchange_gcode: String::new(),
+            before_layer_change_gcode: String::new(),
+            layer_change_gcode: String::new(),
+            timelapse_gcode: String::new(),
+            pause_heights: String::new(),
+            pause_gcode: String::new(),
         }
     }
 }
@@ -1485,6 +1513,7 @@ impl Settings {
         self.filament_colours()?;
         self.filament_types()?;
         self.filament_max_volumetric_speeds()?;
+        self.pause_height_list()?;
         self.seam_point_list()?;
         self.filament_max_external_volumetric_speeds()?;
         self.flush_matrix()?;
@@ -1519,6 +1548,25 @@ impl Settings {
             )));
         }
         Ok(types)
+    }
+
+    /// The heights of `pause_heights` in mm, lowest first; empty if none
+    /// are given. Each lies between 0 and 2000.
+    pub fn pause_height_list(&self) -> Result<Vec<f64>, SettingsError> {
+        let key = "pause_heights";
+        let mut heights = Vec::new();
+        for entry in self.pause_heights.split(',').map(str::trim) {
+            if entry.is_empty() && self.pause_heights.trim().is_empty() {
+                break;
+            }
+            let value: f64 = entry
+                .parse()
+                .map_err(|_| SettingsError::Parse(format!("{key}: '{entry}' is not a number")))?;
+            range(key, value, 0.0, 2000.0)?;
+            heights.push(value);
+        }
+        heights.sort_by(f64::total_cmp);
+        Ok(heights)
     }
 
     /// The limits of `filament_max_volumetric_speed` in mm³/s in the order

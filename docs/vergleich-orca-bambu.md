@@ -34,8 +34,8 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
 
 ### Stufe 1: häufig benutzt oder für Bambu-Drucker nötig
 
-- **Pause und Filamentwechsel auf einer Schicht** (`custom_gcode_per_layer.xml` im Projekt, `machine_pause_gcode`, M600): wird in Projekten wie „Pokemon-bookmark-collection (pause_for_multi_color)“ aus deinen Downloads benutzt und bei uns nicht gelesen.
-- **G-Code-Haken**: `before_layer_change_gcode`, `layer_change_gcode`, `time_lapse_gcode` (Bambu-Zeitraffer), `change_extrusion_role_gcode`, `filament_start_gcode`/`filament_end_gcode`, `printing_by_object_gcode`, `file_start_gcode`, Nachbearbeitungsskripte (`post_process`), `filename_format`.
+- ~~**Pause auf einer Schicht**~~ **erledigt:** `pause_heights` und `pause_gcode` (X1C: `M400 U1`, sonst `M601`/`PAUSE`); Pausen aus `custom_gcode_per_layer.xml` der geslicten Platte werden übernommen. **Offen:** Farb- und Filamentwechsel auf einer Schicht (Typ 0 und 2), die gemeldet werden (`project.layer_gcode_skipped`).
+- **G-Code-Haken**: ~~`before_layer_change_gcode`, `layer_change_gcode`, `time_lapse_gcode`~~ erledigt (`timelapse_gcode`; X1C mit Schichtanzeige und Zeitraffer); offen: `change_extrusion_role_gcode`, `filament_start_gcode`/`filament_end_gcode`, `printing_by_object_gcode`, `file_start_gcode`, Nachbearbeitungsskripte (`post_process`), `filename_format`.
 - **Stützen**:
   - `support_threshold_angle`/`_overlap`, `support_on_build_plate_only`, `support_critical_regions_only`, `support_remove_small_overhang`;
   - Muster des Stützkörpers (`support_base_pattern`) und sein Abstand;
@@ -200,12 +200,8 @@ Automatisch abgeglichen, nach Name, Import-Tabelle und einer Liste umbenannter E
 | Prozess/Drucker: Basic information / Accessory | `nozzle_hrc` (Nozzle HRC), `auxiliary_fan` (Auxiliary part cooling fan), `fan_direction` (Fan direction), `support_chamber_temp_control` (Support controlling chamber temperature), `support_air_filtration` (Support air filtration), `cooling_filter_enabled` (Use cooling filter) |
 | Prozess/Drucker: Machine G-code / File header G-code | `file_start_gcode` (File header G-code) |
 | Prozess/Drucker: Machine G-code / Printing by object G-code | `printing_by_object_gcode` (Between Object G-code) |
-| Prozess/Drucker: Machine G-code / Before layer change G-code | `before_layer_change_gcode` (Before layer change G-code) |
-| Prozess/Drucker: Machine G-code / Layer change G-code | `layer_change_gcode` (Layer change G-code) |
-| Prozess/Drucker: Machine G-code / Timelapse G-code | `time_lapse_gcode` (Timelapse G-code) |
 | Prozess/Drucker: Machine G-code / Clumping Detection G-code | `wrapping_detection_gcode` (Clumping detection G-code) |
 | Prozess/Drucker: Machine G-code / Change extrusion role G-code | `change_extrusion_role_gcode` (Change extrusion role G-code) |
-| Prozess/Drucker: Machine G-code / Pause G-code | `machine_pause_gcode` (Pause G-code) |
 | Prozess/Drucker: Machine G-code / Template Custom G-code | `template_custom_gcode` (Custom G-code) |
 | Prozess/Drucker: Motion ability / Resonance Compensation | `resonance_avoidance` (Resonance avoidance), `min_resonance_avoidance_speed` (Min), `max_resonance_avoidance_speed` (Max), `input_shaping_emit` (Emit input shaping), `input_shaping_type` (Input shaper type), `input_shaping_freq_x`, `input_shaping_freq_y`, `input_shaping_damp_x`, `input_shaping_damp_y` |
 | Prozess/Drucker: Multimaterial / Single extruder multi-material setup | `single_extruder_multi_material` (Single Extruder Multi Material), `manual_filament_change` (Manual Filament Change) |

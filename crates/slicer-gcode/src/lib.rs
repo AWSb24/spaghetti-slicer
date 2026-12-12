@@ -1009,6 +1009,10 @@ struct Carry {
     selected: Option<u32>,
     /// A tool change may have moved the nozzle away from the layer.
     restore_z: bool,
+    /// The layer being written, counted from 0 over the whole print.
+    number: usize,
+    /// How many of the heights of `pause_heights` the print has paused at.
+    paused: usize,
 }
 
 /// What every layer needs from the whole print.
@@ -1022,6 +1026,8 @@ struct Context<'a> {
     toolpaths: &'a Toolpaths,
     /// The printer as the start G-code leaves it, for the time estimate.
     machine: Machine,
+    /// The heights of `pause_heights`, lowest first.
+    pauses: Vec<f64>,
 }
 
 impl<'a> Writer<'a> {
@@ -1855,6 +1861,48 @@ fn fit_arc(points: &[Point], tolerance: f64) -> Option<(Point, bool)> {
     Some((centre, side < 0.0))
 }
 
+/// The custom G-code at the start of a layer: `before_layer_change_gcode`,
+/// `layer_change_gcode` and `timelapse_gcode`, then `pause_gcode` if the
+/// layer reaches a height of `pause_heights` the print has not paused at.
+fn layer_gcode(
+    w: &mut Writer,
+    carry: &mut Carry,
+    layer: &Layer,
+    context: &Context,
+) -> Result<(), GcodeError> {
+    let settings = w.settings;
+    let mut values = context.values.clone();
+    values.insert("layer_num".to_owned(), carry.number.to_string());
+    values.insert("layer_z".to_owned(), format!("{:.3}", layer.z));
+    let total = context.toolpaths.layers.len();
+    values.insert("total_layer_count".to_owned(), total.to_string());
+    for (template, name) in [
+        (
+            &settings.before_layer_change_gcode,
+            "before_layer_change_gcode",
+        ),
+        (&settings.layer_change_gcode, "layer_change_gcode"),
+        (&settings.timelapse_gcode, "timelapse_gcode"),
+    ] {
+        if !template.is_empty() {
+            w.command(expand(template, name, &values)?);
+        }
+    }
+    let reached = (context.pauses[carry.paused..].iter())
+        .take_while(|&&height| height <= layer.z + 1e-6)
+        .count();
+    if reached > 0 {
+        carry.paused += reached;
+        let pause = match (settings.pause_gcode.is_empty(), settings.flavor) {
+            (false, _) => expand(&settings.pause_gcode, "pause_gcode", &values)?,
+            (true, Flavor::Marlin) => "M601\n".to_owned(),
+            (true, Flavor::Klipper) => "PAUSE\n".to_owned(),
+        };
+        w.command(pause);
+    }
+    Ok(())
+}
+
 /// Writes one layer. Extrusion runs at `slow` times its speed (1 for full
 /// speed), see [`slowdown`]; the layer takes `time` seconds, from which
 /// the fan of every path follows with the settings of its object, see
@@ -1883,6 +1931,7 @@ fn write_layer(
         ";LAYER_CHANGE\n;Z:{:.3}\n;HEIGHT:{:.3}",
         layer.z, layer.height
     );
+    layer_gcode(w, carry, layer, context)?;
     if index == 1 && !carry.later {
         let mut temperatures = String::new();
         if settings.nozzle_temp != settings.nozzle_temp_first_layer {
@@ -2814,6 +2863,8 @@ pub fn write_gcode_with_progress(
         absolute,
         toolpaths,
         machine,
+        // Settings are checked when they are read.
+        pauses: settings.pause_height_list().unwrap_or_default(),
     };
     let mut carry = Carry::default();
     // Layers are counted within their object: a layer no higher than the
@@ -2821,11 +2872,12 @@ pub fn write_gcode_with_progress(
     // the speed and fan of a first layer again.
     let mut index = 0;
     let mut below = f64::NEG_INFINITY;
-    for layer in &toolpaths.layers {
+    for (number, layer) in toolpaths.layers.iter().enumerate() {
         if layer.z <= below + 1e-9 {
             index = 0;
         }
         below = layer.z;
+        carry.number = number;
         let (slow, time) = slowdown(&w, carry, layer, index, &context)?;
         write_layer(&mut w, &mut carry, layer, index, &context, (slow, time))?;
         progress.advance();
@@ -5384,6 +5436,36 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             write_gcode(&one, &settings).unwrap_err().to_string(),
             "toolchange_gcode, line 2: unknown placeholder '{next_extrudr}'"
         );
+    }
+
+    #[test]
+    fn layer_gcode_and_pauses() {
+        let mut settings = Settings::default();
+        settings.before_layer_change_gcode = "; before {layer_num}".into();
+        settings.layer_change_gcode =
+            "M73 L{layer_num+1}\n; at {layer_z} of {total_layer_count}".into();
+        settings.timelapse_gcode = "TIMELAPSE_TAKE_FRAME".into();
+        settings.pause_heights = "1, 0.5".into();
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        let layers: Vec<&str> = gcode.split(";LAYER_CHANGE").skip(1).collect();
+        let count = layers.len();
+        assert!(layers[0].starts_with(&format!(
+            "\n;Z:0.200\n;HEIGHT:0.200\n; before 0\nM73 L1\n; at 0.200 of {count}\nTIMELAPSE_TAKE_FRAME\n"
+        )), "{}", layers[0]);
+        assert!(layers[1].contains("M73 L2\n"));
+        // One pause before the layer reaching each height, Marlin's own.
+        let paused: Vec<usize> = (0..count)
+            .filter(|&i| layers[i].contains("M601\n"))
+            .collect();
+        let top = |i: usize| layers[i][4..9].parse::<f64>().unwrap();
+        assert_eq!(paused.len(), 2, "{paused:?}");
+        assert!(top(paused[0]) >= 0.5 && top(paused[0] - 1) < 0.5);
+        assert!(top(paused[1]) >= 1.0 && top(paused[1] - 1) < 1.0);
+        settings.pause_gcode = "M400 U1 ; at {layer_z}".into();
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        assert_eq!(gcode.matches("M400 U1 ; at ").count(), 2);
+        settings.pause_heights = "1, high".into();
+        assert!(settings.validate().is_err());
     }
 
     #[test]

@@ -855,7 +855,7 @@ fn read_models(
     if args.project {
         // The project files come first: their settings are the base.
         for model in models {
-            stored.push(load::project_base(*model, &mut base, warnings)?);
+            stored.push(load::project_base(*model, plate, &mut base, warnings)?);
         }
     }
     let mut settings = read_settings(base, args.config, args.overrides)?;

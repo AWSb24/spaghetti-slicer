@@ -216,9 +216,12 @@ fn listed(keys: &[&str]) -> String {
 /// Orca Slicer or Bambu Studio over `base`. Returns what the file stores,
 /// `None` if it is not a 3MF file. Settings without a counterpart are
 /// reported (`project.settings_skipped`), as is a 3MF file that stores no
-/// settings (`project.no_settings`).
+/// settings (`project.no_settings`). The pauses placed at layers of
+/// `plate` (the first one for `None`) become `pause_heights`; other G-code
+/// placed at layers is reported (`project.layer_gcode_skipped`).
 pub fn project_base(
     model: Model,
+    plate: Option<u32>,
     base: &mut Settings,
     warnings: &mut Diagnostics,
 ) -> Result<Option<ProjectSettings>, Diagnostic> {
@@ -258,6 +261,27 @@ pub fn project_base(
                 .with("keys", keys.join(" ")),
             ));
         }
+    }
+    let plate = plate.unwrap_or(1);
+    let (pauses, others): (Vec<_>, Vec<_>) = (stored.layer_gcode.iter())
+        .filter(|entry| entry.plate == plate)
+        .partition(|entry| entry.kind == slicer_formats::LayerGcode::PAUSE);
+    if !pauses.is_empty() {
+        let heights: Vec<String> = pauses.iter().map(|p| p.top_z.to_string()).collect();
+        base.pause_heights = heights.join(",");
+    }
+    if !others.is_empty() {
+        warnings.push(named(
+            name,
+            Diagnostic::warning(
+                "project.layer_gcode_skipped",
+                format!(
+                    "{} colour or filament changes placed at layers of plate {plate} are left out; only pauses are taken",
+                    others.len()
+                ),
+            )
+            .with("count", others.len()),
+        ));
     }
     Ok(Some(stored))
 }
@@ -1012,7 +1036,7 @@ pub fn read_plate(
     let mut stored = Vec::new();
     if options.project_settings {
         for model in models {
-            stored.push(project_base(*model, &mut base, warnings)?);
+            stored.push(project_base(*model, options.plate, &mut base, warnings)?);
         }
     }
     let mut settings = settings(base)?;

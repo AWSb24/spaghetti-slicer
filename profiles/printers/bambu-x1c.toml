@@ -4,8 +4,9 @@
 # The start, end and tool change G-code are adapted from Bambu Studio 02.09
 # (resources/profiles/BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle template
 # machine_start_gcode.json of 2025-10-31, machine_end_gcode.json of
-# 2024-05-28 and change_filament_gcode.json of 2025-10-31), Copyright Bambu
-# Lab, AGPL-3.0: the same steps with this
+# 2024-05-28 and change_filament_gcode.json of 2025-10-31; the layer change,
+# timelapse and pause G-code from fdm_bbl_3dp_001_common.json), Copyright
+# Bambu Lab, AGPL-3.0: the same steps with this
 # program's placeholders. Left out: the sounds, the first layer scan, the flow
 # calibration (the printer's "Flow Calibration" box does nothing), the AMS
 # flush settings (M620.1) and the chamber fan for PLA. The bed is levelled in
@@ -364,3 +365,19 @@ G1 Y256 ; out of the way
 M400
 M204 S{acceleration}
 M621 S{next_extruder}A"""
+# Layer progress on the printer's screen, and the layer change the printer
+# waits for to take a timelapse picture.
+layer_change_gcode = """
+; layer num/total_layer_count: {layer_num+1}/{total_layer_count}
+; update layer progress
+M73 L{layer_num+1}
+M991 S0 P{layer_num} ;notify layer change"""
+# A picture at every layer if the printer's timelapse is switched on
+# (Bambu Studio's traditional timelapse, without moving the nozzle).
+timelapse_gcode = """
+M622.1 S1 ; for prev firmware, default turned on
+M1002 judge_flag timelapse_record_flag
+M622 J1
+M971 S11 C10 O0
+M623"""
+pause_gcode = "M400 U1"

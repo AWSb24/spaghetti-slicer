@@ -16,7 +16,8 @@ pub use project::{
     write_project,
 };
 pub use project_settings::{
-    ModifierSettings, ObjectSettings, ProjectSettings, RangeSettings, read_project_settings,
+    LayerGcode, ModifierSettings, ObjectSettings, ProjectSettings, RangeSettings,
+    read_project_settings,
 };
 pub use stl::{StlError, parse_stl, write_stl_binary};
 pub use threemf::{

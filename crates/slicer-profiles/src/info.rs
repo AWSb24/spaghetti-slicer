@@ -96,7 +96,7 @@ mod tests {
             let (key, text, unit) = (info.key, info.description, info.unit);
             assert!(UNITS.contains(&unit), "{key}: unknown unit {unit:?}");
             if !matches!(info.kind, ValueKind::Number | ValueKind::Count) {
-                // Text with sizes in pixels, volumes, volumetric speeds or positions is the
+                // Text with sizes in pixels, volumes, volumetric speeds, positions or heights is the
                 // exception.
                 assert!(
                     unit.is_empty()
@@ -106,6 +106,7 @@ mod tests {
                                 | "flush_volumes"
                                 | "filament_max_volumetric_speed"
                                 | "seam_points"
+                                | "pause_heights"
                                 | "filament_max_external_volumetric_speed"
                         ),
                     "{key}"
