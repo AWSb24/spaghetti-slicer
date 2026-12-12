@@ -3194,8 +3194,8 @@ fn gap_layers(distance: f64, heights: &[f64], settings: &Settings) -> Vec<usize>
     }
     if heights.iter().skip(1).all(|&h| h == layer_height) {
         // At most 10 mm over at least 0.02 mm (see `Settings::limits`).
-        // Rounded up when a thin layer on the support makes up the rest
-        // (see `exact_support_tops`).
+        // Rounded up when the supports make up the rest (see
+        // `exact_support_gaps`).
         let layers = match settings.independent_support_layer_height {
             true => (distance / layer_height - 1e-9).ceil() as usize,
             false => (distance / layer_height + 0.5).floor() as usize,
@@ -3206,8 +3206,13 @@ fn gap_layers(distance: f64, heights: &[f64], settings: &Settings) -> Vec<usize>
     (0..heights.len())
         .map(|index| {
             let (mut sum, mut count) = (0.0, 0);
+            let up = settings.independent_support_layer_height;
             for &below in heights[..index].iter().rev() {
-                if sum + 0.5 * below > distance {
+                let enough = match up {
+                    true => sum >= distance - 1e-9,
+                    false => sum + 0.5 * below > distance,
+                };
+                if enough {
                     break;
                 }
                 sum += below;
@@ -3603,61 +3608,73 @@ fn shared_work(
     shared
 }
 
-/// With `independent_support_layer_height` and layers all of
-/// `layer_height`, the gaps of the supports of `layers` (the model's,
-/// `supports` their areas) are exact, as if the supports had layers of
-/// their own; both were rounded up to whole layers (see [`gap_layers`]).
-/// The lowest layer of a support standing on the model reaches down by
-/// what `support_bottom_z_distance` was rounded up by: its lines there are
-/// that much higher. Every top of the supports gets a thin layer of
-/// interface as thick as `support_top_z_distance` was rounded up by,
-/// right after the layer whose supports it covers, with that layer's
-/// support extruder.
+/// With `independent_support_layer_height` the gaps of the supports of
+/// `layers` (the model's, of `heights`, `supports` their areas) are
+/// exact, as if the supports had layers of their own; both were rounded up
+/// to whole layers (see [`gap_layers`]). The lowest layer of a support
+/// standing on the model reaches down by what `support_bottom_z_distance`
+/// was rounded up by: its lines there are that much higher. Every top of
+/// the supports gets a thin layer of interface as thick as
+/// `support_top_z_distance` was rounded up by, right after the layer whose
+/// supports it covers, with that layer's support extruder. With layers of
+/// different heights a top ending under several surfaces makes up the
+/// smallest of their differences, so that no gap gets too small.
 fn exact_support_gaps(
     layers: &mut Vec<Layer>,
     supports: &[(Shapes, Shapes)],
     heights: &[f64],
     settings: &Settings,
 ) {
-    let h = settings.layer_height;
-    if !settings.independent_support_layer_height
-        || h <= 0.0
-        || heights.iter().skip(1).any(|&x| x != h)
-    {
+    let count = supports.len().min(layers.len()).min(heights.len());
+    if !settings.independent_support_layer_height || count == 0 {
         return;
     }
-    // How much a distance was rounded up by; none where it is close
-    // enough.
-    let rounded = |distance: f64| {
-        let extra = (distance / h - 1e-9).ceil() * h - distance;
+    // The gap of `layers` empty layers right below layer `j` beyond
+    // `distance`; none where it is close enough.
+    let beyond = |distance: f64, j: usize, layers: usize| {
+        let gap: f64 = heights[j.saturating_sub(layers)..j].iter().sum();
+        let extra = gap - distance;
         (distance > 0.0 && extra >= 0.01).then_some(extra)
     };
     let width = width_of(settings, PathKind::Support);
-    if let Some(extra) = rounded(settings.support_bottom_z_distance) {
-        for index in 1..supports.len().min(layers.len()) {
-            let (area, _) = &supports[index];
-            let below = &supports[index - 1].0;
-            // Where a support starts: on the model, not on the bed.
-            let start = polygon::difference(area, &polygon::offset(below, 0.5 * width));
-            let start = polygon::clean(start, width * width, 0.0);
-            if !start.is_empty() {
-                reach_down(&mut layers[index], &start, h + extra);
-            }
+    let distance = settings.support_bottom_z_distance;
+    let bottom = gap_layers(distance, heights, settings);
+    for index in 1..count {
+        let Some(extra) = beyond(distance, index, bottom[index]) else {
+            continue;
+        };
+        let (area, _) = &supports[index];
+        let below = &supports[index - 1].0;
+        // Where a support starts: on the model, not on the bed.
+        let start = polygon::difference(area, &polygon::offset(below, 0.5 * width));
+        let start = polygon::clean(start, width * width, 0.0);
+        if !start.is_empty() {
+            reach_down(&mut layers[index], &start, heights[index] + extra);
         }
     }
-    let Some(extra) = rounded(settings.support_top_z_distance) else {
-        return;
-    };
+    // What the top of the supports on every layer makes up: the gaps of
+    // the surfaces whose supports end there.
+    let distance = settings.support_top_z_distance;
+    let top = gap_layers(distance, heights, settings);
+    let mut extras: Vec<Option<f64>> = vec![None; count];
+    for (j, &gap) in top.iter().enumerate() {
+        let Some(index) = j.checked_sub(gap + 1).filter(|&i| i < count) else {
+            continue;
+        };
+        if let Some(extra) = beyond(distance, j, gap) {
+            extras[index] = Some(extras[index].map_or(extra, |e: f64| e.min(extra)));
+        }
+    }
     let spacing = match settings.support_interface_spacing {
         s if s > 0.0 => s.max(width),
         _ => SUPPORT_INTERFACE_SPACING * width,
     };
     let (_, across) = support_directions(settings);
-    for index in (0..supports.len().min(layers.len())).rev() {
+    for index in (0..count).rev() {
         let (area, _) = &supports[index];
-        if area.is_empty() {
+        let Some(extra) = extras[index].filter(|_| !area.is_empty()) else {
             continue;
-        }
+        };
         let top = match supports.get(index + 1) {
             Some((above, _)) if !above.is_empty() => polygon::difference(area, above),
             _ => area.clone(),
@@ -6416,6 +6433,72 @@ mod tests {
         assert!((thin.z - 4.7).abs() < 1e-6, "{}", thin.z);
         // The layers stay in order.
         assert!(exact.windows(2).all(|w| w[0].z < w[1].z));
+    }
+
+    #[test]
+    fn exact_support_gaps_follow_layers_of_different_heights() {
+        // Four layers of 0.2 mm, then 0.1 mm; a support on the first five
+        // carries a surface 0.25 mm above it.
+        let heights: Vec<f64> = [[0.2; 4].as_slice(), &[0.1; 6]].concat();
+        let square = vec![vec![vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+        ]]];
+        let supports: Vec<(Shapes, Shapes)> = (0..10)
+            .map(|i| match i <= 4 {
+                true => (square.clone(), Vec::new()),
+                false => (Vec::new(), Vec::new()),
+            })
+            .collect();
+        let mut z = 0.0;
+        let mut layers: Vec<Layer> = (heights.iter())
+            .enumerate()
+            .map(|(i, &h)| {
+                z += h;
+                let paths = match i <= 4 {
+                    true => vec![Path {
+                        kind: PathKind::Support,
+                        points: vec![[1.0, 1.0], [9.0, 1.0]],
+                        closed: false,
+                        travel_inside: false,
+                        extruder: 2,
+                        object: NO_OBJECT,
+                        width: None,
+                        height: None,
+                        travel: Vec::new(),
+                        hanging: false,
+                        overhang: 0,
+                        loop_length: None,
+                    }],
+                    false => Vec::new(),
+                };
+                Layer {
+                    z,
+                    height: h,
+                    paths,
+                    spiral: false,
+                }
+            })
+            .collect();
+        let settings = Settings {
+            supports: true,
+            support_top_z_distance: 0.25,
+            support_bottom_z_distance: 0.0,
+            independent_support_layer_height: true,
+            ..Settings::default()
+        };
+        exact_support_gaps(&mut layers, &supports, &heights, &settings);
+        assert_eq!(layers.len(), 11);
+        // Three layers of 0.1 mm make the gap; 0.05 mm on the support at
+        // 0.9 mm makes it 0.25 mm up to the surface at 1.2 mm.
+        let thin = &layers[5];
+        assert!((thin.height - 0.05).abs() < 1e-9, "{}", thin.height);
+        assert!((thin.z - 0.95).abs() < 1e-9, "{}", thin.z);
+        assert!(!thin.paths.is_empty());
+        assert!(thin.paths.iter().all(|p| p.extruder == 2));
+        assert!((layers[8].z - thin.z - 0.25).abs() < 1e-9);
     }
 
     #[test]

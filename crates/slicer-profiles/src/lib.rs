@@ -685,7 +685,8 @@ pub struct Settings {
     /// of their own: both gaps are rounded up to whole layers; the top of
     /// the support gets a thin layer of interface of its own height that
     /// makes up the difference, and the lowest layer of a support on the
-    /// model reaches down by it. Only with layers all of `layer_height`.
+    /// model reaches down by it. With layers of different heights the gaps
+    /// follow their heights.
     pub independent_support_layer_height: bool,
     /// Number of skirt loops around the first layer.
     pub skirt_loops: u32,
