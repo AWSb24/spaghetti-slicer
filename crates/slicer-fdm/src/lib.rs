@@ -4147,11 +4147,29 @@ fn sparse_infill(
             let lines = polygon::hatch(sparse, width, direction, min_length);
             work.push(Work::Lines(lines, PathKind::SolidInfill, 2.0 * width));
         } else {
+            // Top of the layer, as in `generate_cancellable`.
+            let z = settings.first_layer_height + index as f64 * settings.layer_height;
+            let parallel = match settings.infill_pattern {
+                InfillPattern::Rectilinear => Some(direction),
+                InfillPattern::AlignedRectilinear => {
+                    Some(HatchDirection::degrees(settings.infill_angle))
+                }
+                InfillPattern::CrossHatch => {
+                    let block = ((z / (width / density)).floor() as i64).rem_euclid(2);
+                    Some(HatchDirection::degrees(
+                        settings.infill_angle + 90.0 * block as f64,
+                    ))
+                }
+                _ => None,
+            };
             match settings.infill_pattern {
-                InfillPattern::Rectilinear => {
+                InfillPattern::Rectilinear
+                | InfillPattern::AlignedRectilinear
+                | InfillPattern::CrossHatch => {
                     // Line ends up to two spacings apart along the boundary
                     // are connected; the other patterns would cross lines.
                     let spacing = width / density;
+                    let direction = parallel.unwrap_or(direction);
                     let lines = polygon::hatch(sparse, spacing, direction, min_length);
                     if settings.infill_connect {
                         let lines =
@@ -4176,8 +4194,6 @@ fn sparse_infill(
                     }
                 }
                 InfillPattern::Gyroid => {
-                    // Top of the layer, as in `generate_cancellable`.
-                    let z = settings.first_layer_height + index as f64 * settings.layer_height;
                     let angle = settings.infill_angle;
                     let lines = infill::gyroid(sparse, width / density, z, angle, min_length);
                     work.push(Work::Polylines(lines, PathKind::SparseInfill, 0.0));
@@ -4189,7 +4205,6 @@ fn sparse_infill(
                 }
                 InfillPattern::Cubic => {
                     // Three directions share the material, like triangles.
-                    let z = settings.first_layer_height + index as f64 * settings.layer_height;
                     let spacing = 3.0 * width / density;
                     let angle = settings.infill_angle;
                     for lines in infill::cubic(sparse, spacing, z, angle, min_length) {
@@ -6492,8 +6507,10 @@ mod tests {
         assert!(sparse.iter().all(|p| p.points.len() == 2));
     }
 
-    const PATTERNS: [InfillPattern; 7] = [
+    const PATTERNS: [InfillPattern; 9] = [
         InfillPattern::Rectilinear,
+        InfillPattern::AlignedRectilinear,
+        InfillPattern::CrossHatch,
         InfillPattern::Grid,
         InfillPattern::Triangles,
         InfillPattern::Gyroid,
@@ -6501,6 +6518,40 @@ mod tests {
         InfillPattern::Cubic,
         InfillPattern::Concentric,
     ];
+
+    #[test]
+    fn aligned_and_cross_hatched_lines() {
+        // The direction of the longest sparse line on every middle layer of
+        // a 30 mm cube: along X or along Y.
+        let directions = |pattern: InfillPattern| -> Vec<bool> {
+            let settings = Settings {
+                infill_pattern: pattern,
+                infill_density: 20.0,
+                infill_angle: 0.0,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&Mesh::cuboid(30.0, 30.0, 30.0), &settings).unwrap();
+            (toolpaths.layers[10..140].iter())
+                .map(|layer| {
+                    let segments = (layer.paths.iter())
+                        .filter(|p| p.kind == PathKind::SparseInfill)
+                        .flat_map(|p| p.points.windows(2));
+                    let longest = segments
+                        .max_by(|a, b| distance(a[0], a[1]).total_cmp(&distance(b[0], b[1])))
+                        .unwrap();
+                    (longest[1][0] - longest[0][0]).abs() > (longest[1][1] - longest[0][1]).abs()
+                })
+                .collect()
+        };
+        let aligned = directions(InfillPattern::AlignedRectilinear);
+        assert!(aligned.iter().all(|&d| d == aligned[0]));
+        // At 20 % lines 2.25 mm apart: blocks of about 11 layers.
+        let hatched = directions(InfillPattern::CrossHatch);
+        let turns = hatched.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!((10..=13).contains(&turns), "{turns}");
+        let rectilinear = directions(InfillPattern::Rectilinear);
+        assert!(rectilinear.windows(2).all(|w| w[0] != w[1]));
+    }
 
     #[test]
     fn sparse_patterns_use_as_much_material_as_grid() {
@@ -6519,14 +6570,19 @@ mod tests {
                     .sum()
             })
             .collect();
-        let grid = lengths[1];
+        let grid = lengths[3];
         assert!(grid > 1000.0, "{grid}");
         for (pattern, length) in PATTERNS.iter().zip(&lengths) {
             // Rectilinear lines are as long as the others; the connections
             // along the boundary come on top (about half the boundary of
             // every layer, a sixth more on this cube).
             let ratio = length / grid;
-            let ratio = if *pattern == InfillPattern::Rectilinear {
+            let connected = [
+                InfillPattern::Rectilinear,
+                InfillPattern::AlignedRectilinear,
+                InfillPattern::CrossHatch,
+            ];
+            let ratio = if connected.contains(pattern) {
                 ratio - 0.15
             } else {
                 ratio

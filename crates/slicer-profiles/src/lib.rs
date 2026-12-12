@@ -54,6 +54,13 @@ pub enum InfillPattern {
     /// down, like lightning. Areas with nothing above get no infill. Saves
     /// much material and time, but makes the part hardly stronger.
     Lightning,
+    /// Parallel lines in the same direction on every layer, so that they
+    /// stack into walls.
+    AlignedRectilinear,
+    /// Parallel lines whose direction turns by 90° every time the print
+    /// has risen by the distance between them, so that they form a
+    /// three-dimensional lattice of crossed layers.
+    CrossHatch,
 }
 
 /// Pattern of the solid infill of a top or bottom surface.

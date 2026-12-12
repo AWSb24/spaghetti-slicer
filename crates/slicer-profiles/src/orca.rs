@@ -11,6 +11,20 @@ use serde_json::{Map, Value};
 
 use crate::{Settings, SettingsError};
 
+/// Orca's patterns of top and bottom surfaces with a counterpart. Our
+/// monotonic lines all run the same way one after the other, as Orca's
+/// "monotonic line" (Bambu Studio's default for top surfaces) does; Orca's
+/// "monotonic" joins them into a zig-zag.
+// ponytail: aligned rectilinear surfaces turn like rectilinear ones.
+const SURFACE_PATTERNS: &[(&str, &str)] = &[
+    ("monotonic", "monotonic"),
+    ("monotonicline", "monotonic"),
+    ("rectilinear", "rectilinear"),
+    ("zig-zag", "rectilinear"),
+    ("alignedrectilinear", "rectilinear"),
+    ("concentric", "concentric"),
+];
+
 /// How the value of an Orca setting becomes one of ours.
 #[derive(Clone, Copy)]
 enum Kind {
@@ -227,11 +241,20 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "sparse_infill_pattern",
         "infill_pattern",
         Kind::Choice(&[
+            // Bambu Studio writes "zig-zag" for its rectilinear pattern.
+            // ponytail: Orca's unconnected "line" and its adaptive cubic
+            // (denser near the walls) are taken as their plain kinds.
+            ("zig-zag", "rectilinear"),
+            ("rectilinear", "rectilinear"),
+            ("line", "rectilinear"),
+            ("alignedrectilinear", "alignedrectilinear"),
+            ("crosshatch", "crosshatch"),
             ("grid", "grid"),
             ("triangles", "triangles"),
             ("gyroid", "gyroid"),
             ("honeycomb", "honeycomb"),
             ("cubic", "cubic"),
+            ("adaptivecubic", "cubic"),
             ("concentric", "concentric"),
             ("lightning", "lightning"),
         ]),
@@ -239,12 +262,12 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     (
         "top_surface_pattern",
         "top_surface_pattern",
-        Kind::Choice(&[("monotonic", "monotonic"), ("concentric", "concentric")]),
+        Kind::Choice(SURFACE_PATTERNS),
     ),
     (
         "bottom_surface_pattern",
         "bottom_surface_pattern",
-        Kind::Choice(&[("monotonic", "monotonic"), ("concentric", "concentric")]),
+        Kind::Choice(SURFACE_PATTERNS),
     ),
     ("infill_direction", "infill_angle", Kind::Angle),
     ("infill_wall_overlap", "infill_overlap", Kind::Percent),
@@ -859,6 +882,19 @@ mod tests {
     }
 
     #[test]
+    fn bambu_pattern_names_are_taken() {
+        let mut settings = Settings::default();
+        let json = r#"{"sparse_infill_pattern": "zig-zag", "top_surface_pattern": "monotonicline",
+            "bottom_surface_pattern": "monotonic"}"#;
+        let import = import_orca(json, &mut settings).unwrap();
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(settings.infill_pattern, InfillPattern::Rectilinear);
+        assert_eq!(settings.top_surface_pattern, SurfacePattern::Monotonic);
+        import_orca(r#"{"sparse_infill_pattern": "crosshatch"}"#, &mut settings).unwrap();
+        assert_eq!(settings.infill_pattern, InfillPattern::CrossHatch);
+    }
+
+    #[test]
     fn bed_temperatures_come_from_the_plate_in_use() {
         let temps = r#""cool_plate_temp": ["35"], "cool_plate_temp_initial_layer": ["35"],
             "hot_plate_temp": ["55"], "hot_plate_temp_initial_layer": ["60"],
@@ -1058,7 +1094,7 @@ mod tests {
         assert_eq!(process.taken.len(), 8);
 
         // Patterns without a counterpart leave the setting alone.
-        let other = r#"{ "sparse_infill_pattern": "crosshatch" }"#;
+        let other = r#"{ "sparse_infill_pattern": "3dhoneycomb" }"#;
         let other = import_orca(other, &mut settings).unwrap();
         assert_eq!(skipped(&other), ["sparse_infill_pattern"]);
         assert_eq!(settings.infill_pattern, InfillPattern::Gyroid);
