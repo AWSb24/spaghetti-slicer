@@ -221,4 +221,7 @@
     ("timelapse_gcode", ""),
     ("pause_heights", "mm"),
     ("pause_gcode", ""),
+    ("colour_change_heights", "mm"),
+    ("colour_change_gcode", ""),
+    ("extruder_changes", ""),
 ]

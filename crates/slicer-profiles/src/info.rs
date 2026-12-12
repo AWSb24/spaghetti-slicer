@@ -107,6 +107,7 @@ mod tests {
                                 | "filament_max_volumetric_speed"
                                 | "seam_points"
                                 | "pause_heights"
+                                | "colour_change_heights"
                                 | "filament_max_external_volumetric_speed"
                         ),
                     "{key}"

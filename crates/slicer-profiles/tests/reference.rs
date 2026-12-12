@@ -127,14 +127,21 @@ fn settings_reference_is_current() {
                 "flush_volumes" => {
                     "`extruder_count`² numbers of at least 0 in mm³, empty for none".to_string()
                 }
-                "pause_heights" => "heights from 0 to 2000 like `5.2,12`, empty for none".to_string(),
+                "pause_heights" | "colour_change_heights" => {
+                    "heights from 0 to 2000 like `5.2,12`, empty for none".to_string()
+                }
+                "extruder_changes" => {
+                    "`height:extruder` pairs like `0.4:2,3:1`, heights from 0 to 2000, extruders from 1 to 16, empty for none"
+                        .to_string()
+                }
                 "start_gcode"
                 | "end_gcode"
                 | "toolchange_gcode"
                 | "before_layer_change_gcode"
                 | "layer_change_gcode"
                 | "timelapse_gcode"
-                | "pause_gcode" => {
+                | "pause_gcode"
+                | "colour_change_gcode" => {
                     "text with `{key}` placeholders".to_string()
                 }
                 other => panic!("'{other}' has neither limits nor a description of its values"),

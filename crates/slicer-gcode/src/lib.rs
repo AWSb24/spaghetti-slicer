@@ -1026,6 +1026,8 @@ struct Carry {
     number: usize,
     /// How many of the heights of `pause_heights` the print has paused at.
     paused: usize,
+    /// How many of the heights of `colour_change_heights` it has passed.
+    recoloured: usize,
 }
 
 /// What every layer needs from the whole print.
@@ -1041,6 +1043,8 @@ struct Context<'a> {
     machine: Machine,
     /// The heights of `pause_heights`, lowest first.
     pauses: Vec<f64>,
+    /// The heights of `colour_change_heights`, lowest first.
+    colour_changes: Vec<f64>,
 }
 
 impl<'a> Writer<'a> {
@@ -1879,7 +1883,8 @@ fn fit_arc(points: &[Point], tolerance: f64) -> Option<(Point, bool)> {
 
 /// The custom G-code at the start of a layer: `before_layer_change_gcode`,
 /// `layer_change_gcode` and `timelapse_gcode`, then `pause_gcode` if the
-/// layer reaches a height of `pause_heights` the print has not paused at.
+/// layer reaches a height of `pause_heights` the print has not paused at,
+/// and `colour_change_gcode` likewise for `colour_change_heights`.
 fn layer_gcode(
     w: &mut Writer,
     carry: &mut Carry,
@@ -1904,17 +1909,31 @@ fn layer_gcode(
             w.command(expand(template, name, &values)?);
         }
     }
-    let reached = (context.pauses[carry.paused..].iter())
-        .take_while(|&&height| height <= layer.z + 1e-6)
-        .count();
-    if reached > 0 {
-        carry.paused += reached;
+    let reached = |heights: &[f64], done: &mut usize| {
+        let count = (heights[*done..].iter())
+            .take_while(|&&height| height <= layer.z + 1e-6)
+            .count();
+        *done += count;
+        count > 0
+    };
+    if reached(&context.pauses, &mut carry.paused) {
         let pause = match (settings.pause_gcode.is_empty(), settings.flavor) {
             (false, _) => expand(&settings.pause_gcode, "pause_gcode", &values)?,
             (true, Flavor::Marlin) => "M601\n".to_owned(),
             (true, Flavor::Klipper) => "PAUSE\n".to_owned(),
         };
         w.command(pause);
+    }
+    if reached(&context.colour_changes, &mut carry.recoloured) {
+        let change = match settings.colour_change_gcode.is_empty() {
+            false => expand(
+                &settings.colour_change_gcode,
+                "colour_change_gcode",
+                &values,
+            )?,
+            true => "M600\n".to_owned(),
+        };
+        w.command(change);
     }
     Ok(())
 }
@@ -2884,6 +2903,7 @@ pub fn write_gcode_with_progress(
         machine,
         // Settings are checked when they are read.
         pauses: settings.pause_height_list().unwrap_or_default(),
+        colour_changes: settings.colour_change_height_list().unwrap_or_default(),
     };
     let mut carry = Carry::default();
     // Layers are counted within their object: a layer no higher than the
@@ -5534,6 +5554,14 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         settings.pause_gcode = "M400 U1 ; at {layer_z}".into();
         let gcode = slice(&two_cubes(), &settings).gcode;
         assert_eq!(gcode.matches("M400 U1 ; at ").count(), 2);
+        settings.colour_change_heights = "2".into();
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        let layers: Vec<&str> = gcode.split(";LAYER_CHANGE").skip(1).collect();
+        let changed: Vec<usize> = (0..count)
+            .filter(|&i| layers[i].contains("M600\n"))
+            .collect();
+        assert_eq!(changed.len(), 1);
+        assert!(top(changed[0]) >= 2.0 && top(changed[0] - 1) < 2.0);
         settings.pause_heights = "1, high".into();
         assert!(settings.validate().is_err());
     }

@@ -1060,6 +1060,23 @@ pub struct Settings {
     /// usual command of the flavor (`M601` for Marlin, `PAUSE` for
     /// Klipper). Placeholders as in `before_layer_change_gcode`.
     pub pause_gcode: String,
+    /// Heights in mm, separated by commas, at which the filament is changed
+    /// by hand for another colour: before the first layer whose top lies at
+    /// or above each height, the printer gets `colour_change_gcode`. Empty
+    /// for none.
+    pub colour_change_heights: String,
+    /// G-code that has the filament changed by hand, see
+    /// `colour_change_heights`; empty for `M600`. Placeholders as in
+    /// `before_layer_change_gcode`.
+    pub colour_change_gcode: String,
+    /// Changes to another extruder (another filament of a printer with
+    /// several, such as the AMS) at heights, as `height:extruder` pairs
+    /// separated by commas, such as `0.4:2,3:1`: from the first layer whose
+    /// top lies at or above the height, everything the objects print is
+    /// printed with that extruder (counted from 1), whatever extruder the
+    /// objects ask for. Only with more than one extruder
+    /// (`extruder_count`); empty for none.
+    pub extruder_changes: String,
 }
 
 impl Default for Settings {
@@ -1282,6 +1299,9 @@ impl Default for Settings {
             timelapse_gcode: String::new(),
             pause_heights: String::new(),
             pause_gcode: String::new(),
+            colour_change_heights: String::new(),
+            colour_change_gcode: String::new(),
+            extruder_changes: String::new(),
         }
     }
 }
@@ -1365,6 +1385,24 @@ fn range(key: &'static str, value: f64, min: f64, max: f64) -> Result<(), Settin
 
 /// The numbers of a list of volumetric speeds in mm³/s separated by commas
 /// (setting `key`); empty for an empty text. Each lies between 0 and 1000.
+/// The heights in mm of a list like `pause_heights`, lowest first; each
+/// between 0 and 2000.
+fn height_list(key: &'static str, text: &str) -> Result<Vec<f64>, SettingsError> {
+    let mut heights = Vec::new();
+    if text.trim().is_empty() {
+        return Ok(heights);
+    }
+    for entry in text.split(',').map(str::trim) {
+        let value: f64 = entry
+            .parse()
+            .map_err(|_| SettingsError::Parse(format!("{key}: '{entry}' is not a number")))?;
+        range(key, value, 0.0, 2000.0)?;
+        heights.push(value);
+    }
+    heights.sort_by(f64::total_cmp);
+    Ok(heights)
+}
+
 /// `layers` solid layers, or as many of `layer_height` as `thickness` (mm)
 /// takes if that is more; none for 0 `layers`.
 fn shell_count(layers: u32, thickness: f64, layer_height: f64) -> u32 {
@@ -1564,6 +1602,8 @@ impl Settings {
         self.filament_types()?;
         self.filament_max_volumetric_speeds()?;
         self.pause_height_list()?;
+        self.colour_change_height_list()?;
+        self.extruder_change_list()?;
         self.seam_point_list()?;
         self.filament_max_external_volumetric_speeds()?;
         self.flush_matrix()?;
@@ -1619,20 +1659,35 @@ impl Settings {
     /// The heights of `pause_heights` in mm, lowest first; empty if none
     /// are given. Each lies between 0 and 2000.
     pub fn pause_height_list(&self) -> Result<Vec<f64>, SettingsError> {
-        let key = "pause_heights";
-        let mut heights = Vec::new();
-        for entry in self.pause_heights.split(',').map(str::trim) {
-            if entry.is_empty() && self.pause_heights.trim().is_empty() {
+        height_list("pause_heights", &self.pause_heights)
+    }
+
+    /// The heights of `colour_change_heights` in mm, lowest first, like
+    /// [`Settings::pause_height_list`].
+    pub fn colour_change_height_list(&self) -> Result<Vec<f64>, SettingsError> {
+        height_list("colour_change_heights", &self.colour_change_heights)
+    }
+
+    /// The changes of `extruder_changes` as heights in mm and extruders
+    /// counted from 0, lowest first; empty if none are given. Heights lie
+    /// between 0 and 2000, extruders between 1 and 16 as written.
+    pub fn extruder_change_list(&self) -> Result<Vec<(f64, u32)>, SettingsError> {
+        let key = "extruder_changes";
+        let mut changes = Vec::new();
+        for entry in self.extruder_changes.split(',').map(str::trim) {
+            if entry.is_empty() && self.extruder_changes.trim().is_empty() {
                 break;
             }
-            let value: f64 = entry
-                .parse()
-                .map_err(|_| SettingsError::Parse(format!("{key}: '{entry}' is not a number")))?;
-            range(key, value, 0.0, 2000.0)?;
-            heights.push(value);
+            let wrong = || SettingsError::Parse(format!("{key}: '{entry}' is not height:extruder"));
+            let (height, extruder) = entry.split_once(':').ok_or_else(wrong)?;
+            let height: f64 = height.trim().parse().map_err(|_| wrong())?;
+            let extruder: u32 = extruder.trim().parse().map_err(|_| wrong())?;
+            range(key, height, 0.0, 2000.0)?;
+            range(key, f64::from(extruder), 1.0, 16.0)?;
+            changes.push((height, extruder - 1));
         }
-        heights.sort_by(f64::total_cmp);
-        Ok(heights)
+        changes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(changes)
     }
 
     /// The limits of `filament_max_volumetric_speed` in mm³/s in the order

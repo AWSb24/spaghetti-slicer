@@ -57,11 +57,17 @@ pub struct LayerGcode {
     /// What it does: 0 a colour change, 1 a pause, 2 a change of extruder,
     /// others a template or custom G-code.
     pub kind: u32,
+    /// The extruder it changes to, counted from 1; 0 if not given.
+    pub extruder: u32,
 }
 
 impl LayerGcode {
+    /// The `kind` of a colour change by hand.
+    pub const COLOUR_CHANGE: u32 = 0;
     /// The `kind` of a pause.
     pub const PAUSE: u32 = 1;
+    /// The `kind` of a change to another extruder.
+    pub const EXTRUDER_CHANGE: u32 = 2;
 }
 
 /// Largest settings part that is read, in bytes. The parts seen in project
@@ -198,11 +204,18 @@ fn layer_gcode(text: &str) -> Result<Vec<LayerGcode>, ThreeMfError> {
                         plate = id.and_then(|id| id.parse().ok()).unwrap_or(plate);
                     }
                     "layer" => {
-                        let [top_z, kind] = attributes(&element, ["top_z", "type"]);
+                        let [top_z, kind, extruder] =
+                            attributes(&element, ["top_z", "type", "extruder"]);
                         let top_z = top_z.and_then(|z| z.parse::<f64>().ok());
                         let kind = kind.and_then(|k| k.parse().ok());
+                        let extruder = extruder.and_then(|e| e.parse().ok()).unwrap_or(0);
                         if let (Some(top_z), Some(kind)) = (top_z.filter(|z| z.is_finite()), kind) {
-                            found.push(LayerGcode { plate, top_z, kind });
+                            found.push(LayerGcode {
+                                plate,
+                                top_z,
+                                kind,
+                                extruder,
+                            });
                         }
                     }
                     _ => {}
@@ -549,7 +562,10 @@ mod tests {
             (found[0].plate, found[0].top_z, found[0].kind),
             (1, 1.0, LayerGcode::PAUSE)
         );
-        assert_eq!((found[1].plate, found[1].kind), (2, 2));
+        assert_eq!(
+            (found[1].plate, found[1].kind, found[1].extruder),
+            (2, 2, 2)
+        );
         assert!((found[1].top_z - 0.3).abs() < 1e-6);
     }
 }

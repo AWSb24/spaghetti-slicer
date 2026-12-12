@@ -1005,6 +1005,27 @@ fn generate_together(
         coloured.retain(|&(_, _, e)| e < count);
         used = asked(&mesh, &coloured);
     }
+    // Changes to another extruder at heights (`extruder_changes`) need a
+    // printer with that many.
+    let mut changes = settings.extruder_change_list().unwrap_or_default();
+    if changes.iter().any(|&(_, e)| e >= count) {
+        diagnostics.push(
+            Diagnostic::warning(
+                "slicing.extruder_changes_ignored",
+                format!(
+                    "extruder_changes names extruders the printer does not have (extruder_count {count}); those changes are left out"
+                ),
+            )
+            .with("extruder_count", count),
+        );
+        changes.retain(|&(_, e)| e < count);
+    }
+    for &(_, e) in &changes {
+        if !used.contains(&e) {
+            used.push(e);
+        }
+    }
+    used.sort_unstable();
     // With one extruder it prints everything, the lowest one the model asks
     // for. Otherwise this one prints skirt and brim, and supports unless
     // `support_extruder` names another one.
@@ -1398,6 +1419,18 @@ fn generate_together(
                 for ((_, region), shapes) in regions.iter_mut().zip(layer.into_iter().flatten()) {
                     region[index] = shapes;
                 }
+            }
+        }
+        // From a change of extruder up, its extruder prints everything.
+        for (index, &top) in tops.iter().enumerate() {
+            let Some(&(_, e)) = changes.iter().rev().find(|&&(at, _)| top >= at - 1e-6) else {
+                continue;
+            };
+            let all = (regions.iter()).fold(Vec::new(), |all: Shapes, (_, region)| {
+                polygon::union(&all, &region[index])
+            });
+            for (r, region) in &mut regions {
+                region[index] = if *r == e { all.clone() } else { Vec::new() };
             }
         }
         regions
@@ -7291,6 +7324,37 @@ mod tests {
         let single = generate(&one, &settings).unwrap();
         let ratio = length(&toolpaths) / length(&single);
         assert!(ratio > 1.0 && ratio < 1.3, "{ratio}");
+    }
+
+    #[test]
+    fn extruder_changes_at_heights() {
+        let cube = Mesh::cuboid(10.0, 10.0, 6.0);
+        let mut settings = Settings {
+            extruder_count: 2,
+            extruder_changes: "2:2,4:1".into(),
+            ..Settings::default()
+        };
+        let mut warnings = Diagnostics::new();
+        let toolpaths = generate_reporting(&cube, &settings, &mut warnings).unwrap();
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        for layer in &toolpaths.layers {
+            let wanted = u32::from((2.0..4.0).contains(&(layer.z + 1e-6)));
+            for path in &layer.paths {
+                if !matches!(
+                    path.kind,
+                    PathKind::PrimeTower | PathKind::Skirt | PathKind::Brim
+                ) {
+                    assert_eq!(path.extruder, wanted, "{} {:?}", layer.z, path.kind);
+                }
+            }
+        }
+        // A printer with one extruder ignores the changes and says so.
+        settings.extruder_count = 1;
+        let mut warnings = Diagnostics::new();
+        let toolpaths = generate_reporting(&cube, &settings, &mut warnings).unwrap();
+        assert_eq!(warnings.codes(), ["slicing.extruder_changes_ignored"]);
+        let paths = toolpaths.layers.iter().flat_map(|l| &l.paths);
+        assert!(paths.into_iter().all(|p| p.extruder == 0));
     }
 
     #[test]

@@ -216,9 +216,11 @@ fn listed(keys: &[&str]) -> String {
 /// Orca Slicer or Bambu Studio over `base`. Returns what the file stores,
 /// `None` if it is not a 3MF file. Settings without a counterpart are
 /// reported (`project.settings_skipped`), as is a 3MF file that stores no
-/// settings (`project.no_settings`). The pauses placed at layers of
-/// `plate` (the first one for `None`) become `pause_heights`; other G-code
-/// placed at layers is reported (`project.layer_gcode_skipped`).
+/// settings (`project.no_settings`). What is placed at layers of `plate`
+/// (the first one for `None`) is taken: pauses as `pause_heights`, colour
+/// changes by hand as `colour_change_heights` and changes to another
+/// extruder as `extruder_changes`; custom G-code there is reported
+/// (`project.layer_gcode_skipped`).
 pub fn project_base(
     model: Model,
     plate: Option<u32>,
@@ -262,25 +264,44 @@ pub fn project_base(
             ));
         }
     }
+    use slicer_formats::LayerGcode;
     let plate = plate.unwrap_or(1);
-    let (pauses, others): (Vec<_>, Vec<_>) = (stored.layer_gcode.iter())
+    let entries: Vec<&LayerGcode> = (stored.layer_gcode.iter())
         .filter(|entry| entry.plate == plate)
-        .partition(|entry| entry.kind == slicer_formats::LayerGcode::PAUSE);
-    if !pauses.is_empty() {
-        let heights: Vec<String> = pauses.iter().map(|p| p.top_z.to_string()).collect();
-        base.pause_heights = heights.join(",");
-    }
-    if !others.is_empty() {
+        .collect();
+    let heights = |kind: u32| -> String {
+        let of_kind = entries.iter().filter(|entry| entry.kind == kind);
+        of_kind
+            .map(|e| e.top_z.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    base.pause_heights = heights(LayerGcode::PAUSE);
+    base.colour_change_heights = heights(LayerGcode::COLOUR_CHANGE);
+    let changes: Vec<String> = (entries.iter())
+        .filter(|entry| entry.kind == LayerGcode::EXTRUDER_CHANGE && entry.extruder > 0)
+        .map(|entry| format!("{}:{}", entry.top_z, entry.extruder))
+        .collect();
+    base.extruder_changes = changes.join(",");
+    let others = (entries.iter())
+        .filter(|entry| {
+            !matches!(
+                (entry.kind, entry.extruder),
+                (LayerGcode::PAUSE | LayerGcode::COLOUR_CHANGE, _)
+                    | (LayerGcode::EXTRUDER_CHANGE, 1..)
+            )
+        })
+        .count();
+    if others > 0 {
         warnings.push(named(
             name,
             Diagnostic::warning(
                 "project.layer_gcode_skipped",
                 format!(
-                    "{} colour or filament changes placed at layers of plate {plate} are left out; only pauses are taken",
-                    others.len()
+                    "{others} custom G-code entries placed at layers of plate {plate} are left out"
                 ),
             )
-            .with("count", others.len()),
+            .with("count", others),
         ));
     }
     Ok(Some(stored))
