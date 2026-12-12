@@ -155,6 +155,21 @@ pub enum SupportStyle {
     Tree,
 }
 
+/// Pattern of the body of a support, below its dense interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SupportPattern {
+    /// Parallel lines `support_spacing` apart, the same on every layer, so
+    /// that they stack up to thin walls.
+    Lines,
+    /// Lines in both directions, each `support_spacing` apart: stiffer, at
+    /// twice the material.
+    Grid,
+    /// Only the loop around every support, no lines inside: least material,
+    /// easiest to remove.
+    Hollow,
+}
+
 /// Pattern of the dense support interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -655,6 +670,8 @@ pub struct Settings {
     /// Direction of the support lines in degrees from the X axis, 0 to
     /// 359; the dense interface crosses them.
     pub support_angle: f64,
+    /// Pattern of the body of the supports: `lines`, `grid` or `hollow`.
+    pub support_pattern: SupportPattern,
     /// Normal supports (`support_style = normal`) reach this much farther
     /// out beyond what they carry, in millimetres, or less for a negative
     /// value; they still keep their distance to the model.
@@ -1212,6 +1229,7 @@ impl Default for Settings {
             support_style: SupportStyle::Normal,
             support_spacing: 2.5,
             support_angle: 45.0,
+            support_pattern: SupportPattern::Lines,
             support_expansion: 0.0,
             tree_branch_angle: 45.0,
             support_threshold_angle: 0.0,

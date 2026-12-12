@@ -43,7 +43,7 @@ use slicer_core::slice::{slice_mesh, slice_mesh_counting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
     BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
-    SupportStyle, WallOrder,
+    SupportPattern, SupportStyle, WallOrder,
 };
 
 use seam_paint::{NO_MARKS, SeamMarks};
@@ -3425,12 +3425,17 @@ fn shared_work(
         };
         // The same direction on every layer, so the lines stack up to walls.
         let hatch = |shapes: &Shapes| {
-            polygon::hatch(
-                &polygon::difference(shapes, dense),
-                settings.support_spacing,
-                support_directions(settings).0,
-                0.5 * width,
-            )
+            let (along, across) = support_directions(settings);
+            let directions: &[HatchDirection] = match settings.support_pattern {
+                SupportPattern::Lines => &[along],
+                SupportPattern::Grid => &[along, across],
+                SupportPattern::Hollow => &[],
+            };
+            let body = polygon::difference(shapes, dense);
+            let spacing = settings.support_spacing;
+            (directions.iter())
+                .flat_map(|&d| polygon::hatch(&body, spacing, d, 0.5 * width))
+                .collect::<Vec<_>>()
         };
         // Piece by piece (a branch of a tree, a column of grid supports),
         // every one with its lines right after its loop, instead of all
@@ -7725,6 +7730,38 @@ mod tests {
         settings.support_expansion = 2.0;
         let wide = reach(&settings);
         assert!(plain < 115.01 && wide > 116.5, "{plain} {wide}");
+    }
+
+    #[test]
+    fn support_body_patterns() {
+        // The T of `supports_stand_under_overhangs`; support lines on a layer
+        // in the middle of the column.
+        let mut t = Mesh::cuboid(10.0, 10.0, 10.0);
+        t.translate([10.0, 0.0, 0.0]);
+        let mut plate = Mesh::cuboid(30.0, 10.0, 2.0);
+        plate.translate([0.0, 0.0, 10.0]);
+        t.merge(&plate);
+        let length = |pattern: SupportPattern| -> f64 {
+            let settings = Settings {
+                supports: true,
+                support_pattern: pattern,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&t, &settings).unwrap();
+            extruded_length(&toolpaths.layers[20], PathKind::Support)
+        };
+        let (lines, grid, hollow) = (
+            length(SupportPattern::Lines),
+            length(SupportPattern::Grid),
+            length(SupportPattern::Hollow),
+        );
+        // The loops round both columns are the same in all three; lines
+        // add their hatch once, grid twice.
+        assert!(
+            hollow > 0.0 && hollow < lines && lines < grid,
+            "{hollow} {lines} {grid}"
+        );
+        assert!(((grid - lines) - (lines - hollow)).abs() < 0.2 * (lines - hollow));
     }
 
     #[test]

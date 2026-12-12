@@ -121,6 +121,7 @@
     ("support_style", ""),
     ("support_spacing", "mm"),
     ("support_angle", "°"),
+    ("support_pattern", ""),
     ("support_expansion", "mm"),
     ("tree_branch_angle", "°"),
     ("support_threshold_angle", "°"),
