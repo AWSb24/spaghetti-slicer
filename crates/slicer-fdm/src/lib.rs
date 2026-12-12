@@ -78,6 +78,10 @@ const PATH_RESOLUTION: f64 = 0.0125;
 /// as an overhang.
 const MIN_OVERHANG_AREA: f64 = 1.0;
 
+/// Largest overhang in mm² that `support_remove_small_overhangs` leaves
+/// without support.
+const SMALL_OVERHANG_AREA: f64 = 5.0;
+
 /// Smallest area in mm² that gets a support.
 const MIN_SUPPORT_AREA: f64 = 0.25;
 
@@ -1325,6 +1329,34 @@ fn generate_together(
             }
             carried
         });
+        // Small overhangs on their own carry themselves; painted ones do not.
+        let carried = if settings.support_remove_small_overhangs {
+            parallel_map(carried.len(), |index| {
+                let near = |other: usize| {
+                    (carried.get(other))
+                        .map(|c| polygon::offset(c, 2.0 * settings.line_width))
+                        .unwrap_or_default()
+                };
+                let (above, below) = (near(index + 1), near(index.wrapping_sub(1)));
+                let enforced = masks.as_ref().and_then(|masks| masks.enforced(index));
+                (carried[index].iter())
+                    .filter(|&shape| {
+                        let piece = std::slice::from_ref(shape);
+                        let touches = |area: &Shapes| {
+                            !area.is_empty()
+                                && !polygon::intersection(&piece.to_vec(), area).is_empty()
+                        };
+                        polygon::area(piece) >= SMALL_OVERHANG_AREA
+                            || touches(&above)
+                            || touches(&below)
+                            || enforced.is_some_and(touches)
+                    })
+                    .cloned()
+                    .collect()
+            })
+        } else {
+            carried
+        };
         let blockers = masks.as_ref().and_then(|masks| masks.blockers());
         support_areas(
             &slices,
@@ -7730,6 +7762,41 @@ mod tests {
         settings.support_expansion = 2.0;
         let wide = reach(&settings);
         assert!(plain < 115.01 && wide > 116.5, "{plain} {wide}");
+    }
+
+    #[test]
+    fn small_overhangs_can_go_without_support() {
+        // A 20 mm block with a 2 x 2 mm knob sticking out sideways near its
+        // top, and a wide ledge.
+        let mut model = Mesh::cuboid(20.0, 20.0, 10.0);
+        let mut knob = Mesh::cuboid(2.0, 2.0, 1.0);
+        knob.translate([20.0, 9.0, 8.0]);
+        model.merge(&knob);
+        let mut ledge = Mesh::cuboid(20.0, 10.0, 1.0);
+        ledge.translate([0.0, 20.0, 8.0]);
+        model.merge(&ledge);
+        let support = |remove: bool| -> (f64, f64) {
+            let settings = Settings {
+                supports: true,
+                support_remove_small_overhangs: remove,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&model, &settings).unwrap();
+            let points = (toolpaths.layers[20].paths.iter())
+                .filter(|p| p.kind == PathKind::Support)
+                .flat_map(|p| p.points.clone())
+                .collect::<Vec<_>>();
+            // Centred on the plate the block spans 99 to 119 on X and the
+            // ledge 115 to 125 on Y: support right of the block is under the
+            // knob, support beyond the block's back under the ledge.
+            let knob = points.iter().filter(|p| p[0] > 119.2).count() as f64;
+            let ledge = points.iter().filter(|p| p[1] > 120.5).count() as f64;
+            (knob, ledge)
+        };
+        let (knob, ledge) = support(false);
+        assert!(knob > 0.0 && ledge > 0.0, "{knob} {ledge}");
+        let (knob, ledge) = support(true);
+        assert!(knob == 0.0 && ledge > 0.0, "{knob} {ledge}");
     }
 
     #[test]

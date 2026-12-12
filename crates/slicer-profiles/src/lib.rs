@@ -670,6 +670,11 @@ pub struct Settings {
     /// Direction of the support lines in degrees from the X axis, 0 to
     /// 359; the dense interface crosses them.
     pub support_angle: f64,
+    /// No support under small overhangs that stand alone: pieces smaller
+    /// than 5 mm² with nothing hanging free right above or below them, such
+    /// as the underside of a small bump or embossed text, which print well
+    /// enough without.
+    pub support_remove_small_overhangs: bool,
     /// Pattern of the body of the supports: `lines`, `grid` or `hollow`.
     pub support_pattern: SupportPattern,
     /// Normal supports (`support_style = normal`) reach this much farther
@@ -1230,6 +1235,7 @@ impl Default for Settings {
             support_spacing: 2.5,
             support_angle: 45.0,
             support_pattern: SupportPattern::Lines,
+            support_remove_small_overhangs: false,
             support_expansion: 0.0,
             tree_branch_angle: 45.0,
             support_threshold_angle: 0.0,

@@ -376,6 +376,11 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Number,
     ),
     ("support_angle", "support_angle", Kind::Number),
+    (
+        "support_remove_small_overhang",
+        "support_remove_small_overhangs",
+        Kind::Flag,
+    ),
     // ponytail: Orca's honeycomb and lightning bodies have no counterpart;
     // its "default" is taken as lines.
     (
