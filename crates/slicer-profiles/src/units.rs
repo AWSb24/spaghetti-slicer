@@ -236,6 +236,7 @@
     ("filament_start_gcode", ""),
     ("filament_end_gcode", ""),
     ("change_extrusion_role_gcode", ""),
+    ("printing_by_object_gcode", ""),
     ("layer_change_gcode", ""),
     ("timelapse_gcode", ""),
     ("pause_heights", "mm"),

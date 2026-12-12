@@ -1169,6 +1169,11 @@ pub struct Settings {
     /// G-code for the filament before a change away from it and before the
     /// end G-code. Placeholders as in `filament_start_gcode`.
     pub filament_end_gcode: String,
+    /// G-code between the objects of a sequential print, once the nozzle
+    /// is up above everything printed so far and before it goes over to
+    /// the next object. Placeholders as in `start_gcode`, and
+    /// `{max_layer_z}`, the height printed up to, in mm.
+    pub printing_by_object_gcode: String,
     /// G-code inserted wherever the kind of line changes (outer wall,
     /// infill, support, ...), right after the `;TYPE:` comment.
     /// Placeholders as in `start_gcode`, and `{extrusion_role}`, the kind as
@@ -1451,6 +1456,7 @@ impl Default for Settings {
             filament_start_gcode: String::new(),
             filament_end_gcode: String::new(),
             change_extrusion_role_gcode: String::new(),
+            printing_by_object_gcode: String::new(),
             layer_change_gcode: String::new(),
             timelapse_gcode: String::new(),
             pause_heights: String::new(),

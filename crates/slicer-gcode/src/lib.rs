@@ -2104,6 +2104,12 @@ fn write_layer(
             .min(settings.max_print_height)
             .max(carry.top);
         w.move_z(safe);
+        if !settings.printing_by_object_gcode.is_empty() {
+            let mut values = context.values.clone();
+            values.insert("max_layer_z".to_owned(), format!("{:.3}", carry.top));
+            let template = &settings.printing_by_object_gcode;
+            w.command(expand(template, "printing_by_object_gcode", &values)?);
+        }
         if let Some(&start) = layer.paths.iter().find_map(|p| p.points.first()) {
             w.travel(&[], start, true);
         }
@@ -3084,12 +3090,17 @@ pub fn write_gcode_with_progress(
     let mut check = values.clone();
     check.insert("extruder".to_owned(), "0".to_owned());
     check.insert("extrusion_role".to_owned(), "Outer wall".to_owned());
+    check.insert("max_layer_z".to_owned(), "0".to_owned());
     for (template, name) in [
         (&settings.filament_start_gcode, "filament_start_gcode"),
         (&settings.filament_end_gcode, "filament_end_gcode"),
         (
             &settings.change_extrusion_role_gcode,
             "change_extrusion_role_gcode",
+        ),
+        (
+            &settings.printing_by_object_gcode,
+            "printing_by_object_gcode",
         ),
     ] {
         expand(template, name, &check)?;
@@ -6495,6 +6506,19 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         assert!(start[1].starts_with("G1 Z2.600"), "{start:?}");
         assert!(start[2].starts_with("G0 X"), "{start:?}");
         assert!(start[3].starts_with("G1 Z0.200"), "{start:?}");
+        // G-code of its own up there.
+        settings.printing_by_object_gcode = "M117 next after {max_layer_z}".into();
+        let gcode = cubes(&[1.0, 0.6], 40.0, &settings).gcode;
+        let layers: Vec<&str> = gcode.split(";LAYER_CHANGE").collect();
+        let start: Vec<&str> = (layers[4].lines())
+            .filter(|l| l.starts_with('G') || l.starts_with('M'))
+            .collect();
+        let at = start.iter().position(|l| l.starts_with("M117")).unwrap();
+        assert_eq!(start[at], "M117 next after 0.600");
+        assert!(start[at - 1].starts_with("G1 Z2.600"), "{start:?}");
+        assert!(start[at + 1].starts_with("G0 X"), "{start:?}");
+        assert_eq!(gcode.matches("M117 next").count(), 1);
+        settings.printing_by_object_gcode = String::new();
         // All of the second cube first, then all of the first.
         let objects = |layers: &[&str]| -> Vec<String> {
             let mut names: Vec<String> = (layers.iter().flat_map(|l| l.lines()))
