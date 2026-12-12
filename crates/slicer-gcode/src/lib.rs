@@ -1885,6 +1885,26 @@ fn fit_arc(points: &[Point], tolerance: f64) -> Option<(Point, bool)> {
 /// `layer_change_gcode` and `timelapse_gcode`, then `pause_gcode` if the
 /// layer reaches a height of `pause_heights` the print has not paused at,
 /// and `colour_change_gcode` likewise for `colour_change_heights`.
+/// `filament_start_gcode` or `filament_end_gcode` (`name`) for the filament
+/// of `extruder`, if set.
+fn filament_gcode(
+    w: &mut Writer,
+    name: &'static str,
+    extruder: u32,
+    values: &BTreeMap<String, String>,
+) -> Result<(), GcodeError> {
+    let template = match name {
+        "filament_start_gcode" => &w.settings.filament_start_gcode,
+        _ => &w.settings.filament_end_gcode,
+    };
+    if !template.is_empty() {
+        let mut values = values.clone();
+        values.insert("extruder".to_owned(), extruder.to_string());
+        w.command(expand(template, name, &values)?);
+    }
+    Ok(())
+}
+
 fn layer_gcode(
     w: &mut Writer,
     carry: &mut Carry,
@@ -2028,6 +2048,7 @@ fn write_layer(
         if context.several && carry.selected != Some(path.extruder) {
             let next = path.extruder;
             if let Some(previous) = carry.selected {
+                filament_gcode(w, "filament_end_gcode", previous, context.values)?;
                 w.retract();
                 let values = toolchange_values(context.values, previous, next);
                 let mut block = expand(&settings.toolchange_gcode, "toolchange_gcode", &values)?;
@@ -2039,6 +2060,7 @@ fn write_layer(
                     w.out.push_str("G92 E0\n");
                     w.e = 0.0;
                 }
+                filament_gcode(w, "filament_start_gcode", next, context.values)?;
                 carry.restore_z = true;
             } else if !selects_tool(&settings.start_gcode, "initial_extruder") {
                 w.command(format!("T{next}\n"));
@@ -2095,6 +2117,12 @@ fn write_layer(
         if current_kind != Some(path.kind) {
             current_kind = Some(path.kind);
             let _ = writeln!(w.out, ";TYPE:{}", label(path.kind));
+            if !settings.change_extrusion_role_gcode.is_empty() {
+                let mut values = context.values.clone();
+                values.insert("extrusion_role".to_owned(), label(path.kind).to_owned());
+                let template = &settings.change_extrusion_role_gcode;
+                w.command(expand(template, "change_extrusion_role_gcode", &values)?);
+            }
         }
         let (filament_per_mm, speed) = path_feed(
             (settings, own),
@@ -2893,6 +2921,21 @@ pub fn write_gcode_with_progress(
     if settings.label_objects {
         define_objects(&mut w.out, toolpaths, settings);
     }
+    // Mistakes in the hooks show up even where they are not used.
+    let mut check = values.clone();
+    check.insert("extruder".to_owned(), "0".to_owned());
+    check.insert("extrusion_role".to_owned(), "Outer wall".to_owned());
+    for (template, name) in [
+        (&settings.filament_start_gcode, "filament_start_gcode"),
+        (&settings.filament_end_gcode, "filament_end_gcode"),
+        (
+            &settings.change_extrusion_role_gcode,
+            "change_extrusion_role_gcode",
+        ),
+    ] {
+        expand(template, name, &check)?;
+    }
+    filament_gcode(&mut w, "filament_start_gcode", initial, &values)?;
 
     let context = Context {
         values: &values,
@@ -2922,6 +2965,8 @@ pub fn write_gcode_with_progress(
         progress.advance();
         index += 1;
     }
+    let last = carry.selected.unwrap_or(initial);
+    filament_gcode(&mut w, "filament_end_gcode", last, &values)?;
     w.retract();
     w.out.push_str(&end);
 
@@ -5564,6 +5609,53 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         assert!(top(changed[0]) >= 2.0 && top(changed[0] - 1) < 2.0);
         settings.pause_heights = "1, high".into();
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn filament_and_extrusion_role_gcode() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.filament_start_gcode = "; start filament {extruder}".into();
+        settings.filament_end_gcode = "; end filament {extruder}".into();
+        settings.change_extrusion_role_gcode = "; role {extrusion_role}".into();
+        let toolpaths = slicer_fdm::generate(&two_cubes(), &settings).unwrap();
+        let gcode = write_gcode(&toolpaths, &settings).unwrap().gcode;
+        let lines: Vec<&str> = gcode.lines().collect();
+        // Every role comment is followed by the role G-code.
+        let types = lines.iter().filter(|l| l.starts_with(";TYPE:")).count();
+        assert!(types > 10);
+        for (i, line) in lines.iter().enumerate() {
+            if let Some(role) = line.strip_prefix(";TYPE:") {
+                assert_eq!(lines[i + 1], format!("; role {role}"));
+            }
+        }
+        // The filament starts after the start G-code and every change,
+        // and ends before every change and before the end G-code.
+        let marks: Vec<&str> = (lines.iter().copied())
+            .filter(|l| l.starts_with("; start filament") || l.starts_with("; end filament"))
+            .collect();
+        assert_eq!(
+            marks[..3],
+            [
+                "; start filament 0",
+                "; end filament 0",
+                "; start filament 1"
+            ]
+        );
+        assert_eq!(marks.len() % 2, 0);
+        assert!(
+            marks
+                .chunks(2)
+                .all(|pair| pair[0].replace("start", "end") == pair[1])
+        );
+        let end = gcode
+            .rfind(settings.end_gcode.lines().next().unwrap())
+            .unwrap();
+        assert!(gcode.rfind("; end filament").unwrap() < end);
+        // Mistakes show up even without a change.
+        settings.extruder_count = 1;
+        settings.filament_end_gcode = "; {extrudr}".into();
+        assert!(write_gcode(&toolpaths, &settings).is_err());
     }
 
     #[test]

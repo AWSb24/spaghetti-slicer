@@ -1119,6 +1119,18 @@ pub struct Settings {
     /// selects the new extruder in place of the `T<n>` after the G-code, so
     /// that the G-code can wrap the change, as Bambu Lab printers need.
     pub toolchange_gcode: String,
+    /// G-code for the filament, after the start G-code and after every
+    /// change to it. Placeholders as in `start_gcode`, and `{extruder}`, the
+    /// extruder of the filament, counted from 0.
+    pub filament_start_gcode: String,
+    /// G-code for the filament before a change away from it and before the
+    /// end G-code. Placeholders as in `filament_start_gcode`.
+    pub filament_end_gcode: String,
+    /// G-code inserted wherever the kind of line changes (outer wall,
+    /// infill, support, ...), right after the `;TYPE:` comment.
+    /// Placeholders as in `start_gcode`, and `{extrusion_role}`, the kind as
+    /// in that comment.
+    pub change_extrusion_role_gcode: String,
     /// G-code inserted at the start of every layer, right after the
     /// `;LAYER_CHANGE` comment and before the nozzle moves to the new
     /// height. Placeholders as in `start_gcode`, and `{layer_num}` (the
@@ -1384,6 +1396,9 @@ impl Default for Settings {
             end_gcode: "M104 S0\nM140 S0\nM107\nG91\nG1 Z10 F600\nG90\nM84".to_owned(),
             toolchange_gcode: String::new(),
             before_layer_change_gcode: String::new(),
+            filament_start_gcode: String::new(),
+            filament_end_gcode: String::new(),
+            change_extrusion_role_gcode: String::new(),
             layer_change_gcode: String::new(),
             timelapse_gcode: String::new(),
             pause_heights: String::new(),
