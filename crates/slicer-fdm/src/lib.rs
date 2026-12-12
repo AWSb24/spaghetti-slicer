@@ -4062,7 +4062,9 @@ fn modifier_walls(
 /// slice is too narrow to be covered by a wall. `model` is the whole model
 /// on every layer. With `wall_generator = arachne` the strips and rings of
 /// even thickness that the walls fill get as many walls as fit, as wide
-/// as the thickness needs (see [`even_walls`]).
+/// as the thickness needs (see [`even_walls`]), and tapering strips lines
+/// along their middle as many as their thickness holds at every place (see
+/// [`tapered_walls`]).
 fn walls(
     slice: &Shapes,
     model: &[Shapes],
@@ -4074,13 +4076,17 @@ fn walls(
     }
     let mut rest = Shapes::new();
     let mut even = Vec::new();
+    let mut tapered = Vec::new();
     for shape in slice {
-        match even_walls(shape, index, settings) {
-            Some(own) => even.push((shape.clone(), own)),
-            None => rest.push(shape.clone()),
+        if let Some(own) = even_walls(shape, index, settings) {
+            even.push((shape.clone(), own));
+        } else if let Some(work) = tapered_walls(shape, index, settings) {
+            tapered.extend(work);
+        } else {
+            rest.push(shape.clone());
         }
     }
-    if even.is_empty() {
+    if even.is_empty() && tapered.is_empty() {
         return fixed_walls(slice, model, index, settings);
     }
     let (mut work, fill_area, mut thin) = match rest.is_empty() {
@@ -4093,6 +4099,8 @@ fn walls(
         work.push(Work::Widths(strip, LineWidths::of(&own)));
         thin |= strip_thin;
     }
+    // So do the lines of tapering strips.
+    work.extend(tapered);
     (work, fill_area, thin)
 }
 
@@ -4105,8 +4113,7 @@ fn walls(
 /// the widths would hardly change.
 // ponytail: the thickness is that of a strip of the shape's area and
 // perimeter, and the shape counts as even when shrinking it by a little
-// more than half of that leaves nothing; walls of varying width along a
-// tapering shape, as Arachne makes them, are not done.
+// more than half of that leaves nothing.
 fn even_walls(shape: &polygon::Shape, index: usize, settings: &Settings) -> Option<Settings> {
     let walls = wall_count(settings, index) as usize;
     let width = settings.line_width;
@@ -5843,34 +5850,7 @@ fn split_wide(lines: Vec<CentreLine>, most: f64, transition: f64) -> Vec<CentreL
             }
             f.clamp(0.0, 1.0)
         };
-        let n = points.len();
-        // The direction across the line at every point: the mean of the
-        // normals of the segments meeting there.
-        let normal = |a: Point, b: Point| {
-            let d = distance(a, b).max(1e-12);
-            [-(b[1] - a[1]) / d, (b[0] - a[0]) / d]
-        };
-        let across: Vec<Point> = (0..n)
-            .map(|i| {
-                let before = match i {
-                    0 if closed => Some(normal(points[n - 1], points[0])),
-                    0 => None,
-                    _ => Some(normal(points[i - 1], points[i])),
-                };
-                let after = match i {
-                    _ if i + 1 < n => Some(normal(points[i], points[i + 1])),
-                    _ if closed => Some(normal(points[i], points[0])),
-                    _ => None,
-                };
-                let sum = match (before, after) {
-                    (Some(a), Some(b)) => [a[0] + b[0], a[1] + b[1]],
-                    (Some(a), None) | (None, Some(a)) => a,
-                    (None, None) => [0.0, 0.0],
-                };
-                let length = (sum[0] * sum[0] + sum[1] * sum[1]).sqrt().max(1e-12);
-                [sum[0] / length, sum[1] / length]
-            })
-            .collect();
+        let across = across(&points, closed);
         for side in [1.0, -1.0] {
             let shift = side * width / 4.0;
             let moved = (points.iter().zip(&across).enumerate())
@@ -5883,6 +5863,114 @@ fn split_wide(lines: Vec<CentreLine>, most: f64, transition: f64) -> Vec<CentreL
         }
     }
     out
+}
+
+/// The direction across a line at every one of its `points`: the mean of
+/// the normals of the segments meeting there.
+fn across(points: &[Point], closed: bool) -> Vec<Point> {
+    let n = points.len();
+    let normal = |a: Point, b: Point| {
+        let d = distance(a, b).max(1e-12);
+        [-(b[1] - a[1]) / d, (b[0] - a[0]) / d]
+    };
+    (0..n)
+        .map(|i| {
+            let before = match i {
+                0 if closed => Some(normal(points[n - 1], points[0])),
+                0 => None,
+                _ => Some(normal(points[i - 1], points[i])),
+            };
+            let after = match i {
+                _ if i + 1 < n => Some(normal(points[i], points[i + 1])),
+                _ if closed => Some(normal(points[i], points[0])),
+                _ => None,
+            };
+            let sum = match (before, after) {
+                (Some(a), Some(b)) => [a[0] + b[0], a[1] + b[1]],
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => [0.0, 0.0],
+            };
+            let length = (sum[0] * sum[0] + sum[1] * sum[1]).sqrt().max(1e-12);
+            [sum[0] / length, sum[1] / length]
+        })
+        .collect()
+}
+
+/// With Arachne, the walls of `shape` on layer `index` when it is a
+/// tapering strip that `settings` fill with walls: along its middle (its
+/// medial axis), in pieces of about the same thickness, as many lines side
+/// by side as the thickness there holds lines of about `line_width`, at
+/// most twice the wall count, all as wide as needed to fill it; the lines
+/// next to the outline are outer walls. The widths are scaled so that the
+/// lines deposit the shape's area. None where shrinking the shape by its
+/// walls leaves something, for shapes that are not strips (shorter than
+/// four times their thickness) and where no line comes about.
+// ponytail: the number of lines changes from one piece to the next at
+// once; Arachne moves its lines over gradually there.
+fn tapered_walls(shape: &polygon::Shape, index: usize, settings: &Settings) -> Option<Vec<Work>> {
+    let walls = wall_count(settings, index) as usize;
+    let width = settings.line_width;
+    if walls == 0 || width <= 0.0 {
+        return None;
+    }
+    let one = vec![shape.clone()];
+    if !polygon::offset(&one, -(walls as f64) * width).is_empty() {
+        return None;
+    }
+    let area = polygon::area(&one);
+    let half_perimeter: f64 = shape.iter().map(|c| line_length(c, true)).sum::<f64>() / 2.0;
+    let disc = half_perimeter * half_perimeter - 4.0 * area;
+    if area <= 0.0 || disc < 0.0 {
+        return None;
+    }
+    let thickness = (half_perimeter - disc.sqrt()) / 2.0;
+    if half_perimeter - thickness < 4.0 * thickness {
+        return None;
+    }
+    let least = 0.01 * settings.min_feature_size * settings.nozzle_diameter;
+    let narrowest = 0.01 * settings.min_bead_width * settings.nozzle_diameter;
+    let axis = medial::medial_axis(shape, AXIS_SPACING * width, 0.5 * least.max(1e-3), width);
+    let pieces: Vec<CentreLine> = axis
+        .iter()
+        .flat_map(|line| width_pieces(line, WIDTH_STEP * width))
+        .collect();
+    let deposit: f64 = pieces
+        .iter()
+        .map(|(points, closed, w)| line_length(points, *closed) * w)
+        .sum();
+    if deposit <= 0.0 {
+        return None;
+    }
+    let scale = area / deposit;
+    let (mut outer, mut inner) = (Vec::new(), Vec::new());
+    for (points, closed, w) in pieces {
+        let w = w * scale;
+        let lines = ((w / width).round() as usize).clamp(1, 2 * walls);
+        let bead = (w / lines as f64).max(narrowest);
+        if lines == 1 {
+            outer.push((points, closed, bead));
+            continue;
+        }
+        let across = across(&points, closed);
+        for k in 0..lines {
+            let shift = -0.5 * w + (k as f64 + 0.5) * w / lines as f64;
+            let moved = (points.iter().zip(&across))
+                .map(|(p, a)| [p[0] + shift * a[0], p[1] + shift * a[1]])
+                .collect();
+            match k == 0 || k + 1 == lines {
+                true => outer.push((moved, closed, bead)),
+                false => inner.push((moved, closed, bead)),
+            }
+        }
+    }
+    let mut work = Vec::new();
+    if !inner.is_empty() {
+        work.push(Work::Centred(inner, PathKind::InnerWall));
+    }
+    if !outer.is_empty() {
+        work.push(Work::Centred(outer, PathKind::OuterWall));
+    }
+    (!work.is_empty()).then_some(work)
 }
 
 /// An axis line in pieces of about the same width, each thinned out: a
@@ -6530,6 +6618,53 @@ mod tests {
         assert!((thin.z - 4.7).abs() < 1e-6, "{}", thin.z);
         // The layers stay in order.
         assert!(exact.windows(2).all(|w| w[0].z < w[1].z));
+    }
+
+    #[test]
+    fn arachne_walls_follow_a_tapering_strip() {
+        // A strip 20 mm long, 0.5 mm thin at one end and 1.7 mm at the
+        // other: one or two lines at the thin end, four at the thick one,
+        // all about a line width wide; classic walls keep their width instead.
+        let strip = [[0.0, -0.25], [20.0, -0.85], [20.0, 0.85], [0.0, 0.25]];
+        let mesh = slicer_core::primitives::extrude(&strip, [10.0, 0.0], 2.0, 1, 0.0);
+        let walls = |generator: WallGenerator| -> Vec<Path> {
+            let settings = Settings {
+                wall_generator: generator,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&mesh, &settings).unwrap();
+            (toolpaths.layers[5].paths.iter())
+                .filter(|p| matches!(p.kind, PathKind::OuterWall | PathKind::InnerWall))
+                .cloned()
+                .collect()
+        };
+        let arachne = walls(WallGenerator::Arachne);
+        // How many lines cross the strip at x from its thin end (the model
+        // sits in the middle of the bed).
+        let start = (arachne.iter().flat_map(|p| &p.points)).fold(f64::MAX, |m, p| m.min(p[0]));
+        let crossing = |x: f64| {
+            let x = start + x;
+            (arachne.iter())
+                .filter(|p| {
+                    p.points
+                        .windows(2)
+                        .any(|s| (s[0][0] - x) * (s[1][0] - x) <= 0.0)
+                })
+                .count()
+        };
+        assert_eq!(crossing(19.0), 4, "{arachne:?}");
+        assert!(crossing(2.0) <= 2, "{}", crossing(2.0));
+        let widths: Vec<f64> = arachne.iter().filter_map(|p| p.width).collect();
+        assert!(widths.len() == arachne.len(), "{widths:?}");
+        // Up to one and a half line widths stay one line.
+        assert!(
+            widths.iter().all(|&w| (0.3..0.7).contains(&w)),
+            "{widths:?}"
+        );
+        // The thick end has inner walls.
+        assert!(arachne.iter().any(|p| p.kind == PathKind::InnerWall));
+        let classic = walls(WallGenerator::Classic);
+        assert!(classic.iter().any(|p| p.closed));
     }
 
     #[test]
