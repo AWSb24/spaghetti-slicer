@@ -1169,6 +1169,13 @@ pub struct Settings {
     /// G-code for the filament before a change away from it and before the
     /// end G-code. Placeholders as in `filament_start_gcode`.
     pub filament_end_gcode: String,
+    /// G-code at the very top of the file, before anything else, for
+    /// printers that read the time and filament of a print from its first
+    /// lines. Placeholders as in `start_gcode`, and `{print_time_total_sec}`
+    /// (the estimated time in seconds), `{print_time_day}`,
+    /// `{print_time_hour}`, `{print_time_minute}`, `{print_time_sec}` (its
+    /// parts) and `{used_filament_length}` (in mm).
+    pub file_start_gcode: String,
     /// G-code between the objects of a sequential print, once the nozzle
     /// is up above everything printed so far and before it goes over to
     /// the next object. Placeholders as in `start_gcode`, and
@@ -1457,6 +1464,7 @@ impl Default for Settings {
             filament_end_gcode: String::new(),
             change_extrusion_role_gcode: String::new(),
             printing_by_object_gcode: String::new(),
+            file_start_gcode: String::new(),
             layer_change_gcode: String::new(),
             timelapse_gcode: String::new(),
             pause_heights: String::new(),
