@@ -513,6 +513,10 @@ pub struct Settings {
     /// nearest of them, whatever `seam_position` says. Triangles of a model
     /// painted to take the seam win over the points.
     pub seam_points: String,
+    /// Closed wall loops stop this far before where they started, in mm,
+    /// so that the end does not bulge over the start at the seam; 0 for
+    /// none.
+    pub seam_gap: f64,
     /// Scarf joint seam: which closed wall loops start low and rise to the
     /// height of their layer over `seam_slope_min_length` with the flow
     /// growing in proportion to the height above the layer below, and at
@@ -1248,6 +1252,7 @@ impl Default for Settings {
             seam_slope_type: SeamSlopeType::None,
             seam_slope_start_height: 0.0,
             seam_slope_min_length: 20.0,
+            seam_gap: 0.0,
             seam_slope_steps: 10,
             seam_slope_inner_walls: false,
             scarf_joint_speed: 0.0,
@@ -2244,6 +2249,7 @@ impl Settings {
                 0.0,
                 1000.0,
             ),
+            ("seam_gap", self.seam_gap, 0.0, 5.0),
             (
                 "seam_slope_steps",
                 f64::from(self.seam_slope_steps),

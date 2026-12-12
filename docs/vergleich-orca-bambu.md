@@ -51,7 +51,7 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
   - `retract_before_wipe`, ~~`wipe_speed`~~ (erledigt, in mm/s), Wischen an Schleifen (`wipe_on_loops`, `wipe_before_external_loop`);
   - ~~eigene Rückzugslänge beim Werkzeugwechsel~~ erledigt (`retraction_length_toolchange`, aus Orcas `retract_length_toolchange`), Firmware-Rückzug.
 - **Platten-Temperaturen** je Plattentyp (siehe A3) und `curr_bed_type` beim Import.
-- **Naht**: ~~`aligned`~~ (erledigt), `staggered_inner_seams`, `seam_gap`, Naht weg von Überhängen.
+- **Naht**: ~~`aligned`~~ (erledigt), `staggered_inner_seams`, ~~`seam_gap`~~ erledigt (in mm; Orcas Anteil der Düse wird umgerechnet; bei Schrägnähten wirkungslos), Naht weg von Überhängen.
 - **Muster**:
   - Füllung: ~~`crosshatch`, `alignedrectilinear`, `tri-hexagon`, `hilbertcurve`, `3dhoneycomb`~~ erledigt (`3dhoneycomb` angenähert); Bambus `zig-zag`, Orcas `rectilinear` und `line` werden als `rectilinear`, `adaptivecubic` als `cubic` übernommen (ohne Verdichtung an den Wänden); offen: `zigzag`, `quartercubic`, `supportcubic`, `tpmsd`/`tpmsfk`, `archimedeanchords`, `octagramspiral`, `lateral-lattice`;
   - Oberseite: ~~`monotonicline`~~, ~~`hilbertcurve`~~ erledigt (`monotonicline` ist Bambus Standard; wurde vorher beim Import übersprungen, unser `monotonic` entspricht ihm), offen: `archimedeanchords`, `octagramspiral`, `spiralinset`;

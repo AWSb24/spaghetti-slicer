@@ -2174,7 +2174,7 @@ fn write_layer(
             );
             continue;
         }
-        let points = path_points(path);
+        let points = path_points(path, own.seam_gap);
         match ramps.get(number).copied().flatten() {
             Some(ramp) => w.extrude_ramped(&points, filament_per_mm, speed, path.kind, &ramp),
             None => w.extrude_all(&points, filament_per_mm, speed, path.kind),
@@ -2187,11 +2187,30 @@ fn write_layer(
 }
 
 /// The points `path` extrudes to from its first one: the rest of them, and
-/// back to the first for a closed path.
-fn path_points(path: &Path) -> Vec<Point> {
+/// back to the first for a closed path. A closed wall loop stops `gap` mm
+/// short of that (`seam_gap`), unless it is too short for it.
+fn path_points(path: &Path, gap: f64) -> Vec<Point> {
     let mut points = path.points[1..].to_vec();
     if path.closed {
         points.extend(path.points.first());
+        let wall = matches!(path.kind, PathKind::OuterWall | PathKind::InnerWall);
+        if wall && gap > 0.0 && path.length() > 4.0 * gap {
+            let mut left = gap;
+            while let [.., before, last] = points[..] {
+                let d = distance(before, last);
+                if d > left {
+                    let t = (d - left) / d;
+                    let end = points.len() - 1;
+                    points[end] = [
+                        before[0] + (last[0] - before[0]) * t,
+                        before[1] + (last[1] - before[1]) * t,
+                    ];
+                    break;
+                }
+                left -= d;
+                points.pop();
+            }
+        }
     }
     points
 }
@@ -2319,7 +2338,7 @@ fn ramps(
             let area = filament_per_mm * context.filament_area;
             // The length the writer extrudes: it skips moves under 1e-4 mm.
             let (mut at, mut length) = (first, 0.0);
-            for p in path_points(path) {
+            for p in path_points(path, own.seam_gap) {
                 let d = distance(at, p);
                 if d >= 1e-4 {
                     length += d;
@@ -3387,6 +3406,41 @@ mod tests {
         // A tiny loop turns sharply within the quarter of its length.
         let tiny = slicer_core::primitives::regular_polygon(0.2, 64);
         assert!(sharp(&tiny, 91.0));
+    }
+
+    #[test]
+    fn wall_loops_stop_short_of_the_seam() {
+        let square = |kind: PathKind, side: f64| Path {
+            kind,
+            points: vec![[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]],
+            closed: true,
+            travel_inside: false,
+            extruder: 0,
+            object: NO_OBJECT,
+            width: None,
+            height: None,
+            travel: Vec::new(),
+            hanging: false,
+            overhang: 0,
+            loop_length: None,
+        };
+        let wall = square(PathKind::OuterWall, 10.0);
+        assert_eq!(path_points(&wall, 0.0).last(), Some(&[0.0, 0.0]));
+        let end = *path_points(&wall, 0.5).last().unwrap();
+        assert!(distance(end, [0.0, 0.5]) < 1e-9, "{end:?}");
+        // Over a corner: the short last side is gone.
+        let strip = Path {
+            points: vec![[0.0, 0.0], [30.0, 0.0], [30.0, 2.0], [0.0, 2.0]],
+            ..wall.clone()
+        };
+        let points = path_points(&strip, 15.0);
+        assert_eq!(points.len(), 3);
+        assert!(distance(points[2], [13.0, 2.0]) < 1e-9, "{points:?}");
+        // Not for other loops, nor for loops too short for the gap.
+        let fill = square(PathKind::SolidInfill, 10.0);
+        assert_eq!(path_points(&fill, 0.5).last(), Some(&[0.0, 0.0]));
+        let tiny = square(PathKind::InnerWall, 0.4);
+        assert_eq!(path_points(&tiny, 0.5).last(), Some(&[0.0, 0.0]));
     }
 
     #[test]

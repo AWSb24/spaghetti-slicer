@@ -296,6 +296,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "min_sparse_infill_area",
         Kind::Number,
     ),
+    ("seam_gap", "seam_gap", Kind::Number),
     (
         "seam_position",
         "seam_position",
@@ -908,6 +909,14 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                 Kind::Number if OVERHANG_BANDS.contains(ours) && overhang_off => {
                     Ok(vec![((*ours).to_string(), "0".into())])
                 }
+                // A share of the nozzle diameter, which comes first.
+                Kind::Number if *ours == "seam_gap" && value.ends_with('%') => {
+                    convert(Kind::Percent, &value).map(|share| {
+                        let share: f64 = share.parse().unwrap_or(0.0);
+                        let gap = share / 100.0 * settings.nozzle_diameter;
+                        vec![("seam_gap".to_string(), gap.to_string())]
+                    })
+                }
                 // No brim is a width of 0.
                 Kind::BrimType if value == "no_brim" => Ok(vec![("brim_width".into(), "0".into())]),
                 // Manual supports: only under painted support enforcers,
@@ -971,6 +980,21 @@ mod tests {
                 .iter()
                 .any(|(key, _)| key == "emit_machine_limits_to_gcode")
         );
+    }
+
+    #[test]
+    fn seam_gap_as_a_share_of_the_nozzle() {
+        let mut settings = Settings::default();
+        let json = r#"{"nozzle_diameter": ["0.6"], "seam_gap": "15%"}"#;
+        let import = import_orca(json, &mut settings).unwrap();
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert!(
+            (settings.seam_gap - 0.09).abs() < 1e-9,
+            "{}",
+            settings.seam_gap
+        );
+        import_orca(r#"{"seam_gap": "0.2"}"#, &mut settings).unwrap();
+        assert_eq!(settings.seam_gap, 0.2);
     }
 
     #[test]
