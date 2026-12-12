@@ -43,7 +43,7 @@ use slicer_core::slice::{slice_mesh, slice_mesh_counting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
     BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
-    SupportPattern, SupportStyle, SurfacePattern, WallGenerator, WallOrder,
+    SupportPattern, SupportStyle, WallGenerator, WallOrder,
 };
 
 use seam_paint::{NO_MARKS, SeamMarks};
@@ -96,6 +96,10 @@ const SUPPORT_INTERFACE_SPACING: f64 = 2.0;
 /// How far the lines of a bridge reach onto what carries them, in line
 /// widths.
 const BRIDGE_ANCHOR: f64 = 2.0;
+
+/// The most lines that grow out over an overhang (see
+/// [`overhang_perimeters`]).
+const MAX_OVERHANG_PERIMETERS: usize = 200;
 
 /// Triangles whose corners lie this close to a line (mm) count as having
 /// no area and are removed before slicing. A tenth of the 10 nm polygon
@@ -4456,18 +4460,14 @@ fn region_work(
             false => (width, None),
         };
         for (bridge, across, anchored) in bridges {
-            // A bridge without anchors at both ends grows from its edge in
-            // loops instead.
+            // A bridge without anchors at both ends grows out from what
+            // carries it instead, line by line.
             if !anchored && settings.extra_perimeters_on_overhangs {
-                let (_, loops) = infill::surface(
-                    bridge,
-                    None,
-                    SurfacePattern::Concentric,
-                    0.0,
-                    width,
-                    PathKind::Bridge,
+                let lines = overhang_perimeters(&bridge, &model[index - 1], width);
+                // One after the other, in the order they grow.
+                work.extend(
+                    (lines.into_iter()).map(|l| Work::Polylines(vec![l], PathKind::Bridge, 0.0)),
                 );
-                work.extend(loops);
                 continue;
             }
             let lines = polygon::hatch(&bridge, spacing, across, min_length);
@@ -5469,6 +5469,39 @@ fn split_bridges(
         polygon::difference(&solid, &area),
         polygon::difference(&sparse, &area),
     )
+}
+
+/// Lines over `overhang` (an area with nothing below it) that grow out from
+/// `below`, the layer under it, as Orca's extra perimeters on overhangs
+/// do: the edge of `below` grown by half a line `width`, then by one width
+/// more for every line, each cut to the overhang, in that order, so that
+/// every line rests on the one before.
+fn overhang_perimeters(overhang: &Shapes, below: &Shapes, width: f64) -> Vec<Vec<Point>> {
+    let mut lines = Vec::new();
+    let reach = 0.5 * width;
+    // ponytail: at most this many lines out from the edge; an overhang
+    // reaching further keeps a part without lines.
+    for k in 0..MAX_OVERHANG_PERIMETERS {
+        let grown = polygon::offset(below, reach + k as f64 * width);
+        let edges: Vec<Vec<Point>> = contours(&grown)
+            .into_iter()
+            .map(|mut c| {
+                if let Some(&first) = c.first() {
+                    c.push(first);
+                }
+                c
+            })
+            .collect();
+        let pieces: Vec<Vec<Point>> = polygon::clip_polylines(overhang, &edges)
+            .into_iter()
+            .filter(|piece| line_length(piece, false) >= width)
+            .collect();
+        if pieces.is_empty() && polygon::difference(overhang, &grown).is_empty() {
+            break;
+        }
+        lines.extend(pieces);
+    }
+    lines
 }
 
 /// How high the skirt goes and what it goes around above the first layer.
@@ -6541,27 +6574,35 @@ mod tests {
     }
 
     #[test]
-    fn unanchored_overhangs_get_loops() {
+    fn unanchored_overhangs_grow_from_their_anchor() {
         // A shelf hanging 15 mm out from a pillar: its bridge has one end
         // in the air whichever way it runs.
         let mut mesh = Mesh::cuboid(10.0, 20.0, 5.0);
         let mut shelf = Mesh::cuboid(25.0, 20.0, 2.0);
         shelf.translate([0.0, 0.0, 5.0]);
         mesh.merge(&shelf);
-        let bridges = |extra: bool| -> (usize, usize) {
+        let bridges = |extra: bool| -> Vec<Path> {
             let settings = Settings {
                 extra_perimeters_on_overhangs: extra,
                 ..Settings::default()
             };
             let toolpaths = generate(&mesh, &settings).unwrap();
-            let layer = &toolpaths.layers[25];
-            let bridge = || layer.paths.iter().filter(|p| p.kind == PathKind::Bridge);
-            (bridge().filter(|p| p.closed).count(), bridge().count())
+            (toolpaths.layers[25].paths.iter())
+                .filter(|p| p.kind == PathKind::Bridge)
+                .cloned()
+                .collect()
         };
-        let (loops, all) = bridges(false);
-        assert!(all > 0 && loops == 0, "{loops} of {all}");
-        let (loops, all) = bridges(true);
-        assert!(loops > 3 && loops == all, "{loops} of {all}");
+        // Without: lines across, most of them running out into the air.
+        assert!(!bridges(false).is_empty());
+        // With: lines along the edge of the pillar, each one a line width
+        // further out than the one before.
+        let grown = bridges(true);
+        assert!(grown.len() > 20, "{}", grown.len());
+        let middle = |p: &Path| p.points.iter().map(|q| q[0]).sum::<f64>() / p.points.len() as f64;
+        let xs: Vec<f64> = grown.iter().map(middle).collect();
+        assert!(xs.windows(2).all(|w| w[1] >= w[0] - 1e-6), "{xs:?}");
+        // Out over most of the 15 mm the shelf hangs out.
+        assert!(xs.last().unwrap() - xs[0] > 12.0, "{xs:?}");
         // A deck between two pillars is anchored at both ends and keeps
         // its lines.
         let mut mesh = Mesh::cuboid(5.0, 20.0, 5.0);
