@@ -1712,9 +1712,14 @@ fn generate_together(
                 }
                 let mut marks = seam_marks.get(index).unwrap_or(&NO_MARKS);
                 let with_below;
-                if aligned {
+                let over = hanging.get(index).filter(|h| !h.is_empty());
+                if aligned || over.is_some() {
                     with_below = SeamMarks {
-                        below: seams_below.clone(),
+                        below: match aligned {
+                            true => seams_below.clone(),
+                            false => Vec::new(),
+                        },
+                        hanging: over.cloned().unwrap_or_default(),
                         ..marks.clone()
                     };
                     marks = &with_below;
@@ -5659,7 +5664,14 @@ fn push_loops(
         // Painting and seam points may add points to the loop and leave
         // only some to the seam.
         let restriction = seam_paint::restrict(marks, &mut points, width);
-        let ok = |j: usize| restriction.as_ref().is_none_or(|r| r.allowed[j]);
+        let allowed = |j: usize| restriction.as_ref().is_none_or(|r| r.allowed[j]);
+        // Seams keep off what hangs over nothing, where the loop leaves
+        // room.
+        let supported = |j: usize| !point_inside(&marks.hanging, points[j]);
+        let avoid = !marks.hanging.is_empty()
+            && (0..points.len()).any(|j| allowed(j) && supported(j))
+            && (0..points.len()).any(|j| allowed(j) && !supported(j));
+        let ok = |j: usize| allowed(j) && (!avoid || supported(j));
         let corner = || {
             // Inward corners hide the seam best, so they win over any
             // outward corner; among the sharpest of one kind, the rearmost.
@@ -5711,7 +5723,7 @@ fn push_loops(
                     _ => start,
                 }
             }
-            SeamPosition::Nearest if restriction.is_some() => (0..points.len())
+            SeamPosition::Nearest if restriction.is_some() || avoid => (0..points.len())
                 .filter(|&j| ok(j))
                 .fold(None, |nearest: Option<usize>, j| match nearest {
                     Some(n) if distance(*position, points[n]) <= distance(*position, points[j]) => {
@@ -6720,6 +6732,31 @@ mod tests {
         assert_eq!(square[1], [0.0, 0.0]);
         start_back(&mut square, 3.0);
         assert_eq!(square[0], [0.0, 6.0]);
+    }
+
+    #[test]
+    fn seams_keep_off_overhangs() {
+        // A block on a narrower one, hanging out 10 mm at the rear.
+        let mut mesh = Mesh::cuboid(20.0, 10.0, 10.0);
+        let mut top = Mesh::cuboid(20.0, 20.0, 5.0);
+        top.translate([0.0, 0.0, 10.0]);
+        mesh.merge(&top);
+        let settings = Settings::default();
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let start = |z: f64| -> (Point, f64) {
+            let layer = (toolpaths.layers.iter()).find(|l| l.z > z).unwrap();
+            let outer = (layer.paths.iter())
+                .find(|p| p.kind == PathKind::OuterWall && p.closed)
+                .unwrap();
+            let front = outer.points.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+            (outer.points[0], front)
+        };
+        // Right above the step the rear hangs: the seam goes to the front.
+        let (seam, front) = start(10.1);
+        assert!(seam[1] < front + 10.0, "{seam:?} {front}");
+        // Further up the rear stands on the layer below again.
+        let (seam, front) = start(12.0);
+        assert!(seam[1] > front + 19.0, "{seam:?} {front}");
     }
 
     #[test]

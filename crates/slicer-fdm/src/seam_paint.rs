@@ -44,6 +44,9 @@ pub(crate) struct SeamMarks {
     /// Where the wall loops of the layer below started, for
     /// `seam_position = aligned`.
     pub(crate) below: Vec<Point>,
+    /// What of the layer hangs over nothing; seams keep off it where the
+    /// loop leaves room.
+    pub(crate) hanging: Vec<slicer_core::polygon::Shape>,
 }
 
 /// No marks: every loop starts where `seam_position` says.
@@ -53,6 +56,7 @@ pub(crate) static NO_MARKS: SeamMarks = SeamMarks {
     points: Vec::new(),
     reach: 0.0,
     below: Vec::new(),
+    hanging: Vec::new(),
 };
 
 /// The marks of every layer, cut at `cut_heights` with the `heights` of
