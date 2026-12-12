@@ -7208,9 +7208,8 @@ mod tests {
             })
         };
         let middle = toolpaths.layers.len() / 2;
-        for index in middle - 3..middle + 3 {
-            let layer = &toolpaths.layers[index];
-            assert!(!solid(layer), "layer {index} at {}", layer.z);
+        for layer in &toolpaths.layers[middle - 3..middle + 3] {
+            assert!(!solid(layer), "layer at {}", layer.z);
             assert!(layer.paths.iter().any(|p| p.kind == PathKind::SparseInfill));
         }
     }
