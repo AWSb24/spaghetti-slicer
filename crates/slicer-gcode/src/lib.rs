@@ -14,6 +14,7 @@ use std::fmt::{self, Write};
 use serde::Serialize;
 use slicer_core::Point;
 use slicer_core::polygon::{convex_hull, distance, signed_area, sin_cos_degrees};
+use slicer_core::thumbnail::DEFAULT_COLORS;
 use slicer_fdm::{Layer, NO_OBJECT, Path, PathKind, Progress, Step, Toolpaths};
 use slicer_profiles::{ExtrusionMode, Flavor, SeamSlopeType, Settings};
 
@@ -101,8 +102,11 @@ pub struct ExtruderStats {
 /// the print uses (with more than one extruder, from
 /// [`Stats::extruders`]), otherwise the one of the first extruder with
 /// all the filament. Each has its kind from `filament_type` and its colour
-/// from `filament_colours`; without one, `PLA` and white `#FFFFFF`, as
-/// the container wrote before these settings existed.
+/// from `filament_colours`; without one, `PLA` and, with one extruder,
+/// white `#FFFFFF` as the container wrote before these settings existed,
+/// with several the colour of the extruder in the pictures of the plate,
+/// so that a printer that maps filaments to its spools by colour does not
+/// give them all the same spool.
 pub fn filaments(stats: &Stats, settings: &Settings) -> Vec<slicer_formats::Filament> {
     // Settings are checked when they are read.
     let colours = settings.filament_colours().unwrap_or_default();
@@ -112,9 +116,12 @@ pub fn filaments(stats: &Stats, settings: &Settings) -> Vec<slicer_formats::Fila
         slicer_formats::Filament {
             id: extruder + 1,
             kind: types.get(index).copied().unwrap_or("PLA").to_owned(),
-            colour: colours
-                .get(index)
-                .map_or_else(|| "#FFFFFF".to_owned(), |&c| slicer_profiles::colour_hex(c)),
+            colour: slicer_profiles::colour_hex(colours.get(index).copied().unwrap_or(
+                match stats.extruders.is_empty() {
+                    true => [0xFF; 3],
+                    false => DEFAULT_COLORS[index % DEFAULT_COLORS.len()],
+                },
+            )),
             used_m: length_mm / 1000.0,
             used_g: weight_g,
         }
@@ -5333,6 +5340,11 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         let e = &output.stats.extruders[1];
         assert_eq!(list[1].used_m, e.filament_length_mm / 1000.0);
         assert_eq!(list[1].used_g, e.filament_weight_g);
+        // Several extruders without colours: those of the pictures.
+        let mut two = settings.clone();
+        two.filament_colours = String::new();
+        let list = filaments(&output.stats, &two);
+        assert_eq!(list[1].colour, "#2F7FD0");
         // One extruder without settings: the white PLA of before.
         let plain = slice(&two_cubes(), &Settings::default());
         let list = filaments(&plain.stats, &Settings::default());

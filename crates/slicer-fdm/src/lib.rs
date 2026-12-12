@@ -1388,11 +1388,19 @@ fn generate_together(
     // Lightning infill depends on the layers above, so it is planned for
     // all layers of a region before their work.
     let lightning: Vec<Vec<Vec<[Point; 2]>>> = if regions.is_empty() {
-        vec![lightning_infill(&slices, &heights, &cut_heights, single)]
+        vec![lightning_infill(
+            &slices,
+            &slices,
+            &heights,
+            &cut_heights,
+            single,
+        )]
     } else {
         regions
             .iter()
-            .map(|(_, _, group, region)| lightning_infill(region, &heights, &cut_heights, group))
+            .map(|(_, _, group, region)| {
+                lightning_infill(region, &slices, &heights, &cut_heights, group)
+            })
             .collect()
     };
     let lightning_lines = |region: usize, index: usize| -> &[[Point; 2]] {
@@ -3858,13 +3866,15 @@ fn region_work(
     if fill_area.is_empty() {
         return (work, thin);
     }
-    let (solid, sparse) = split_solid_sparse(slices, heights, index, &fill_area, settings);
+    // Top and bottom surfaces are those of the whole model: where a region
+    // of one extruder or object sits on another, neither gets a shell.
+    let (solid, sparse) = split_solid_sparse(model, heights, index, &fill_area, settings);
     let (solid, sparse) = if modifiers.is_empty() {
         (solid, sparse)
     } else {
         let split = (solid, sparse);
         modifier_shells(
-            slices, heights, index, &fill_area, split, settings, modifiers,
+            model, heights, index, &fill_area, split, settings, modifiers,
         )
     };
     // Small pieces of sparse infill are filled solid.
@@ -4334,12 +4344,14 @@ fn width_of(settings: &Settings, kind: PathKind) -> f64 {
 /// support points lie as far apart as rectilinear lines at the density.
 /// `group` gives the settings of every layer by the height of its middle
 /// (`cut_heights`); layers with another pattern have no sparse area.
+/// `model` is the whole model, whose top and bottom surfaces end it.
 // ponytail: the sparse areas are worked out here and again for the work of
 // every layer, which costs part of the infill time twice. With height
 // ranges of different lightning densities the lowest one sets the spacing
 // for the whole region.
 fn lightning_infill(
     slices: &[Shapes],
+    model: &[Shapes],
     heights: &[f64],
     cut_heights: &[f64],
     group: &objects::Group,
@@ -4361,7 +4373,7 @@ fn lightning_infill(
         if fill_area.is_empty() {
             return fill_area;
         }
-        split_solid_sparse(slices, heights, index, &fill_area, settings).1
+        split_solid_sparse(model, heights, index, &fill_area, settings).1
     });
     let width = width_of(first, PathKind::SparseInfill);
     let density = first.infill_density / 100.0;
@@ -4506,10 +4518,10 @@ fn combined_sparse<'a>(
         let own = layers.at(layer);
         let inside = layers.modifiers(layer);
         let fill = fill_area(&printed_slice(slices, layer, own), own);
-        let split = split_solid_sparse(slices, heights, layer, &fill, own);
+        let split = split_solid_sparse(model, heights, layer, &fill, own);
         let (_, area) = match inside.is_empty() {
             true => split,
-            false => modifier_shells(slices, heights, layer, &fill, split, own, &inside),
+            false => modifier_shells(model, heights, layer, &fill, split, own, &inside),
         };
         let area: Shapes = if own.min_sparse_infill_area > 0.0 {
             area.into_iter()
@@ -7172,6 +7184,35 @@ mod tests {
         let single = generate(&one, &settings).unwrap();
         let ratio = length(&toolpaths) / length(&single);
         assert!(ratio > 1.0 && ratio < 1.3, "{ratio}");
+    }
+
+    #[test]
+    fn stacked_extruders_get_no_shells_where_they_meet() {
+        // A cube of extruder 2 on one of extruder 1: one block, closed only
+        // at its bottom and top, as with one extruder.
+        let mut mesh = Mesh::cuboid(10.0, 10.0, 4.0);
+        let mut upper = Mesh::cuboid(10.0, 10.0, 4.0);
+        upper.translate([0.0, 0.0, 4.0]);
+        upper.set_extruder(0, 1);
+        mesh.merge(&upper);
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 0.0;
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let solid = |layer: &Layer| {
+            (layer.paths.iter()).any(|p| {
+                matches!(
+                    p.kind,
+                    PathKind::SolidInfill | PathKind::TopSurface | PathKind::Bridge
+                )
+            })
+        };
+        let middle = toolpaths.layers.len() / 2;
+        for index in middle - 3..middle + 3 {
+            let layer = &toolpaths.layers[index];
+            assert!(!solid(layer), "layer {index} at {}", layer.z);
+            assert!(layer.paths.iter().any(|p| p.kind == PathKind::SparseInfill));
+        }
     }
 
     #[test]
