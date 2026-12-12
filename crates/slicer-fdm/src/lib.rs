@@ -4459,15 +4459,22 @@ fn region_work(
             }
             false => (width, None),
         };
+        // Where the walls of the layer start in `work`.
+        let mut first_walls = 0;
         for (bridge, across, anchored) in bridges {
             // A bridge without anchors at both ends grows out from what
             // carries it instead, line by line.
             if !anchored && settings.extra_perimeters_on_overhangs {
                 let lines = overhang_perimeters(&bridge, &model[index - 1], width);
-                // One after the other, in the order they grow.
-                work.extend(
-                    (lines.into_iter()).map(|l| Work::Polylines(vec![l], PathKind::Bridge, 0.0)),
-                );
+                // One after the other, in the order they grow, and before
+                // the walls, which then lean on them instead of hanging in
+                // the air.
+                let grown: Vec<Work> = (lines.into_iter())
+                    .map(|l| Work::Polylines(vec![l], PathKind::Bridge, 0.0))
+                    .collect();
+                let count = grown.len();
+                work.splice(first_walls..first_walls, grown);
+                first_walls += count;
                 continue;
             }
             let lines = polygon::hatch(&bridge, spacing, across, min_length);
@@ -6603,6 +6610,15 @@ mod tests {
         assert!(xs.windows(2).all(|w| w[1] >= w[0] - 1e-6), "{xs:?}");
         // Out over most of the 15 mm the shelf hangs out.
         assert!(xs.last().unwrap() - xs[0] > 12.0, "{xs:?}");
+        // They come before the walls, which lean on them.
+        let settings = Settings {
+            extra_perimeters_on_overhangs: true,
+            ..Settings::default()
+        };
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let paths = &toolpaths.layers[25].paths;
+        let first = |kind: PathKind| paths.iter().position(|p| p.kind == kind).unwrap();
+        assert!(first(PathKind::Bridge) < first(PathKind::OuterWall));
         // A deck between two pillars is anchored at both ends and keeps
         // its lines.
         let mut mesh = Mesh::cuboid(5.0, 20.0, 5.0);

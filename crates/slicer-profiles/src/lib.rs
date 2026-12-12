@@ -592,7 +592,8 @@ pub struct Settings {
     /// Where a bridge cannot be anchored at both ends in any direction (an
     /// overhang hanging out into the air), lines that grow out from the
     /// layer below instead, each one a line width further out and resting
-    /// on the one before.
+    /// on the one before; the walls of the layer follow them and lean on
+    /// them instead of hanging in the air.
     pub extra_perimeters_on_overhangs: bool,
     /// Narrowest top surface in mm that gets only the outer wall with
     /// `only_one_wall_top`; narrower strips keep their walls. 0 takes three
