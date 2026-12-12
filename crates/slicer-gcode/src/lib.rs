@@ -971,6 +971,12 @@ struct Retraction {
     /// Way back along the line printed last while retracting, in
     /// millimetres.
     wipe: f64,
+    /// Speed of the wipe, in mm/s.
+    wipe_speed: f64,
+    /// The layers on which the nozzle lifts: from this height ...
+    lift_above: f64,
+    /// ... up to this one (0 for no limit), in millimetres.
+    lift_below: f64,
 }
 
 impl Retraction {
@@ -987,6 +993,13 @@ impl Retraction {
             extra: settings.retract_restart_extra,
             z_hop: settings.z_hop,
             wipe: settings.wipe_distance,
+            wipe_speed: if settings.wipe_speed > 0.0 {
+                settings.wipe_speed
+            } else {
+                settings.travel_speed
+            },
+            lift_above: settings.z_hop_above,
+            lift_below: settings.z_hop_below,
         }
     }
 }
@@ -1252,7 +1265,10 @@ impl<'a> Writer<'a> {
         }
         let long =
             self.position.is_some() && !inside && length >= self.settings.retraction_min_travel;
-        let hop = long && self.retraction.z_hop > 0.0 && self.retraction.length > 0.0;
+        let r = self.retraction;
+        let lifts =
+            self.z >= r.lift_above - 1e-9 && (r.lift_below <= 0.0 || self.z <= r.lift_below + 1e-9);
+        let hop = long && r.z_hop > 0.0 && r.length > 0.0 && lifts;
         if long {
             self.wipe_and_retract();
         }
@@ -1605,7 +1621,7 @@ impl<'a> Writer<'a> {
         if total < 1e-4 {
             return self.retract();
         }
-        let speed = self.settings.travel_speed;
+        let speed = self.retraction.wipe_speed;
         let mut from = start;
         for to in legs {
             let d = distance(from, to);
@@ -1971,6 +1987,9 @@ fn write_layer(
     match rise_from {
         Some(from) => w.z = from,
         None => {
+            if settings.retract_on_layer_change && w.position.is_some() {
+                w.wipe_and_retract();
+            }
             w.z = layer.z;
             w.move_z(layer.z);
         }
@@ -5067,6 +5086,57 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         settings.z_hop = 0.4;
         let gcode = slice(&mesh, &settings).gcode;
         assert!(gcode.contains("G1 Z0.600"), "first layer hop missing");
+    }
+
+    #[test]
+    fn retraction_on_layer_change_lift_range_and_wipe_speed() {
+        let mut settings = Settings::default();
+        settings.z_hop = 0.4;
+        settings.z_hop_above = 1.0;
+        settings.z_hop_below = 2.0;
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        let layers: Vec<&str> = gcode.split(";LAYER_CHANGE").skip(1).collect();
+        let z_of = |layer: &str| layer[4..9].parse::<f64>().unwrap();
+        for layer in &layers {
+            let z = z_of(layer);
+            let lifted = (layer.lines())
+                .filter(|l| l.starts_with("G1 Z"))
+                .any(|l| (word(l, 'Z').unwrap() - (z + 0.4)).abs() < 1e-6);
+            assert_eq!(lifted, (1.0..=2.0).contains(&z), "{z}");
+        }
+
+        // The last move before going up to a layer pulls the filament back.
+        let retracted_before_each_layer = |gcode: &str| {
+            let lines: Vec<&str> = gcode.lines().collect();
+            let starts = (0..lines.len()).filter(|&i| lines[i] == ";LAYER_CHANGE");
+            starts.skip(1).all(|start| {
+                let up = (start..lines.len())
+                    .find(|&i| lines[i].starts_with("G1 Z"))
+                    .unwrap();
+                let moves = lines[..up].iter().rev();
+                let last = moves.filter(|l| l.starts_with("G0") || l.starts_with("G1"));
+                last.take(1).any(|l| l.contains(" E-"))
+            })
+        };
+        let mut settings = Settings::default();
+        assert!(!retracted_before_each_layer(
+            &slice(&two_cubes(), &settings).gcode
+        ));
+        settings.retract_on_layer_change = true;
+        assert!(retracted_before_each_layer(
+            &slice(&two_cubes(), &settings).gcode
+        ));
+
+        settings.wipe_distance = 1.0;
+        settings.wipe_speed = 20.0;
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        let wipes: Vec<&str> = (gcode.lines())
+            .filter(|l| l.starts_with("G1 X") && l.contains(" E-"))
+            .collect();
+        assert!(!wipes.is_empty());
+        // The feed rate is only written where it changes.
+        let feeds = wipes.iter().filter_map(|l| word(l, 'F'));
+        assert!(feeds.clone().count() > 0 && feeds.into_iter().all(|f| f == 1200.0));
     }
 
     /// Two 10 x 10 x 5 mm cubes 10 mm apart, the second one on extruder 2.

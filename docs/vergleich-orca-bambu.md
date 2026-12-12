@@ -45,9 +45,9 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
   - Baumstützen-Varianten (`organic`, `tree_slim`/`strong`/`hybrid`) samt Rand (`tree_support_auto_brim`).
 - **Wandgenerator Arachne** (`wall_generator`, variable Linienbreite, `min_bead_width`, `min_feature_size`, Übergangslängen). Bei uns sind die Wände klassisch mit fester Breite; schmale Stellen füllt eine Mittellinie.
 - **Rückzug**:
-  - Rückzug beim Schichtwechsel (`retract_when_changing_layer`);
-  - Z-Hop-Arten (schräg, spiralförmig: `z_hop_types`, `travel_slope`), Z-Hop nur in einem Höhenbereich (`retract_lift_above`/`below`);
-  - `retract_before_wipe`, `wipe_speed`, Wischen an Schleifen (`wipe_on_loops`, `wipe_before_external_loop`);
+  - ~~Rückzug beim Schichtwechsel~~ erledigt (`retract_on_layer_change`, X1C wie Bambu Studio);
+  - Z-Hop-Arten (schräg, spiralförmig: `z_hop_types`, `travel_slope`), ~~Z-Hop nur in einem Höhenbereich~~ erledigt (`z_hop_above`/`z_hop_below`);
+  - `retract_before_wipe`, ~~`wipe_speed`~~ (erledigt, in mm/s), Wischen an Schleifen (`wipe_on_loops`, `wipe_before_external_loop`);
   - eigene Rückzugslänge beim Werkzeugwechsel (`retract_length_toolchange`), Firmware-Rückzug.
 - **Platten-Temperaturen** je Plattentyp (siehe A3) und `curr_bed_type` beim Import.
 - **Naht**: `aligned`, `staggered_inner_seams`, `seam_gap`, Naht weg von Überhängen.
@@ -137,7 +137,7 @@ Automatisch abgeglichen, nach Name, Import-Tabelle und einer Liste umbenannter E
 |---|---|
 | Prozess/Drucker: Quality / Layer height | `enable_mixed_color_sublayer` (Mixed color sublayer) |
 | Prozess/Drucker: Quality / Line width | `bridge_line_width` (Bridge) |
-| Prozess/Drucker: Quality / Seam | `staggered_inner_seams` (Staggered inner seams), `seam_gap` (Seam gap), `role_based_wipe_speed` (Role based wipe speed), `wipe_speed` (Wipe speed), `wipe_on_loops` (Wipe on loops), `wipe_inward` (Wipe inward), `wipe_inward_distance` (Wipe inward distance), `wipe_before_external_loop` (Wipe before external loop), `retract_after_outer_wall` (Retract after outer wall) |
+| Prozess/Drucker: Quality / Seam | `staggered_inner_seams` (Staggered inner seams), `seam_gap` (Seam gap), `role_based_wipe_speed` (Role based wipe speed), `wipe_on_loops` (Wipe on loops), `wipe_inward` (Wipe inward), `wipe_inward_distance` (Wipe inward distance), `wipe_before_external_loop` (Wipe before external loop), `retract_after_outer_wall` (Retract after outer wall) |
 | Prozess/Drucker: Quality / Precision | `slice_closing_radius` (Slice gap closing radius), `resolution` (Resolution), `elefant_foot_layers_density` (Elephant foot layers density), `elefant_foot_compensation_layers` (Elephant foot compensation layers), `precise_outer_wall` (Precise wall), `precise_z_height` (Precise Z height), `hole_to_polyhole` (Convert holes to polyholes), `hole_to_polyhole_threshold` (Polyhole detection margin), `hole_to_polyhole_twisted` (Polyhole twist), `hole_to_polyhole_max_edges` (Maximum Polyhole edge count) |
 | Prozess/Drucker: Quality / Ironing | `ironing_pattern` (Ironing Pattern), `ironing_inset` (Ironing inset), `ironing_angle` (Ironing angle offset), `ironing_angle_fixed` (Fixed ironing angle) |
 | Prozess/Drucker: Quality / Z contouring | `zaa_enabled` (Z contouring enabled), `zaa_minimize_perimeter_height` (Minimize wall height angle), `zaa_min_z` (Minimum Z height), `zaa_dont_alternate_fill_direction` (Don't alternate fill direction), `ironing_expansion` (Ironing expansion) |

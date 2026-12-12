@@ -207,7 +207,11 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `retract_restart_extra` | 0 | mm | -2 to 10 | Filament pushed forward after a retraction beyond what was pulled back, in millimetres, against a thin start of the next line; negative values push less. |
 | `retraction_min_travel` | 1.5 | mm | 0 to 100 | Travel moves shorter than this do not retract. |
 | `z_hop` | 0 | mm | 0 to 10 | Nozzle lift during retracted travel moves; 0 disables it. |
+| `z_hop_above` | 0 | mm | 0 to 2000 | The nozzle only lifts (`z_hop`) on layers at least this high, in millimetres. |
+| `z_hop_below` | 0 | mm | 0 to 2000 | The nozzle only lifts (`z_hop`) on layers at most this high, in millimetres; 0 sets no limit. |
+| `retract_on_layer_change` | false |  | `true`, `false` | Retract (and wipe) before going up to the next layer, whatever the travel there. |
 | `wipe_distance` | 0 | mm | 0 to 20 | Before a travel, the nozzle goes back this far along the line just printed while it retracts, wiping off what oozes; 0 turns it off. |
+| `wipe_speed` | 0 | mm/s | 0 to 1000 | Speed of that wipe in mm/s; 0 takes `travel_speed`. |
 | `start_gcode` | see `default-config` |  | text with `{key}` placeholders | G-code inserted before the print. `{setting_name}` placeholders are replaced, also with a number added or taken away, such as `{nozzle_temp_first_layer-20}`; `{initial_extruder}` is the extruder the print starts with, counted from 0 as in `T<n>`. A line `T{initial_extruder}` selects it, and the print does not select it again. |
 | `end_gcode` | see `default-config` |  | text with `{key}` placeholders | G-code inserted after the print. Placeholders as in `start_gcode`; `{max_layer_z}` is the height of the top layer, and `{min(a, b)}` the smaller of two numbers or placeholders, such as `{min(max_layer_z+100, 250)}`. |
 | `toolchange_gcode` | see `default-config` |  | text with `{key}` placeholders | G-code inserted at every tool change, after the old extruder has retracted and before `T<n>` selects the new one. Besides `{setting_name}`, `{previous_extruder}` and `{next_extruder}` are replaced, counted from 0 as in `T<n>`. A line `T{next_extruder}` selects the new extruder in place of the `T<n>` after the G-code, so that the G-code can wrap the change, as Bambu Lab printers need. |

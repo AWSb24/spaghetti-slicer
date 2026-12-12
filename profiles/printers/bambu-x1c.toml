@@ -46,6 +46,11 @@ jerk = 9.0
 retraction_length = 0.8
 retraction_speed = 30.0
 z_hop = 0.4
+# As Bambu Studio's X1C profile: retract and wipe at every layer change,
+# no lift above 249 mm.
+z_hop_below = 249.0
+retract_on_layer_change = true
+wipe_distance = 2.0
 skirt_loops = 2
 start_gcode = """
 ;===== reset machine status =====

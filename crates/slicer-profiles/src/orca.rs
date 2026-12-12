@@ -51,6 +51,16 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("retraction_length", "retraction_length", Kind::Number),
     ("retraction_speed", "retraction_speed", Kind::Number),
     ("z_hop", "z_hop", Kind::Number),
+    ("retract_lift_above", "z_hop_above", Kind::Number),
+    ("retract_lift_below", "z_hop_below", Kind::Number),
+    (
+        "retract_when_changing_layer",
+        "retract_on_layer_change",
+        Kind::Flag,
+    ),
+    // ponytail: Orca's default "80%" of the travel speed has no
+    // counterpart and is reported; speeds in mm/s are taken.
+    ("wipe_speed", "wipe_speed", Kind::Number),
     // Machine limits, by the names in Orca's user documentation (motion
     // ability) and the user's own project files; of the lists for normal
     // and silent mode the first, normal one is taken.

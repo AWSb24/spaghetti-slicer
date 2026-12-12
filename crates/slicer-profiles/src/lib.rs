@@ -989,9 +989,20 @@ pub struct Settings {
     pub retraction_min_travel: f64,
     /// Nozzle lift during retracted travel moves; 0 disables it.
     pub z_hop: f64,
+    /// The nozzle only lifts (`z_hop`) on layers at least this high, in
+    /// millimetres.
+    pub z_hop_above: f64,
+    /// The nozzle only lifts (`z_hop`) on layers at most this high, in
+    /// millimetres; 0 sets no limit.
+    pub z_hop_below: f64,
+    /// Retract (and wipe) before going up to the next layer, whatever the
+    /// travel there.
+    pub retract_on_layer_change: bool,
     /// Before a travel, the nozzle goes back this far along the line just
     /// printed while it retracts, wiping off what oozes; 0 turns it off.
     pub wipe_distance: f64,
+    /// Speed of that wipe in mm/s; 0 takes `travel_speed`.
+    pub wipe_speed: f64,
 
     // Custom G-code
     /// G-code inserted before the print. `{setting_name}` placeholders are
@@ -1242,7 +1253,11 @@ impl Default for Settings {
             retract_restart_extra: 0.0,
             retraction_min_travel: 1.5,
             z_hop: 0.0,
+            z_hop_above: 0.0,
+            z_hop_below: 0.0,
+            retract_on_layer_change: false,
             wipe_distance: 0.0,
+            wipe_speed: 0.0,
             start_gcode: "M140 S{bed_temp_first_layer}\nM104 S{nozzle_temp_first_layer}\nG28\nM190 S{bed_temp_first_layer}\nM109 S{nozzle_temp_first_layer}"
                 .to_owned(),
             end_gcode: "M104 S0\nM140 S0\nM107\nG91\nG1 Z10 F600\nG90\nM84".to_owned(),
@@ -2250,6 +2265,9 @@ impl Settings {
                 100.0,
             ),
             ("z_hop", self.z_hop, 0.0, 10.0),
+            ("z_hop_above", self.z_hop_above, 0.0, 2000.0),
+            ("z_hop_below", self.z_hop_below, 0.0, 2000.0),
+            ("wipe_speed", self.wipe_speed, 0.0, 1000.0),
             (
                 "xy_contour_compensation",
                 self.xy_contour_compensation,
