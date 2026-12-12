@@ -3884,8 +3884,94 @@ fn modifier_walls(
 /// order they are printed, with the lines in narrow parts and gaps; the
 /// area left inside them for infill; and whether a noticeable part of the
 /// slice is too narrow to be covered by a wall. `model` is the whole model
-/// on every layer.
+/// on every layer. With `wall_generator = arachne` the strips and rings of
+/// even thickness that the walls fill get as many walls as fit, as wide
+/// as the thickness needs (see [`even_walls`]).
 fn walls(
+    slice: &Shapes,
+    model: &[Shapes],
+    index: usize,
+    settings: &Settings,
+) -> (Vec<Work>, Shapes, bool) {
+    if settings.wall_generator != WallGenerator::Arachne {
+        return fixed_walls(slice, model, index, settings);
+    }
+    let mut rest = Shapes::new();
+    let mut even = Vec::new();
+    for shape in slice {
+        match even_walls(shape, index, settings) {
+            Some(own) => even.push((shape.clone(), own)),
+            None => rest.push(shape.clone()),
+        }
+    }
+    if even.is_empty() {
+        return fixed_walls(slice, model, index, settings);
+    }
+    let (mut work, fill_area, mut thin) = match rest.is_empty() {
+        true => (Vec::new(), Shapes::new(), false),
+        false => fixed_walls(&rest, model, index, settings),
+    };
+    // The walls fill the strip; nothing is left for infill.
+    for (shape, own) in even {
+        let (strip, _, strip_thin) = fixed_walls(&vec![shape], model, index, &own);
+        work.push(Work::Widths(strip, LineWidths::of(&own)));
+        thin |= strip_thin;
+    }
+    (work, fill_area, thin)
+}
+
+/// The settings for the walls of `shape` on layer `index` when it is a
+/// strip or ring of even thickness that `settings` fill with walls (with a
+/// line along the middle for an odd number): as many walls as the
+/// thickness holds lines of about `line_width`, all as wide as needed to
+/// fill it exactly, the way Arachne spreads the thickness over its walls.
+/// None for anything else, for a single line (see [`split_wide`]) and when
+/// the widths would hardly change.
+// ponytail: the thickness is that of a strip of the shape's area and
+// perimeter, and the shape counts as even when shrinking it by a little
+// more than half of that leaves nothing; walls of varying width along a
+// tapering shape, as Arachne makes them, are not done.
+fn even_walls(shape: &polygon::Shape, index: usize, settings: &Settings) -> Option<Settings> {
+    let walls = wall_count(settings, index) as usize;
+    let width = settings.line_width;
+    if walls == 0 || width <= 0.0 {
+        return None;
+    }
+    let one = vec![shape.clone()];
+    let area = polygon::area(&one);
+    let half_perimeter: f64 = shape.iter().map(|c| line_length(c, true)).sum::<f64>() / 2.0;
+    // A strip of length l and thickness t: area l t, half perimeter l + t.
+    let disc = half_perimeter * half_perimeter - 4.0 * area;
+    if area <= 0.0 || disc < 0.0 {
+        return None;
+    }
+    let thickness = (half_perimeter - disc.sqrt()) / 2.0;
+    let lines = (thickness / width).round() as usize;
+    if !(2..=2 * walls).contains(&lines) {
+        return None;
+    }
+    let bead = thickness / lines as f64;
+    if (bead - width).abs() < 0.02 * width
+        || !polygon::offset(&one, -0.55 * thickness - 0.01).is_empty()
+    {
+        return None;
+    }
+    let mut own = settings.clone();
+    own.wall_loops = (lines / 2) as u32;
+    own.alternate_extra_wall = false;
+    own.line_width = bead;
+    own.outer_wall_line_width = bead;
+    own.inner_wall_line_width = bead;
+    own.solid_infill_line_width = bead;
+    // Nothing is left for infill: the middle of an odd number is a gap.
+    own.infill_overlap = 0.0;
+    own.wall_generator = WallGenerator::Classic;
+    Some(own)
+}
+
+/// The walls of `slice` with lines of the widths `settings` give, as
+/// [`walls`] describes.
+fn fixed_walls(
     slice: &Shapes,
     model: &[Shapes],
     index: usize,
@@ -9756,36 +9842,55 @@ mod tests {
     }
 
     #[test]
-    fn arachne_splits_wide_thin_walls_into_two_lines() {
-        // A wall 0.8 mm thick, too thin for two wall loops of 0.45 mm.
-        let wall = Mesh::cuboid(20.0, 0.8, 2.0);
-        let lines = |generator: WallGenerator| -> Vec<Path> {
+    fn arachne_spreads_thin_walls_over_its_lines() {
+        // Walls 0.8, 1.0 and 1.3 mm thick, with lines of 0.45 mm: classic
+        // walls leave a narrow line along the middle or none fits at all;
+        // Arachne makes two or three lines as wide as the thickness needs.
+        let wall_paths = |thickness: f64, generator: WallGenerator| -> Vec<Path> {
+            let wall = Mesh::cuboid(20.0, thickness, 2.0);
             let settings = Settings {
                 wall_generator: generator,
                 ..Settings::default()
             };
             let toolpaths = generate(&wall, &settings).unwrap();
             (toolpaths.layers[5].paths.iter())
-                .filter(|p| p.kind == PathKind::OuterWall && p.width.is_some())
+                .filter(|p| {
+                    matches!(
+                        p.kind,
+                        PathKind::OuterWall | PathKind::InnerWall | PathKind::GapFill
+                    )
+                })
                 .cloned()
                 .collect()
         };
-        let classic = lines(WallGenerator::Classic);
-        assert_eq!(classic.len(), 1);
-        let one = classic[0].width.unwrap();
-        assert!(one > 0.7, "{one}");
-        let arachne = lines(WallGenerator::Arachne);
-        assert_eq!(arachne.len(), 2, "{arachne:?}");
-        for line in &arachne {
-            let width = line.width.unwrap();
-            assert!((width - one / 2.0).abs() < 1e-9, "{width}");
+        let width = Settings::default().line_width;
+        let area = |paths: &[Path]| -> f64 {
+            (paths.iter())
+                .map(|p| p.length() * p.width.unwrap_or(width))
+                .sum()
+        };
+        for (thickness, lines) in [(0.8, 2), (1.0, 2), (1.3, 3)] {
+            let arachne = wall_paths(thickness, WallGenerator::Arachne);
+            let bead = thickness / lines as f64;
+            for path in &arachne {
+                let w = path.width.unwrap_or(width);
+                assert!((w - bead).abs() < 0.02, "{thickness}: {w} {arachne:?}");
+            }
+            // One loop around the strip, with a line along the middle for
+            // an odd number.
+            assert_eq!(arachne.iter().filter(|p| p.closed).count(), 1);
+            assert_eq!(arachne.len(), 1 + lines % 2, "{thickness}: {arachne:?}");
+            // As much material as the strip holds.
+            let full = 20.0 * thickness;
+            let ratio = area(&arachne) / full;
+            assert!((ratio - 1.0).abs() < 0.08, "{thickness}: {ratio}");
+            let classic = wall_paths(thickness, WallGenerator::Classic);
+            assert!(
+                classic
+                    .iter()
+                    .all(|p| p.width.is_none_or(|w| (w - bead).abs() > 0.02))
+            );
         }
-        // Side by side, half a line apart; together as much material.
-        let y = |p: &Path| p.points[0][1];
-        assert!(((y(&arachne[0]) - y(&arachne[1])).abs() - one / 2.0).abs() < 0.01);
-        let area =
-            |paths: &[Path]| -> f64 { paths.iter().map(|p| p.length() * p.width.unwrap()).sum() };
-        assert!((area(&arachne) / area(&classic) - 1.0).abs() < 0.02);
     }
 
     #[test]

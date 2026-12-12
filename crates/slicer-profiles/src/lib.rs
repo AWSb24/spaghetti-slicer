@@ -184,7 +184,9 @@ pub enum WallGenerator {
     Classic,
     /// As classic, but a place wider than one and a half line widths gets
     /// two lines side by side, each half as wide, the way Arachne adapts
-    /// the number of lines to the thickness.
+    /// the number of lines to the thickness; strips and rings of even
+    /// thickness that the walls fill get as many walls as fit, all as wide
+    /// as the thickness needs.
     Arachne,
 }
 
