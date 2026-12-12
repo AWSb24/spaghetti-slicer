@@ -4280,6 +4280,14 @@ fn sparse_infill(
                         work.push(Work::Lines(lines, PathKind::SparseInfill, 0.0));
                     }
                 }
+                InfillPattern::Honeycomb3d => {
+                    // Zig-zags are longer than straight lines: on average
+                    // by about 15 %, so the rows lie that much farther apart.
+                    let spacing = 1.15 * width / density;
+                    let angle = settings.infill_angle;
+                    let lines = infill::honeycomb_3d(sparse, spacing, z, angle, min_length);
+                    work.push(Work::Polylines(lines, PathKind::SparseInfill, 0.0));
+                }
                 InfillPattern::HilbertCurve => {
                     let lines = infill::hilbert(sparse, width / density, min_length);
                     work.push(Work::Polylines(lines, PathKind::SparseInfill, 0.0));
@@ -6598,7 +6606,8 @@ mod tests {
         assert!(sparse.iter().all(|p| p.points.len() == 2));
     }
 
-    const PATTERNS: [InfillPattern; 11] = [
+    const PATTERNS: [InfillPattern; 12] = [
+        InfillPattern::Honeycomb3d,
         InfillPattern::HilbertCurve,
         InfillPattern::TriHexagon,
         InfillPattern::Rectilinear,
@@ -6663,7 +6672,7 @@ mod tests {
                     .sum()
             })
             .collect();
-        let grid = lengths[5];
+        let grid = lengths[6];
         assert!(grid > 1000.0, "{grid}");
         for (pattern, length) in PATTERNS.iter().zip(&lengths) {
             // Rectilinear lines are as long as the others; the connections

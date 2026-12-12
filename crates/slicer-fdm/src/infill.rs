@@ -628,6 +628,69 @@ pub(crate) fn monotonic(
     order
 }
 
+/// Rows of zig-zag lines `spacing` apart, at height `z`: the cross-section
+/// of a three-dimensional honeycomb. Every zig-zag bends `spacing` along
+/// its row, as far to the side as the height says: not at all where the
+/// rows turn by 90 degrees, every `spacing` up, and half a spacing midway,
+/// where neighbouring rows, bending towards one another, touch and close
+/// the cells. Anchored at the origin, so the pattern lines up from layer
+/// to layer.
+// ponytail: an approximation of Slic3r's truncated octahedra (Fill3DHoneycomb)
+// with straight rows at the turns, not its exact wave.
+pub(crate) fn honeycomb_3d(
+    area: &Shapes,
+    spacing: f64,
+    z: f64,
+    angle: f64,
+    min_length: f64,
+) -> Vec<Vec<Point>> {
+    if spacing <= 0.0 || area.is_empty() {
+        return Vec::new();
+    }
+    let block = (z / spacing).floor();
+    let along = z / spacing - block;
+    let amplitude = 0.5 * spacing * (1.0 - (2.0 * along - 1.0).abs());
+    let turn = angle
+        + if block.rem_euclid(2.0) == 1.0 {
+            90.0
+        } else {
+            0.0
+        };
+    let (sin, cos) = polygon::sin_cos_degrees(turn);
+    // Into the frame of the rows and back.
+    let to_rows = |p: &Point| [p[0] * cos + p[1] * sin, -p[0] * sin + p[1] * cos];
+    let back = |p: Point| [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos];
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in area.iter().flatten().flatten().map(to_rows) {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    let columns = ((lo[0] / spacing).floor() as i64 - 1)..=((hi[0] / spacing).ceil() as i64 + 1);
+    let rows = ((lo[1] / spacing).floor() as i64 - 1)..=((hi[1] / spacing).ceil() as i64 + 1);
+    let lines: Vec<Vec<Point>> = rows
+        .map(|row| {
+            // Even rows bend one way, odd rows the other, on the same
+            // columns.
+            let side = if row.rem_euclid(2) == 0 { 1.0 } else { -1.0 };
+            let y = (row as f64 + 0.5) * spacing;
+            (columns.clone())
+                .map(|column| {
+                    let bent = if column.rem_euclid(2) == 0 {
+                        0.0
+                    } else {
+                        side * amplitude
+                    };
+                    back([column as f64 * spacing, y + bent])
+                })
+                .collect()
+        })
+        .collect();
+    polygon::clip_polylines(area, &lines)
+        .into_iter()
+        .filter(|line| line.windows(2).map(|w| distance(w[0], w[1])).sum::<f64>() >= min_length)
+        .collect()
+}
+
 /// A Hilbert curve through `area`: through the middles of the squares of
 /// a grid `spacing` wide, anchored at the origin so that it lines up from
 /// layer to layer, cut to the area. Pieces shorter than `min_length` go.
@@ -768,6 +831,40 @@ mod tests {
 
     fn square(lo: f64, hi: f64) -> Shapes {
         vec![vec![vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]]]]
+    }
+
+    #[test]
+    fn honeycomb_3d_rows_bend_with_the_height() {
+        let area = square(0.0, 20.0);
+        let extent = |lines: &[Vec<Point>], axis: usize| {
+            // The longest piece: rows along the edge leave short ones.
+            let line = (lines.iter())
+                .max_by(|a, b| length(&[a.to_vec()]).total_cmp(&length(&[b.to_vec()])))
+                .unwrap();
+            let values = line.iter().map(|p| p[axis]);
+            let (lo, hi) = values.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            hi - lo
+        };
+        // Right where the rows turn: straight rows along X.
+        let straight = honeycomb_3d(&area, 2.0, 0.0, 0.0, 0.0);
+        assert!(extent(&straight, 1) < 1e-9);
+        assert!(
+            (length(&straight) - 10.0 * 20.0).abs() < 1e-6,
+            "{}",
+            length(&straight)
+        );
+        // Midway they bend half a spacing to the side and touch.
+        let bent = honeycomb_3d(&area, 2.0, 1.0, 0.0, 0.0);
+        assert!(
+            (extent(&bent, 1) - 1.0).abs() < 1e-9,
+            "{}",
+            extent(&bent, 1)
+        );
+        let touching = bent[4].iter().filter(|p| bent[5].contains(p)).count();
+        assert!(touching >= 4, "{touching}");
+        // A spacing higher, the rows run along Y.
+        let turned = honeycomb_3d(&area, 2.0, 3.0, 0.0, 0.0);
+        assert!(extent(&turned, 0) > 0.9 && extent(&turned, 1) > 19.0);
     }
 
     #[test]

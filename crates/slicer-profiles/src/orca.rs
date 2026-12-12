@@ -254,6 +254,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
             ("triangles", "triangles"),
             ("tri-hexagon", "trihexagon"),
             ("hilbertcurve", "hilbertcurve"),
+            ("3dhoneycomb", "3dhoneycomb"),
             ("gyroid", "gyroid"),
             ("honeycomb", "honeycomb"),
             ("cubic", "cubic"),
@@ -1124,7 +1125,7 @@ mod tests {
         assert_eq!(process.taken.len(), 8);
 
         // Patterns without a counterpart leave the setting alone.
-        let other = r#"{ "sparse_infill_pattern": "3dhoneycomb" }"#;
+        let other = r#"{ "sparse_infill_pattern": "lateral-lattice" }"#;
         let other = import_orca(other, &mut settings).unwrap();
         assert_eq!(skipped(&other), ["sparse_infill_pattern"]);
         assert_eq!(settings.infill_pattern, InfillPattern::Gyroid);

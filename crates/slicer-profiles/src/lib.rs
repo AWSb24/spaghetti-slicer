@@ -69,6 +69,12 @@ pub enum InfillPattern {
     /// that visits every square of a grid without crossing itself; the
     /// same on every layer.
     HilbertCurve,
+    /// Zig-zag lines whose bends grow and shrink with the height, so that
+    /// they build closed cells in three dimensions, like a honeycomb that
+    /// is also stacked upwards; the direction turns by 90° from one row of
+    /// cells to the next.
+    #[serde(rename = "3dhoneycomb")]
+    Honeycomb3d,
 }
 
 /// Pattern of the solid infill of a top or bottom surface.
