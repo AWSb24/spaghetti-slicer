@@ -43,7 +43,7 @@ use slicer_core::slice::{slice_mesh, slice_mesh_counting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
     BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
-    SupportPattern, SupportStyle, WallOrder,
+    SupportPattern, SupportStyle, WallGenerator, WallOrder,
 };
 
 use seam_paint::{NO_MARKS, SeamMarks};
@@ -117,11 +117,15 @@ const WIDTH_STEP: f64 = 0.1;
 /// Widest line along the middle of a narrow region, in line widths. Regions
 /// up to twice a line width wide get a single line instead of a wall loop
 /// that would fold back onto itself.
-// ponytail: one line up to twice the line width (0.9 mm at the defaults),
-// not two narrower lines side by side. Whether a nozzle lays down a line that
-// wide cleanly is unverified; split regions wider than about 1.5 widths into
-// two lines if prints show it does not.
+// ponytail: with the classic wall generator one line up to twice the line
+// width (0.9 mm at the defaults); whether a nozzle lays down a line that wide
+// cleanly is unverified. The Arachne generator splits lines wider than
+// [`SPLIT_WIDTH`] into two.
 const MAX_CENTRED_WIDTH: f64 = 2.0;
+
+/// With `wall_generator = arachne`, lines along the middle of a narrow
+/// region wider than this, in line widths, become two lines side by side.
+const SPLIT_WIDTH: f64 = 1.5;
 
 /// Shortest part of a wall loop, in line widths, whose two sides lie closer
 /// than a line width and that is printed as a line along the middle of the
@@ -3979,6 +3983,10 @@ fn walls(
             continue;
         };
         let (lines, regions) = centre_lines(polygon::difference(inside, &reached), width);
+        let lines = match settings.wall_generator {
+            WallGenerator::Arachne => split_wide(lines, SPLIT_WIDTH * width),
+            WallGenerator::Classic => lines,
+        };
         if k == 0 {
             covered += polygon::area(&regions);
             thin_lines = lines;
@@ -5402,6 +5410,57 @@ fn centre_lines(missed: Shapes, width: f64) -> (Vec<CentreLine>, Shapes) {
         }
     }
     (lines, regions)
+}
+
+/// Lines along the middle of narrow regions, with those wider than `most`
+/// each replaced by two lines half as wide, a quarter of its width to
+/// either side of it, so that together they cover the same.
+// ponytail: a piece just over `most` next to one just under it turns from
+// one line into two at once, without Arachne's gradual transition.
+fn split_wide(lines: Vec<CentreLine>, most: f64) -> Vec<CentreLine> {
+    let mut out = Vec::with_capacity(lines.len());
+    for (points, closed, width) in lines {
+        if width <= most || points.len() < 2 {
+            out.push((points, closed, width));
+            continue;
+        }
+        let n = points.len();
+        // The direction across the line at every point: the mean of the
+        // normals of the segments meeting there.
+        let normal = |a: Point, b: Point| {
+            let d = distance(a, b).max(1e-12);
+            [-(b[1] - a[1]) / d, (b[0] - a[0]) / d]
+        };
+        let across: Vec<Point> = (0..n)
+            .map(|i| {
+                let before = match i {
+                    0 if closed => Some(normal(points[n - 1], points[0])),
+                    0 => None,
+                    _ => Some(normal(points[i - 1], points[i])),
+                };
+                let after = match i {
+                    _ if i + 1 < n => Some(normal(points[i], points[i + 1])),
+                    _ if closed => Some(normal(points[i], points[0])),
+                    _ => None,
+                };
+                let sum = match (before, after) {
+                    (Some(a), Some(b)) => [a[0] + b[0], a[1] + b[1]],
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => [0.0, 0.0],
+                };
+                let length = (sum[0] * sum[0] + sum[1] * sum[1]).sqrt().max(1e-12);
+                [sum[0] / length, sum[1] / length]
+            })
+            .collect();
+        for side in [1.0, -1.0] {
+            let shift = side * width / 4.0;
+            let moved = (points.iter().zip(&across))
+                .map(|(p, a)| [p[0] + shift * a[0], p[1] + shift * a[1]])
+                .collect();
+            out.push((moved, closed, width / 2.0));
+        }
+    }
+    out
 }
 
 /// An axis line in pieces of about the same width, each thinned out: a
@@ -9421,6 +9480,39 @@ mod tests {
             let ratio = deposited_area(layer, &settings) / (20.0 * 0.3);
             assert!((ratio - 1.0).abs() < 0.25, "z {}: {ratio}", layer.z);
         }
+    }
+
+    #[test]
+    fn arachne_splits_wide_thin_walls_into_two_lines() {
+        // A wall 0.8 mm thick, too thin for two wall loops of 0.45 mm.
+        let wall = Mesh::cuboid(20.0, 0.8, 2.0);
+        let lines = |generator: WallGenerator| -> Vec<Path> {
+            let settings = Settings {
+                wall_generator: generator,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&wall, &settings).unwrap();
+            (toolpaths.layers[5].paths.iter())
+                .filter(|p| p.kind == PathKind::OuterWall && p.width.is_some())
+                .cloned()
+                .collect()
+        };
+        let classic = lines(WallGenerator::Classic);
+        assert_eq!(classic.len(), 1);
+        let one = classic[0].width.unwrap();
+        assert!(one > 0.7, "{one}");
+        let arachne = lines(WallGenerator::Arachne);
+        assert_eq!(arachne.len(), 2, "{arachne:?}");
+        for line in &arachne {
+            let width = line.width.unwrap();
+            assert!((width - one / 2.0).abs() < 1e-9, "{width}");
+        }
+        // Side by side, half a line apart; together as much material.
+        let y = |p: &Path| p.points[0][1];
+        assert!(((y(&arachne[0]) - y(&arachne[1])).abs() - one / 2.0).abs() < 0.01);
+        let area =
+            |paths: &[Path]| -> f64 { paths.iter().map(|p| p.length() * p.width.unwrap()).sum() };
+        assert!((area(&arachne) / area(&classic) - 1.0).abs() < 0.02);
     }
 
     #[test]

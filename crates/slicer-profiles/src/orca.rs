@@ -373,6 +373,13 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "raft_contact_distance",
         Kind::Number,
     ),
+    // ponytail: Arachne's own lengths and widths (min_bead_width,
+    // wall_transition_length, ...) are not taken.
+    (
+        "wall_generator",
+        "wall_generator",
+        Kind::Choice(&[("classic", "classic"), ("arachne", "arachne")]),
+    ),
     ("enable_support", "supports", Kind::Flag),
     // Manual supports stand only on what is painted (see below).
     (

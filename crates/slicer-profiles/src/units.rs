@@ -64,6 +64,7 @@
     ("support_line_width", "mm"),
     ("wall_loops", ""),
     ("wall_order", ""),
+    ("wall_generator", ""),
     ("seam_position", ""),
     ("seam_points", "mm"),
     ("seam_slope_type", ""),

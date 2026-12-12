@@ -175,6 +175,19 @@ pub enum SupportStyle {
     Organic,
 }
 
+/// How the walls deal with parts of a layer too narrow for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WallGenerator {
+    /// Wall loops of fixed width; what they leave gets one line along its
+    /// middle, as wide as the place, up to twice a line width.
+    Classic,
+    /// As classic, but a place wider than one and a half line widths gets
+    /// two lines side by side, each half as wide, the way Arachne adapts
+    /// the number of lines to the thickness.
+    Arachne,
+}
+
 /// Pattern of the body of a support, below its dense interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -490,6 +503,8 @@ pub struct Settings {
     pub wall_loops: u32,
     /// Order in which the walls of a layer are printed.
     pub wall_order: WallOrder,
+    /// How narrow parts are filled: `classic` or `arachne`.
+    pub wall_generator: WallGenerator,
     /// Where the walls of a layer start and end.
     pub seam_position: SeamPosition,
     /// Seams set by hand: points on the bed as `X,Y` in mm (the coordinates
@@ -1208,6 +1223,7 @@ impl Default for Settings {
             support_line_width: 0.0,
             wall_loops: 2,
             wall_order: WallOrder::InnerOuter,
+            wall_generator: WallGenerator::Classic,
             seam_position: SeamPosition::Rear,
             seam_points: String::new(),
             seam_slope_type: SeamSlopeType::None,

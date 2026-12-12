@@ -73,6 +73,7 @@ fn settings_reference_is_current() {
                     "`rectilinear`, `monotonic`, `concentric`, `hilbertcurve`".to_string()
                 }
                 "wall_order" => "`inner_outer`, `outer_inner`".to_string(),
+                "wall_generator" => "`classic`, `arachne`".to_string(),
                 "seam_position" => "`rear`, `corner`, `nearest`, `random`, `aligned`".to_string(),
                 "seam_slope_type" => "`none`, `external`, `all`".to_string(),
                 "support_style" => "`normal`, `tree`, `organic`".to_string(),
