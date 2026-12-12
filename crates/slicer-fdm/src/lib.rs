@@ -1511,7 +1511,7 @@ fn generate_together(
         }
         progress.advance();
         let layer_plate = widened(settings, index, first_width);
-        let shared = shared_work(&slices, &supports, index, &layer_plate, &skirt);
+        let shared = shared_work(&slices, &supports, &heights, index, &layer_plate, &skirt);
         // Skirt and brim lead the work of `extruder`, to be laid around the
         // prime tower or the raft once those are known.
         let adhesion = shared.adhesion.len();
@@ -3404,6 +3404,7 @@ type Island = (Option<usize>, Vec<Contour>, Vec<[Point; 2]>);
 fn shared_work(
     slices: &[Shapes],
     supports: &[(Shapes, Shapes)],
+    heights: &[f64],
     index: usize,
     settings: &Settings,
     skirt: &Skirt,
@@ -3455,6 +3456,29 @@ fn shared_work(
         } else {
             simplified(&inner)
         };
+        // With thicker support layers the lines inside the body that all
+        // layers of a group share are printed on its topmost layer only,
+        // as thick as the group: `combined`, on this layer, if it is that.
+        let group = support_layer_group(heights, index, settings.support_layer_height);
+        let (shared_body, combined) = match &group {
+            Some(group) => {
+                let body = |i: usize| {
+                    let (area, dense) = &supports[i];
+                    polygon::difference(&polygon::offset(area, -0.5 * width), dense)
+                };
+                let mut common = body(*group.start());
+                for i in group.clone().skip(1) {
+                    if common.is_empty() {
+                        break;
+                    }
+                    common = polygon::intersection(&common, &body(i));
+                }
+                let height: f64 = heights[group.clone()].iter().sum();
+                let top = index == *group.end();
+                (common, top.then_some(height))
+            }
+            None => (Vec::new(), None),
+        };
         // The same direction on every layer, so the lines stack up to walls.
         let hatch = |shapes: &Shapes| {
             let (along, across) = support_directions(settings);
@@ -3463,7 +3487,7 @@ fn shared_work(
                 SupportPattern::Grid => &[along, across],
                 SupportPattern::Hollow => &[],
             };
-            let body = polygon::difference(shapes, dense);
+            let body = polygon::difference(&polygon::difference(shapes, dense), &shared_body);
             let spacing = settings.support_spacing;
             (directions.iter())
                 .flat_map(|&d| polygon::hatch(&body, spacing, d, 0.5 * width))
@@ -3501,6 +3525,22 @@ fn shared_work(
         shared
             .support
             .push(Work::Islands(islands, PathKind::Support, width, retraction));
+        if let Some(height) = combined.filter(|_| !shared_body.is_empty()) {
+            let (along, across) = support_directions(settings);
+            let directions: &[HatchDirection] = match settings.support_pattern {
+                SupportPattern::Lines => &[along],
+                SupportPattern::Grid => &[along, across],
+                SupportPattern::Hollow => &[],
+            };
+            let lines = (directions.iter())
+                .map(|&d| {
+                    let lines =
+                        polygon::hatch(&shared_body, settings.support_spacing, d, 0.5 * width);
+                    Work::Lines(lines, PathKind::Support, 0.0)
+                })
+                .collect();
+            shared.support.push(Work::Combined(lines, height));
+        }
         let crossing = crossing_interface(supports, index);
         interface_work(
             &polygon::intersection(&inner, dense),
@@ -3529,6 +3569,33 @@ fn shared_work(
         }
     }
     shared
+}
+
+/// The layers whose support lines are printed together with those of layer
+/// `index` (`support_layer_height`): groups of consecutive layers from the
+/// second one up, together at most `most` thick. `None` for a layer alone
+/// in its group, and for 0.
+fn support_layer_group(
+    heights: &[f64],
+    index: usize,
+    most: f64,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    if most <= 0.0 || index == 0 {
+        return None;
+    }
+    let mut start = 1;
+    while start < heights.len() {
+        let (mut end, mut total) = (start, heights[start]);
+        while end + 1 < heights.len() && total + heights[end + 1] <= most + 1e-9 {
+            end += 1;
+            total += heights[end];
+        }
+        if index <= end {
+            return (end > start).then_some(start..=end);
+        }
+        start = end + 1;
+    }
+    None
 }
 
 /// Where a travel from one support piece of a layer to another needs no
@@ -7897,6 +7964,52 @@ mod tests {
         let (layer, length) = layers[0];
         assert!((45..49).contains(&layer), "{layer}");
         assert!(length > 2.0 * 2.0 * 10.0 * 4.0, "{length}");
+    }
+
+    #[test]
+    fn thicker_support_layers() {
+        // The T of `supports_stand_under_overhangs`.
+        let mut t = Mesh::cuboid(10.0, 10.0, 10.0);
+        t.translate([10.0, 0.0, 0.0]);
+        let mut plate = Mesh::cuboid(30.0, 10.0, 2.0);
+        plate.translate([0.0, 0.0, 10.0]);
+        t.merge(&plate);
+        let run = |thickness: f64| {
+            let settings = Settings {
+                supports: true,
+                support_layer_height: thickness,
+                ..Settings::default()
+            };
+            generate(&t, &settings).unwrap()
+        };
+        let support = |toolpaths: &Toolpaths| -> f64 {
+            let layers = toolpaths.layers.iter();
+            let paths = layers.flat_map(|l| l.paths.iter().map(move |p| (l.height, p)));
+            (paths.filter(|(_, p)| p.kind == PathKind::Support))
+                .map(|(h, p)| p.length() * p.height.unwrap_or(h))
+                .sum()
+        };
+        let (plain, thick) = (run(0.0), run(0.6));
+        // Lines on every third layer, three layers thick: about the same
+        // material, but on most layers the lines are gone.
+        let tall: Vec<usize> = (thick.layers.iter().enumerate())
+            .filter(|(_, l)| l.paths.iter().any(|p| p.height.is_some_and(|h| h > 0.5)))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(tall.len() > 10, "{tall:?}");
+        assert!(tall.windows(2).all(|w| w[1] - w[0] == 3), "{tall:?}");
+        let ratio = support(&thick) / support(&plain);
+        assert!((ratio - 1.0).abs() < 0.1, "{ratio}");
+        let count = |toolpaths: &Toolpaths| {
+            let paths = toolpaths.layers.iter().flat_map(|l| &l.paths);
+            paths.filter(|p| p.kind == PathKind::Support).count()
+        };
+        assert!(
+            count(&thick) < count(&plain),
+            "{} {}",
+            count(&thick),
+            count(&plain)
+        );
     }
 
     #[test]

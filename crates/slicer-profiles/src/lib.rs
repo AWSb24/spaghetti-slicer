@@ -697,6 +697,12 @@ pub struct Settings {
     /// as the underside of a small bump or embossed text, which print well
     /// enough without.
     pub support_remove_small_overhangs: bool,
+    /// Thickness of the lines inside the body of the supports, in mm: they
+    /// are printed only on every few layers, that many together, thicker
+    /// and in less time (Cura's support infill layer thickness). The loops
+    /// around the supports and the interface stay on every layer. 0 prints
+    /// them on every layer.
+    pub support_layer_height: f64,
     /// Pattern of the body of the supports: `lines`, `grid` or `hollow`.
     pub support_pattern: SupportPattern,
     /// Normal supports (`support_style = normal`) reach this much farther
@@ -1257,6 +1263,7 @@ impl Default for Settings {
             support_spacing: 2.5,
             support_angle: 45.0,
             support_pattern: SupportPattern::Lines,
+            support_layer_height: 0.0,
             support_remove_small_overhangs: false,
             support_ironing: false,
             support_expansion: 0.0,
@@ -2230,6 +2237,7 @@ impl Settings {
             ("infill_angle", self.infill_angle, 0.0, 180.0),
             ("support_spacing", self.support_spacing, 0.5, 20.0),
             ("support_angle", self.support_angle, 0.0, 359.0),
+            ("support_layer_height", self.support_layer_height, 0.0, 2.0),
             ("support_expansion", self.support_expansion, -10.0, 10.0),
             ("tree_branch_angle", self.tree_branch_angle, 0.0, 75.0),
             (

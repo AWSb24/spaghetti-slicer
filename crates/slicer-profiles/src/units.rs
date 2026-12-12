@@ -122,6 +122,7 @@
     ("support_spacing", "mm"),
     ("support_angle", "°"),
     ("support_pattern", ""),
+    ("support_layer_height", "mm"),
     ("support_remove_small_overhangs", ""),
     ("support_ironing", ""),
     ("support_expansion", "mm"),

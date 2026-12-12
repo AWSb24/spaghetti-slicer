@@ -40,7 +40,7 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
   - ~~`support_threshold_angle`~~, ~~`support_on_build_plate_only`~~ (erledigt), `support_threshold_overlap`, `support_critical_regions_only`, ~~`support_remove_small_overhang`~~ (erledigt, als `support_remove_small_overhangs`);
   - ~~Muster des Stützkörpers~~ (`support_pattern`: Linien, Gitter, hohl; Orcas Waben und Blitz fehlen); ~~sein Abstand~~ (`support_base_pattern_spacing` wird jetzt als `support_spacing` übernommen) und ~~der Musterwinkel~~ (`support_angle`) erledigt;
   - ~~`support_expansion`~~ (erledigt), `bridge_no_support`;
-  - eigene Schichthöhe der Stützen (`independent_support_layer_height`);
+  - eigene Schichthöhe der Stützen: ~~dickere Stützlinien auf jeder n-ten Schicht~~ erledigt (`support_layer_height`, wie Curas „Support Infill Layer Thickness“); offen: Orcas `independent_support_layer_height` (Stützschichten unabhängig von den Modellschichten, für einen exakten Z-Abstand);
   - ~~Bügeln der Stützoberseite~~ (erledigt, `support_ironing`; mit Fluss und Abstand des normalen Bügelns);
   - Baumstützen-Varianten (`organic`, `tree_slim`/`strong`/`hybrid`) samt Rand (`tree_support_auto_brim`).
 - **Wandgenerator Arachne** (`wall_generator`, variable Linienbreite, `min_bead_width`, `min_feature_size`, Übergangslängen). Bei uns sind die Wände klassisch mit fester Breite; schmale Stellen füllt eine Mittellinie.
