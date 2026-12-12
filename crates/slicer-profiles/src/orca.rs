@@ -374,6 +374,17 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Number,
     ),
     ("enable_support", "supports", Kind::Flag),
+    // Manual supports stand only on what is painted (see below).
+    (
+        "support_type",
+        "support_style",
+        Kind::Choice(&[
+            ("normal(auto)", "normal"),
+            ("tree(auto)", "tree"),
+            ("normal(manual)", "normal"),
+            ("tree(manual)", "tree"),
+        ]),
+    ),
     (
         "support_base_pattern_spacing",
         "support_spacing",
@@ -866,6 +877,16 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                 }
                 // No brim is a width of 0.
                 Kind::BrimType if value == "no_brim" => Ok(vec![("brim_width".into(), "0".into())]),
+                // Manual supports: only under painted support enforcers,
+                // which get supports even with `supports` off.
+                Kind::Choice(_) if key == "support_type" && value.ends_with("(manual)") => {
+                    convert(*kind, &value).map(|value| {
+                        vec![
+                            ("support_style".to_string(), value),
+                            ("supports".to_string(), "false".to_string()),
+                        ]
+                    })
+                }
                 _ => convert(*kind, &value).map(|value| vec![((*ours).to_string(), value)]),
             }
         };
@@ -910,6 +931,20 @@ mod tests {
                 .iter()
                 .any(|(key, _)| key == "emit_machine_limits_to_gcode")
         );
+    }
+
+    #[test]
+    fn manual_supports_stand_only_on_enforcers() {
+        let mut settings = Settings::default();
+        let json = r#"{"enable_support": "1", "support_type": "tree(manual)"}"#;
+        let import = import_orca(json, &mut settings).unwrap();
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(settings.support_style, crate::SupportStyle::Tree);
+        assert!(!settings.supports);
+        let json = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
+        import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings.support_style, crate::SupportStyle::Normal);
+        assert!(settings.supports);
     }
 
     #[test]
@@ -1207,16 +1242,18 @@ mod tests {
                 ("sparse_infill_density", "40%"),
                 ("wall_loops", "4"),
                 ("support_type", "tree(auto)"),
+                ("ironing_pattern", "zig-zag"),
             ],
             &mut settings,
         );
         assert_eq!(settings.infill_density, 40.0);
         assert_eq!(settings.wall_loops, 4);
-        assert_eq!(import.taken.len(), 2);
+        assert_eq!(settings.support_style, crate::SupportStyle::Tree);
+        assert_eq!(import.taken.len(), 3);
         assert_eq!(
             import.skipped,
             [(
-                "support_type".to_string(),
+                "ironing_pattern".to_string(),
                 "no matching setting".to_string()
             )]
         );
