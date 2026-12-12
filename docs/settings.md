@@ -111,7 +111,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `ironing_flow` | 10 | % | 0 to 100 | Material extruded while ironing, in percent of a normal line. |
 | `ironing_spacing` | 0.1 | mm | 0.01 to 2 | Distance between the lines of ironing. |
 | `support_ironing` | false |  | `true`, `false` | Whether the top of the dense support interface is ironed like a top surface (with `ironing_flow`, `ironing_spacing` and `ironing_speed`), so that the surface printed on it comes out smoother. |
-| `independent_support_layer_height` | false |  | `true`, `false` | Supports keep exactly `support_top_z_distance` below the surface they carry instead of a whole number of layers: the gap is rounded up to whole layers and the top of the support gets a thin layer of interface of its own height that makes up the difference. Only with layers all of `layer_height`. |
+| `independent_support_layer_height` | false |  | `true`, `false` | Supports keep exactly `support_top_z_distance` below the surface they carry and `support_bottom_z_distance` above the model they stand on, instead of a whole number of layers, as if they had layers of their own: both gaps are rounded up to whole layers; the top of the support gets a thin layer of interface of its own height that makes up the difference, and the lowest layer of a support on the model reaches down by it. Only with layers all of `layer_height`. |
 | `skirt_loops` | 2 |  | 0 to 20 | Number of skirt loops around the first layer. |
 | `skirt_distance` | 4 | mm | 0 to 50 | Distance between skirt and model. |
 | `skirt_height` | 1 |  | 1 to 10000 | Number of layers the skirt goes up, the same loops on every one. |

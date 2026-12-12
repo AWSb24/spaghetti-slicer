@@ -680,10 +680,12 @@ pub struct Settings {
     /// smoother.
     pub support_ironing: bool,
     /// Supports keep exactly `support_top_z_distance` below the surface
-    /// they carry instead of a whole number of layers: the gap is rounded
-    /// up to whole layers and the top of the support gets a thin layer of
-    /// interface of its own height that makes up the difference. Only with
-    /// layers all of `layer_height`.
+    /// they carry and `support_bottom_z_distance` above the model they
+    /// stand on, instead of a whole number of layers, as if they had layers
+    /// of their own: both gaps are rounded up to whole layers; the top of
+    /// the support gets a thin layer of interface of its own height that
+    /// makes up the difference, and the lowest layer of a support on the
+    /// model reaches down by it. Only with layers all of `layer_height`.
     pub independent_support_layer_height: bool,
     /// Number of skirt loops around the first layer.
     pub skirt_loops: u32,

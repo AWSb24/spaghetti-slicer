@@ -1913,8 +1913,9 @@ fn generate_together(
             }
         }
     }
-    // Supports end exactly the top distance below what they carry.
-    exact_support_tops(&mut layers, &supports, &heights, settings);
+    // Supports end exactly the top distance below what they carry and
+    // start exactly the bottom distance above the model.
+    exact_support_gaps(&mut layers, &supports, &heights, settings);
     // The raft goes under everything the first layer prints; the layers of
     // the model and their supports move up onto it.
     if shared.raft_lift.is_some() {
@@ -3603,32 +3604,50 @@ fn shared_work(
 }
 
 /// With `independent_support_layer_height` and layers all of
-/// `layer_height`, a thin layer of interface on every top of the supports
-/// of `layers` (the model's, `supports` their areas), as thick as the gap
-/// to what they carry was rounded up by (see [`gap_layers`]), so that the
-/// gap is exactly `support_top_z_distance`. Each goes right after the
-/// layer whose supports it covers, with that layer's support extruder.
-fn exact_support_tops(
+/// `layer_height`, the gaps of the supports of `layers` (the model's,
+/// `supports` their areas) are exact, as if the supports had layers of
+/// their own; both were rounded up to whole layers (see [`gap_layers`]).
+/// The lowest layer of a support standing on the model reaches down by
+/// what `support_bottom_z_distance` was rounded up by: its lines there are
+/// that much higher. Every top of the supports gets a thin layer of
+/// interface as thick as `support_top_z_distance` was rounded up by,
+/// right after the layer whose supports it covers, with that layer's
+/// support extruder.
+fn exact_support_gaps(
     layers: &mut Vec<Layer>,
     supports: &[(Shapes, Shapes)],
     heights: &[f64],
     settings: &Settings,
 ) {
     let h = settings.layer_height;
-    let distance = settings.support_top_z_distance;
     if !settings.independent_support_layer_height
-        || distance <= 0.0
         || h <= 0.0
         || heights.iter().skip(1).any(|&x| x != h)
     {
         return;
     }
-    let extra = (distance / h - 1e-9).ceil() * h - distance;
-    // Thinner than this the gap is close enough.
-    if extra < 0.01 {
-        return;
-    }
+    // How much a distance was rounded up by; none where it is close
+    // enough.
+    let rounded = |distance: f64| {
+        let extra = (distance / h - 1e-9).ceil() * h - distance;
+        (distance > 0.0 && extra >= 0.01).then_some(extra)
+    };
     let width = width_of(settings, PathKind::Support);
+    if let Some(extra) = rounded(settings.support_bottom_z_distance) {
+        for index in 1..supports.len().min(layers.len()) {
+            let (area, _) = &supports[index];
+            let below = &supports[index - 1].0;
+            // Where a support starts: on the model, not on the bed.
+            let start = polygon::difference(area, &polygon::offset(below, 0.5 * width));
+            let start = polygon::clean(start, width * width, 0.0);
+            if !start.is_empty() {
+                reach_down(&mut layers[index], &start, h + extra);
+            }
+        }
+    }
+    let Some(extra) = rounded(settings.support_top_z_distance) else {
+        return;
+    };
     let spacing = match settings.support_interface_spacing {
         s if s > 0.0 => s.max(width),
         _ => SUPPORT_INTERFACE_SPACING * width,
@@ -3674,6 +3693,60 @@ fn exact_support_tops(
         };
         layers.insert(index + 1, thin);
     }
+}
+
+/// The support lines of `layer` within `start` printed `height` high: cut
+/// at its edge, the pieces inside get that height.
+fn reach_down(layer: &mut Layer, start: &Shapes, height: f64) {
+    let grown = polygon::offset(start, 1e-3);
+    let mut paths = Vec::with_capacity(layer.paths.len());
+    for path in std::mem::take(&mut layer.paths) {
+        if !matches!(path.kind, PathKind::Support | PathKind::SupportInterface)
+            || path.height.is_some()
+        {
+            paths.push(path);
+            continue;
+        }
+        let mut line = path.points.clone();
+        if path.closed
+            && let Some(&first) = line.first()
+        {
+            line.push(first);
+        }
+        let line = [line];
+        let inside = polygon::clip_polylines(&grown, &line);
+        if inside.is_empty() {
+            paths.push(path);
+            continue;
+        }
+        // A box around the line, for what lies outside `start`.
+        let (lo, hi) = line[0].iter().fold(
+            ([f64::MAX, f64::MAX], [f64::MIN, f64::MIN]),
+            |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            },
+        );
+        let corners = vec![
+            [lo[0] - 1.0, lo[1] - 1.0],
+            [hi[0] + 1.0, lo[1] - 1.0],
+            [hi[0] + 1.0, hi[1] + 1.0],
+            [lo[0] - 1.0, hi[1] + 1.0],
+        ];
+        let bounds = vec![vec![corners]];
+        let outside = polygon::clip_polylines(&polygon::difference(&bounds, &grown), &line);
+        let piece = |points: Vec<Point>, high: Option<f64>| Path {
+            points,
+            closed: false,
+            height: high,
+            ..path.clone()
+        };
+        paths.extend(outside.into_iter().map(|p| piece(p, None)));
+        paths.extend(inside.into_iter().map(|p| piece(p, Some(height))));
+    }
+    layer.paths = paths;
 }
 
 /// The layers whose support lines are printed together with those of layer
@@ -6343,6 +6416,45 @@ mod tests {
         assert!((thin.z - 4.7).abs() < 1e-6, "{}", thin.z);
         // The layers stay in order.
         assert!(exact.windows(2).all(|w| w[0].z < w[1].z));
+    }
+
+    #[test]
+    fn supports_start_exactly_the_bottom_distance_above() {
+        // A shelf over a base plate, carried by a pillar at one end; the
+        // supports under the shelf stand on the plate, 0.3 mm above it with
+        // layers of 0.2 mm.
+        let mut mesh = Mesh::cuboid(30.0, 20.0, 2.0);
+        let mut pillar = Mesh::cuboid(10.0, 20.0, 5.0);
+        pillar.translate([0.0, 0.0, 2.0]);
+        mesh.merge(&pillar);
+        let mut shelf = Mesh::cuboid(30.0, 20.0, 2.0);
+        shelf.translate([0.0, 0.0, 7.0]);
+        mesh.merge(&shelf);
+        let settings = Settings {
+            supports: true,
+            support_bottom_z_distance: 0.3,
+            independent_support_layer_height: true,
+            ..Settings::default()
+        };
+        let layers = generate(&mesh, &settings).unwrap().layers;
+        let support = |l: &Layer| {
+            (l.paths.iter())
+                .filter(|p| matches!(p.kind, PathKind::Support | PathKind::SupportInterface))
+                .count()
+        };
+        // Two empty layers over the plate, then the first support layer
+        // at 2.6 mm reaching down to 2.3 mm.
+        let lowest = layers
+            .iter()
+            .find(|l| l.z > 2.01 && support(l) > 0)
+            .unwrap();
+        assert!((lowest.z - 2.6).abs() < 1e-6, "{}", lowest.z);
+        let high: Vec<f64> = (lowest.paths.iter()).filter_map(|p| p.height).collect();
+        assert!(!high.is_empty());
+        assert!(high.iter().all(|&h| (h - 0.3).abs() < 1e-9), "{high:?}");
+        // Higher up the support lines are as high as their layer.
+        let above = layers.iter().find(|l| (l.z - 4.0).abs() < 1e-6).unwrap();
+        assert!(support(above) > 0 && above.paths.iter().all(|p| p.height.is_none()));
     }
 
     #[test]
