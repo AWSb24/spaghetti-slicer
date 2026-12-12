@@ -73,7 +73,7 @@ fn settings_reference_is_current() {
                     "`rectilinear`, `monotonic`, `concentric`".to_string()
                 }
                 "wall_order" => "`inner_outer`, `outer_inner`".to_string(),
-                "seam_position" => "`rear`, `corner`, `nearest`, `random`".to_string(),
+                "seam_position" => "`rear`, `corner`, `nearest`, `random`, `aligned`".to_string(),
                 "seam_slope_type" => "`none`, `external`, `all`".to_string(),
                 "support_style" => "`normal`, `tree`".to_string(),
                 "brim_type" => "`outer`, `inner`, `outer_and_inner`, `ears`".to_string(),

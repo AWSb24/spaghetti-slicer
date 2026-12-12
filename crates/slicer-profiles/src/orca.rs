@@ -260,6 +260,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
             ("back", "rear"),
             ("nearest", "nearest"),
             ("random", "random"),
+            ("aligned", "aligned"),
         ]),
     ),
     (

@@ -41,6 +41,9 @@ pub(crate) struct SeamMarks {
     /// How far from a painted line a wall loop may pass and still follow
     /// it, in mm.
     pub(crate) reach: f64,
+    /// Where the wall loops of the layer below started, for
+    /// `seam_position = aligned`.
+    pub(crate) below: Vec<Point>,
 }
 
 /// No marks: every loop starts where `seam_position` says.
@@ -49,6 +52,7 @@ pub(crate) static NO_MARKS: SeamMarks = SeamMarks {
     block: Vec::new(),
     points: Vec::new(),
     reach: 0.0,
+    below: Vec::new(),
 };
 
 /// The marks of every layer, cut at `cut_heights` with the `heights` of

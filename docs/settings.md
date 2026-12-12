@@ -65,7 +65,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `support_line_width` | 0 | mm | 0 to 1 * | Width of the lines of supports and their interface layers; 0 takes `line_width`. The first layer prints at `first_layer_line_width` instead, if that is set. |
 | `wall_loops` | 2 |  | 1 to 50 | Number of wall loops. |
 | `wall_order` | inner_outer |  | `inner_outer`, `outer_inner` | Order in which the walls of a layer are printed. |
-| `seam_position` | rear |  | `rear`, `corner`, `nearest`, `random` | Where the walls of a layer start and end. |
+| `seam_position` | rear |  | `rear`, `corner`, `nearest`, `random`, `aligned` | Where the walls of a layer start and end. |
 | `seam_points` |  | mm | points like `110,140;150,90`, X and Y from -10000 to 10000, empty for none | Seams set by hand: points on the bed as `X,Y` in mm (the coordinates of the G-code), separated by semicolons, such as `110,140;150,90`; empty for none. Every wall loop starts at its point nearest to the nearest of them, whatever `seam_position` says. Triangles of a model painted to take the seam win over the points. |
 | `seam_slope_type` | none |  | `none`, `external`, `all` | Scarf joint seam: which closed wall loops start low and rise to the height of their layer over `seam_slope_min_length` with the flow growing in proportion to the height above the layer below, and at their end go over that ramp again with the flow shrinking, so that the two ends overlap like a scarf joint and no seam shows. Never on the first layer or in vase mode. |
 | `seam_slope_start_height` | 0 | mm | 0 to 10 | Height in millimetres above the layer below where the ramp of a scarf joint starts; 0 starts on the layer below, the layer height or more turns the ramp off. |

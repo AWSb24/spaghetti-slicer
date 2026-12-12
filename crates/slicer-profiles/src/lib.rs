@@ -115,6 +115,11 @@ pub enum SeamPosition {
     /// random but the same on every run, so that the marks spread over the
     /// whole surface instead of forming a line.
     Random,
+    /// Where the seam of the layer below is, so that the seams form one
+    /// line that follows the model: at the corner `corner` chooses when
+    /// that lies close to it, otherwise at the point nearest to it. A loop
+    /// with no seam close below it starts as with `corner`.
+    Aligned,
 }
 
 /// Which closed wall loops start and end in a scarf joint (see

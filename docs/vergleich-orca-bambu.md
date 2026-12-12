@@ -25,7 +25,7 @@ Geprüft am Code; beim Bambu-Container nur am Verhalten des Druckers abgeleitet.
 | 4 | Bambu-Container `slice_info.config` | `X-BBL-Client-Version` gesetzt, Objektliste (`<object identify_id … skipped>`), `label_object_enabled`, `filament_maps`, Düsenvolumen-Typ, `group_id` | Version leer, keine Objektliste, kein `filament_maps` | teilweise behoben: Version `02.09.02.62`, `filament_maps`, Extruder- und Düsentyp, je Filament Düse und Verwendung (nach `bbs_3mf.cpp`). Offen: Objektliste und Objekte überspringen. Am Drucker nicht geprüft |
 | 5 | Ab wann Stützen nötig sind | `support_threshold_angle` (Standard 30°), `support_threshold_overlap`, einstellbar | Fest: was mehr als eine halbe Linienbreite über die Schicht darunter hinausragt. Bei 0,2 mm Schicht und 0,45 mm Linie entspricht das etwa 42°; hängt von Schichthöhe und Linienbreite ab | **erledigt:** `support_threshold_angle` (0 = bisherige halbe Linienbreite, sonst wie Orca der Winkel zur Waagerechten; aus Orca-Projekten übernommen). Dabei behoben: Schrägen flacher als die Schwelle bekamen kammartige, zu dünne Stützen, die nicht gedruckt wurden |
 | 6 | Bedeutung von `ironing_type = top` | Orca: `top` = alle Oberseiten, `topmost` = nur die oberste | Bei uns: `top` = nur die oberste, `all` = alle | Gleicher Name, andere Bedeutung; der Orca-Import übernimmt Bügeln gar nicht (Lücke statt Fehlimport) |
-| 7 | Nahtposition `aligned` | Standard in Orca/Bambu: Naht übereinander ausgerichtet | `aligned` fehlt; der Import überspringt sie, dann gilt unser Standard `rear` | offen: Orca-Profile verlieren ihre Standardnaht |
+| 7 | Nahtposition `aligned` | Standard in Orca/Bambu: Naht übereinander ausgerichtet | `aligned` fehlt; der Import überspringt sie, dann gilt unser Standard `rear` | **erledigt:** `seam_position = aligned` folgt der Naht der Schicht darunter (an einer nahen Ecke, sonst am nächsten Punkt); der Import übernimmt `aligned` |
 | 8 | Brückenrichtung und -dichte | `bridge_angle`, `bridge_density`, `thick_internal_bridges`, eigene Werte für innere Brücken | Brückenrichtung automatisch, innere Brücken wie äußere | Lücke, kein Fehler |
 
 ## B. Fehlende Funktionen, nach Bedeutung
@@ -50,7 +50,7 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
   - `retract_before_wipe`, ~~`wipe_speed`~~ (erledigt, in mm/s), Wischen an Schleifen (`wipe_on_loops`, `wipe_before_external_loop`);
   - eigene Rückzugslänge beim Werkzeugwechsel (`retract_length_toolchange`), Firmware-Rückzug.
 - **Platten-Temperaturen** je Plattentyp (siehe A3) und `curr_bed_type` beim Import.
-- **Naht**: `aligned`, `staggered_inner_seams`, `seam_gap`, Naht weg von Überhängen.
+- **Naht**: ~~`aligned`~~ (erledigt), `staggered_inner_seams`, `seam_gap`, Naht weg von Überhängen.
 - **Muster**:
   - Füllung: `adaptivecubic`, `crosshatch`, `3dhoneycomb`, `line`, `zigzag`, `alignedrectilinear`, `tri-hexagon`, `quartercubic`, `supportcubic`, `tpmsd`/`tpmsfk`, `hilbertcurve`, `archimedeanchords`, `octagramspiral`, `lateral-lattice`;
   - Oberseite: `monotonicline`, `hilbertcurve`, `archimedeanchords`, `octagramspiral`, `spiralinset`;

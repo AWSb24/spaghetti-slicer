@@ -65,6 +65,10 @@ const SEAM_CORNER_REACH: f64 = 2.0;
 /// sharp.
 const SEAM_CORNER_TOLERANCE: f64 = 0.05;
 
+/// With `seam_position = aligned` a loop follows the seam of the layer
+/// below if that lies within this many line widths of it.
+const SEAM_ALIGN_REACH: f64 = 5.0;
+
 /// Largest distance a wall may move when points are dropped from it, in
 /// millimetres. Far below what a printer can resolve, but it cuts the number
 /// of moves on curves several times.
@@ -948,6 +952,9 @@ fn generate_together(
     };
     let settings = &single.settings;
     let any_supports = objects::any_setting(&groups, &modifiers, |s| s.supports);
+    let aligned = objects::any_setting(&groups, &modifiers, |s| {
+        s.seam_position == SeamPosition::Aligned
+    });
     // Enforcers make supports where the settings have none.
     let enforcing = support_volumes::any_of(support_volumes, SupportVolumeKind::Enforcer);
     // Turning triangles and shells, removing degenerate and repeated
@@ -1607,6 +1614,8 @@ fn generate_together(
     // Every layer is counted twice: once in order, once for the travels.
     progress.start(Step::Ordering, 2 * slices.len());
     let mut position: Point = [0.0, 0.0];
+    // Where the wall loops of the layer before started, for aligned seams.
+    let mut seams_below: Vec<Point> = Vec::new();
     let mut thin_layers = Vec::new();
     // Vase mode: the closed outer walls of the layer before, which the
     // islands of a spiral layer continue.
@@ -1632,7 +1641,15 @@ fn generate_together(
                 if let Some(tower) = &tower {
                     tower.push(raft_count + index, e, &mut position, &mut paths);
                 }
-                let marks = seam_marks.get(index).unwrap_or(&NO_MARKS);
+                let mut marks = seam_marks.get(index).unwrap_or(&NO_MARKS);
+                let with_below;
+                if aligned {
+                    with_below = SeamMarks {
+                        below: seams_below.clone(),
+                        ..marks.clone()
+                    };
+                    marks = &with_below;
+                }
                 for piece in work {
                     push_work(piece, &mut position, &mut paths, marks);
                 }
@@ -1657,6 +1674,14 @@ fn generate_together(
             }
             if thin {
                 thin_layers.push(index);
+            }
+            if aligned {
+                seams_below = (paths.iter())
+                    .filter(|p| {
+                        p.closed && matches!(p.kind, PathKind::OuterWall | PathKind::InnerWall)
+                    })
+                    .filter_map(|p| p.points.first().copied())
+                    .collect();
             }
             progress.advance();
             Layer {
@@ -5320,30 +5345,55 @@ fn push_loops(
         // only some to the seam.
         let restriction = seam_paint::restrict(marks, &mut points, width);
         let ok = |j: usize| restriction.as_ref().is_none_or(|r| r.allowed[j]);
+        let corner = || {
+            // Inward corners hide the seam best, so they win over any
+            // outward corner; among the sharpest of one kind, the rearmost.
+            let turn = corners(&points, SEAM_CORNER_REACH * width);
+            let sharpest_of = |side: f64| {
+                (0..points.len())
+                    .filter(|&j| ok(j))
+                    .map(|j| side * turn[j])
+                    .fold(0.0, f64::max)
+            };
+            let inward = sharpest_of(-1.0);
+            let (side, sharpest) = if inward >= MIN_SEAM_CORNER {
+                (-1.0, inward)
+            } else {
+                (1.0, sharpest_of(1.0))
+            };
+            if sharpest < MIN_SEAM_CORNER {
+                rearmost(&points, ok)
+            } else {
+                rearmost(&points, |j| {
+                    ok(j) && side * turn[j] >= sharpest - SEAM_CORNER_TOLERANCE
+                })
+            }
+        };
         let mut start = match seam {
             SeamPosition::Rear => rearmost(&points, ok),
-            SeamPosition::Corner => {
-                // Inward corners hide the seam best, so they win over any
-                // outward corner; among the sharpest of one kind, the rearmost.
-                let turn = corners(&points, SEAM_CORNER_REACH * width);
-                let sharpest_of = |side: f64| {
-                    (0..points.len())
-                        .filter(|&j| ok(j))
-                        .map(|j| side * turn[j])
-                        .fold(0.0, f64::max)
-                };
-                let inward = sharpest_of(-1.0);
-                let (side, sharpest) = if inward >= MIN_SEAM_CORNER {
-                    (-1.0, inward)
-                } else {
-                    (1.0, sharpest_of(1.0))
-                };
-                if sharpest < MIN_SEAM_CORNER {
-                    rearmost(&points, ok)
-                } else {
-                    rearmost(&points, |j| {
-                        ok(j) && side * turn[j] >= sharpest - SEAM_CORNER_TOLERANCE
+            SeamPosition::Corner => corner(),
+            SeamPosition::Aligned => {
+                let nearest_to = |target: Point| {
+                    (0..points.len()).filter(|&j| ok(j)).min_by(|&a, &b| {
+                        distance(points[a], target).total_cmp(&distance(points[b], target))
                     })
+                };
+                // The seam of the layer below that is nearest to the loop,
+                // if it lies close enough to belong to it.
+                let below = (marks.below.iter())
+                    .filter_map(|&seam| {
+                        nearest_to(seam).map(|j| (distance(points[j], seam), j, seam))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .filter(|&(d, ..)| d <= SEAM_ALIGN_REACH * width);
+                let start = corner();
+                match below {
+                    Some((_, j, seam))
+                        if distance(points[start], seam) > SEAM_CORNER_REACH * width =>
+                    {
+                        j
+                    }
+                    _ => start,
                 }
             }
             SeamPosition::Nearest if restriction.is_some() => (0..points.len())
@@ -9322,6 +9372,43 @@ mod tests {
         slab.translate([-5.0, 0.0, 4.0]);
         mesh.merge(&slab);
         mesh
+    }
+
+    #[test]
+    fn aligned_seams_follow_the_layer_below() {
+        // A square column twisted by a little on every layer: its corners
+        // move round, and the sharpest one at the back jumps from one corner
+        // to the next, while aligned seams keep following one corner.
+        let mut mesh = Mesh::cuboid(0.0, 0.0, 0.0);
+        let layers = 50;
+        for i in 0..layers {
+            let mut slab = Mesh::cuboid(10.0, 10.0, 0.2);
+            slab.translate([-5.0, -5.0, 0.2 * i as f64]);
+            slab.rotate_z((i as f64 * 2.5).to_radians());
+            mesh.merge(&slab);
+        }
+        let starts = |seam: SeamPosition| -> Vec<Point> {
+            let settings = Settings {
+                seam_position: seam,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&mesh, &settings).unwrap();
+            (toolpaths.layers.iter())
+                .filter_map(|layer| layer.paths.iter().find(|p| p.kind == PathKind::OuterWall))
+                .map(|p| p.points[0])
+                .collect()
+        };
+        let longest_jump = |points: &[Point]| {
+            (points.windows(2))
+                .map(|w| distance(w[0], w[1]))
+                .fold(0.0, f64::max)
+        };
+        let corner = starts(SeamPosition::Corner);
+        let aligned = starts(SeamPosition::Aligned);
+        assert_eq!(aligned.len(), layers);
+        // A corner moves by 2.5 degrees on a radius of 7 mm, 0.3 mm.
+        assert!(longest_jump(&aligned) < 0.5, "{}", longest_jump(&aligned));
+        assert!(longest_jump(&corner) > 5.0, "{}", longest_jump(&corner));
     }
 
     #[test]
