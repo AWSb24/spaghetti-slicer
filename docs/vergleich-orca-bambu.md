@@ -43,7 +43,7 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
   - eigene Schichthöhe der Stützen: ~~dickere Stützlinien auf jeder n-ten Schicht~~ erledigt (`support_layer_height`, wie Curas „Support Infill Layer Thickness“); offen: Orcas `independent_support_layer_height` (Stützschichten unabhängig von den Modellschichten, für einen exakten Z-Abstand);
   - ~~Bügeln der Stützoberseite~~ (erledigt, `support_ironing`; mit Fluss und Abstand des normalen Bügelns);
   - Baumstützen-Varianten (`organic`, `tree_slim`/`strong`/`hybrid`) samt Rand (`tree_support_auto_brim`).
-- **Wandgenerator Arachne** (`wall_generator`, variable Linienbreite, `min_bead_width`, `min_feature_size`, Übergangslängen). Bei uns sind die Wände klassisch mit fester Breite; schmale Stellen füllt eine Mittellinie.
+- **Wandgenerator Arachne** (`wall_generator`, `min_bead_width`, `min_feature_size`, Übergangslängen). Bei uns sind die Wandschleifen klassisch mit fester Breite. Was keine Wand mehr fasst (dünne Wände, Lücken zwischen Wänden und zur Füllung), füllt eine Linie entlang der Mittelachse, deren Breite der Stelle folgt; das ist Arachnes Hauptnutzen. Es fehlt, dass sich Anzahl und Breite der Wände selbst über die Dicke verteilen (z. B. zwei 0,5-mm-Wände statt zweier 0,42-mm-Wände und einer schmalen Mittellinie).
 - **Rückzug**:
   - ~~Rückzug beim Schichtwechsel~~ erledigt (`retract_on_layer_change`, X1C wie Bambu Studio);
   - Z-Hop-Arten (schräg, spiralförmig: `z_hop_types`, `travel_slope`), ~~Z-Hop nur in einem Höhenbereich~~ erledigt (`z_hop_above`/`z_hop_below`);
