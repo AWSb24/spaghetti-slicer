@@ -4967,10 +4967,17 @@ fn split_solid_sparse(
     let Some((bottom, top)) = shell_layers(heights, index, settings) else {
         return (fill_area.clone(), Vec::new());
     };
-    // Interior is what is covered by every layer within reach above and below.
+    // Interior is what is covered by every layer within reach above and
+    // below; with `ensure_vertical_shell_thickness` by the inside of its
+    // walls.
+    let walls = f64::from(settings.wall_loops) * settings.line_width;
     let mut interior = fill_area.clone();
     for neighbour in (index - bottom..index).chain(index + 1..=index + top) {
-        interior = polygon::intersection(&interior, &slices[neighbour]);
+        let cover = match settings.ensure_vertical_shell_thickness && walls > 0.0 {
+            true => &polygon::offset(&slices[neighbour], -walls),
+            false => &slices[neighbour],
+        };
+        interior = polygon::intersection(&interior, cover);
         if interior.is_empty() {
             break;
         }
@@ -6676,6 +6683,24 @@ mod tests {
             settings.seam_points = bad.into();
             assert!(settings.validate().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn sloping_walls_can_keep_the_shell_thick() {
+        // A cone: every layer is a little smaller than the one below.
+        let mesh = slicer_core::primitives::cone(15.0, 20.0, 64);
+        let solid = |ensure: bool| -> f64 {
+            let settings = Settings {
+                ensure_vertical_shell_thickness: ensure,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&mesh, &settings).unwrap();
+            extruded_length(&toolpaths.layers[30], PathKind::SolidInfill)
+        };
+        // A steep slope: the layers above lie within the walls' thickness,
+        // but not inside their inner edge.
+        let (plain, ensured) = (solid(false), solid(true));
+        assert!(ensured > plain + 20.0, "{plain} {ensured}");
     }
 
     #[test]

@@ -98,6 +98,7 @@ fn settings_reference_is_current() {
                 | "fuzzy_skin"
                 | "only_one_wall_top"
                 | "alternate_extra_wall"
+                | "ensure_vertical_shell_thickness"
                 | "thick_bridges"
                 | "extrusion_rate_smoothing_external_perimeter_only"
                 | "seam_slope_inner_walls"

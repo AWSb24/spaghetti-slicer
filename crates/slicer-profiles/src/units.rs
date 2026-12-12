@@ -82,6 +82,7 @@
     ("scarf_overhang_threshold", "%"),
     ("only_one_wall_top", ""),
     ("alternate_extra_wall", ""),
+    ("ensure_vertical_shell_thickness", ""),
     ("min_width_top_surface", "mm"),
     ("avoid_crossing_walls", ""),
     ("fuzzy_skin", ""),

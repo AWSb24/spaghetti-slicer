@@ -251,6 +251,20 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("only_one_wall_top", "only_one_wall_top", Kind::Flag),
     ("alternate_extra_wall", "alternate_extra_wall", Kind::Flag),
     (
+        "ensure_vertical_shell_thickness",
+        "ensure_vertical_shell_thickness",
+        // Bambu Studio's flag, and Orca's choices: moderate and all add
+        // solid infill at slopes.
+        Kind::Choice(&[
+            ("1", "true"),
+            ("0", "false"),
+            ("none", "false"),
+            ("ensure_critical_only", "false"),
+            ("ensure_moderate", "true"),
+            ("ensure_all", "true"),
+        ]),
+    ),
+    (
         "min_width_top_surface",
         "min_width_top_surface",
         Kind::Number,

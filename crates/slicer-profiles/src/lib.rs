@@ -583,6 +583,10 @@ pub struct Settings {
     /// wedged between the walls; not with 0 walls, 0 % infill or in vase
     /// mode.
     pub alternate_extra_wall: bool,
+    /// Solid infill also where a sloping wall of a layer within the top or
+    /// bottom shell is closer than the walls are thick, so that sloping
+    /// surfaces keep the thickness of the shells.
+    pub ensure_vertical_shell_thickness: bool,
     /// Narrowest top surface in mm that gets only the outer wall with
     /// `only_one_wall_top`; narrower strips keep their walls. 0 takes three
     /// line widths.
@@ -1323,6 +1327,7 @@ impl Default for Settings {
             scarf_overhang_threshold: 40.0,
             only_one_wall_top: false,
             alternate_extra_wall: false,
+            ensure_vertical_shell_thickness: false,
             min_width_top_surface: 0.0,
             avoid_crossing_walls: false,
             fuzzy_skin: false,

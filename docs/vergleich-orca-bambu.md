@@ -56,7 +56,7 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
   - Füllung: ~~`crosshatch`, `alignedrectilinear`, `tri-hexagon`, `hilbertcurve`, `3dhoneycomb`~~ erledigt (`3dhoneycomb` angenähert); Bambus `zig-zag`, Orcas `rectilinear` und `line` werden als `rectilinear`, `adaptivecubic` als `cubic` übernommen (ohne Verdichtung an den Wänden); offen: `zigzag`, `quartercubic`, `supportcubic`, `tpmsd`/`tpmsfk`, `archimedeanchords`, `octagramspiral`, `lateral-lattice`;
   - Oberseite: ~~`monotonicline`~~, ~~`hilbertcurve`~~ erledigt (`monotonicline` ist Bambus Standard; wurde vorher beim Import übersprungen, unser `monotonic` entspricht ihm), offen: `archimedeanchords`, `octagramspiral`, `spiralinset`;
   - ~~Innere Vollfüllung: eigenes Muster (`internal_solid_infill_pattern`)~~ erledigt (`internal_solid_pattern`; bei 100 % Dichte bleibt die Füllung geradlinig).
-- **Schalen**: ~~Mindestdicke (`top_shell_thickness`/`bottom_shell_thickness`)~~ erledigt (für die ganze Platte), `ensure_vertical_shell_thickness`, ~~`alternate_extra_wall`~~ erledigt, Extrawände an Überhängen.
+- **Schalen**: ~~Mindestdicke (`top_shell_thickness`/`bottom_shell_thickness`)~~ erledigt (für die ganze Platte), ~~`ensure_vertical_shell_thickness`~~ erledigt (als Schalter; Orcas „moderate“ und „all“ schalten ihn ein, „none“ und „critical only“ aus), ~~`alternate_extra_wall`~~ erledigt, Extrawände an Überhängen.
 
 ### Stufe 2: Feinsteuerung
 
