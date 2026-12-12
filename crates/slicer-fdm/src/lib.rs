@@ -3018,6 +3018,17 @@ fn support_areas(
         }
         start
     });
+    // Normal supports reach `support_expansion` beyond what they carry.
+    if settings.support_style == SupportStyle::Normal && settings.support_expansion != 0.0 {
+        let expansion = settings.support_expansion;
+        starts = parallel_map(starts.len(), |index| {
+            if starts[index].is_empty() {
+                Vec::new()
+            } else {
+                polygon::offset(&starts[index], expansion)
+            }
+        });
+    }
     // No support passes through a blocker, whatever object it carries.
     if let Some(blockers) = blockers {
         let shadow = blocked_columns(blockers, &keep_out);
@@ -3417,7 +3428,7 @@ fn shared_work(
             polygon::hatch(
                 &polygon::difference(shapes, dense),
                 settings.support_spacing,
-                HatchDirection::Diagonal45,
+                support_directions(settings).0,
                 0.5 * width,
             )
         };
@@ -3604,6 +3615,20 @@ fn crossing_interface(supports: &[(Shapes, Shapes)], index: usize) -> Shapes {
     )
 }
 
+/// The direction of the support lines (`support_angle`) and the one across
+/// them; at the usual 45 degrees with exact arithmetic.
+fn support_directions(settings: &Settings) -> (HatchDirection, HatchDirection) {
+    let angle = settings.support_angle;
+    if angle == 45.0 {
+        (HatchDirection::Diagonal45, HatchDirection::Diagonal135)
+    } else {
+        (
+            HatchDirection::degrees(angle),
+            HatchDirection::degrees(angle + 90.0),
+        )
+    }
+}
+
 /// The dense interface of a support in `area` (where the middles of its
 /// lines may go), in `support_interface_pattern`: close lines across the
 /// walls below carry the surface, concentric loops follow its outline, a
@@ -3642,9 +3667,9 @@ fn interface_work(
         narrow = rest;
         lined = &narrow;
     }
-    // Across the support lines (which run at 45 degrees) and, where the
-    // interface lies on an odd number of interface layers, along them.
-    let (across, along) = (HatchDirection::Diagonal135, HatchDirection::Diagonal45);
+    // Across the support lines and, where the interface lies on an odd
+    // number of interface layers, along them.
+    let (along, across) = support_directions(settings);
     if pattern == SupportInterfacePattern::Grid {
         // Both directions everywhere; which comes first still alternates.
         let (first, second) = if index.is_multiple_of(2) {
@@ -7662,6 +7687,44 @@ mod tests {
             assert!((support_length(&t, &settings) - standing).abs() < 1e-6);
             assert_eq!(support_length(&on_base, &settings), 0.0, "{style:?}");
         }
+    }
+
+    #[test]
+    fn support_angle_and_expansion() {
+        // The T of `supports_stand_under_overhangs`.
+        let mut t = Mesh::cuboid(10.0, 10.0, 10.0);
+        t.translate([10.0, 0.0, 0.0]);
+        let mut plate = Mesh::cuboid(30.0, 10.0, 2.0);
+        plate.translate([0.0, 0.0, 10.0]);
+        t.merge(&plate);
+        let support = |settings: &Settings| -> Vec<Path> {
+            let toolpaths = generate(&t, settings).unwrap();
+            (toolpaths.layers[20].paths.iter())
+                .filter(|p| p.kind == PathKind::Support)
+                .cloned()
+                .collect()
+        };
+        let mut settings = Settings {
+            supports: true,
+            support_angle: 0.0,
+            ..Settings::default()
+        };
+        // Lines along X: every straight piece inside the loop runs along X.
+        let along_x = support(&settings)
+            .iter()
+            .flat_map(|p| p.points.windows(2))
+            .any(|w| (w[0][1] - w[1][1]).abs() < 1e-6 && (w[0][0] - w[1][0]).abs() > 3.0);
+        assert!(along_x);
+        // Expanded, the supports reach beyond the plate they carry (95 to 125
+        // on X, 105 to 115 on Y).
+        let reach = |settings: &Settings| {
+            let points = support(settings).into_iter().flat_map(|p| p.points);
+            points.map(|p| p[1]).fold(f64::MIN, f64::max)
+        };
+        let plain = reach(&settings);
+        settings.support_expansion = 2.0;
+        let wide = reach(&settings);
+        assert!(plain < 115.01 && wide > 116.5, "{plain} {wide}");
     }
 
     #[test]

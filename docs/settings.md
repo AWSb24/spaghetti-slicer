@@ -123,6 +123,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `support_threshold_angle` | 0 | ° | 0 to 89 | Overhangs flatter than this angle from the horizontal, in degrees from 0 to 89, get supports; steeper ones print without. 0 supports what reaches more than half a line width beyond the layer below (about 45 degrees at a layer height of half the line width). |
 | `support_on_build_plate_only` | false |  | `true`, `false` | Supports only stand on the build plate: a support that would stand on the model is left out. |
 | `support_spacing` | 2.5 | mm | 0.5 to 20 | Distance between the lines of a support. A tree branch that carries this much overhang squared is as thick as a tip (see `tree_tip_diameter`); one carrying more has as much more cross-section. |
+| `support_angle` | 45 | ° | 0 to 359 | Direction of the support lines in degrees from the X axis, 0 to 359; the dense interface crosses them. |
+| `support_expansion` | 0 | mm | -10 to 10 | Normal supports (`support_style = normal`) reach this much farther out beyond what they carry, in millimetres, or less for a negative value; they still keep their distance to the model. |
 | `tree_branch_angle` | 45 | ° | 0 to 75 | Tree supports: the steepest a branch leans from the vertical on its way down, in degrees from 0 (straight down) to 75. Branches lean towards each other at this angle to merge. |
 | `tree_tip_diameter` | 0 | mm | 0 to 20 | Tree supports: diameter of a branch where it touches the surface it carries, in millimetres, at least two line widths; 0 means two line widths. |
 | `tree_branch_diameter` | 0 | mm | 0 to 100 | Tree supports: diameter of the thickest trunk, in millimetres, at least `tree_tip_diameter`; 0 means 20 line widths. |

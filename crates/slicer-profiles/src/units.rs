@@ -120,6 +120,8 @@
     ("supports", ""),
     ("support_style", ""),
     ("support_spacing", "mm"),
+    ("support_angle", "°"),
+    ("support_expansion", "mm"),
     ("tree_branch_angle", "°"),
     ("support_threshold_angle", "°"),
     ("support_on_build_plate_only", ""),

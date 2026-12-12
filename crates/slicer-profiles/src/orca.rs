@@ -371,6 +371,13 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ),
     ("enable_support", "supports", Kind::Flag),
     (
+        "support_base_pattern_spacing",
+        "support_spacing",
+        Kind::Number,
+    ),
+    ("support_angle", "support_angle", Kind::Number),
+    ("support_expansion", "support_expansion", Kind::Number),
+    (
         "support_threshold_angle",
         "support_threshold_angle",
         Kind::Number,
