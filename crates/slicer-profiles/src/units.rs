@@ -224,6 +224,7 @@
     ("retract_on_layer_change", ""),
     ("wipe_distance", "mm"),
     ("wipe_speed", "mm/s"),
+    ("retract_before_wipe", "%"),
     ("start_gcode", ""),
     ("end_gcode", ""),
     ("toolchange_gcode", ""),

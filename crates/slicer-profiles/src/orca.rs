@@ -82,6 +82,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     // ponytail: Orca's default "80%" of the travel speed has no
     // counterpart and is reported; speeds in mm/s are taken.
     ("wipe_speed", "wipe_speed", Kind::Number),
+    ("retract_before_wipe", "retract_before_wipe", Kind::Percent),
     // Machine limits, by the names in Orca's user documentation (motion
     // ability) and the user's own project files; of the lists for normal
     // and silent mode the first, normal one is taken.

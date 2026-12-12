@@ -1113,6 +1113,9 @@ pub struct Settings {
     pub wipe_distance: f64,
     /// Speed of that wipe in mm/s; 0 takes `travel_speed`.
     pub wipe_speed: f64,
+    /// Share of the retraction, in percent, pulled back in place before
+    /// the wipe; the rest is pulled back on the way of the wipe.
+    pub retract_before_wipe: f64,
 
     // Custom G-code
     /// G-code inserted before the print. `{setting_name}` placeholders are
@@ -1410,6 +1413,7 @@ impl Default for Settings {
             retract_on_layer_change: false,
             wipe_distance: 0.0,
             wipe_speed: 0.0,
+            retract_before_wipe: 0.0,
             start_gcode: "M140 S{bed_temp_first_layer}\nM104 S{nozzle_temp_first_layer}\nG28\nM190 S{bed_temp_first_layer}\nM109 S{nozzle_temp_first_layer}"
                 .to_owned(),
             end_gcode: "M104 S0\nM140 S0\nM107\nG91\nG1 Z10 F600\nG90\nM84".to_owned(),
@@ -2504,6 +2508,7 @@ impl Settings {
             ("z_hop_above", self.z_hop_above, 0.0, 2000.0),
             ("z_hop_below", self.z_hop_below, 0.0, 2000.0),
             ("wipe_speed", self.wipe_speed, 0.0, 1000.0),
+            ("retract_before_wipe", self.retract_before_wipe, 0.0, 100.0),
             (
                 "xy_contour_compensation",
                 self.xy_contour_compensation,

@@ -48,7 +48,7 @@ Die Reihenfolge innerhalb der Stufen ist meine Einschätzung. Maßstab: was in �
 - **Rückzug**:
   - ~~Rückzug beim Schichtwechsel~~ erledigt (`retract_on_layer_change`, X1C wie Bambu Studio);
   - Z-Hop-Arten (schräg, spiralförmig: `z_hop_types`, `travel_slope`), ~~Z-Hop nur in einem Höhenbereich~~ erledigt (`z_hop_above`/`z_hop_below`);
-  - `retract_before_wipe`, ~~`wipe_speed`~~ (erledigt, in mm/s), Wischen an Schleifen (`wipe_on_loops`, `wipe_before_external_loop`);
+  - ~~`retract_before_wipe`~~ erledigt, ~~`wipe_speed`~~ (erledigt, in mm/s), Wischen an Schleifen (`wipe_on_loops`, `wipe_before_external_loop`);
   - ~~eigene Rückzugslänge beim Werkzeugwechsel~~ erledigt (`retraction_length_toolchange`, aus Orcas `retract_length_toolchange`), ~~Firmware-Rückzug~~ erledigt (`firmware_retraction`: `G10`/`G11`, ohne Wischen).
 - **Platten-Temperaturen** je Plattentyp (siehe A3) und `curr_bed_type` beim Import.
 - **Naht**: ~~`aligned`~~ (erledigt), `staggered_inner_seams`, ~~`seam_gap`~~ erledigt (in mm; Orcas Anteil der Düse wird umgerechnet; bei Schrägnähten wirkungslos), Naht weg von Überhängen.

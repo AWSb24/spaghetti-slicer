@@ -1638,6 +1638,15 @@ impl<'a> Writer<'a> {
         if total < 1e-4 {
             return self.retract();
         }
+        // A share pulled back in place first.
+        let before = length * (self.settings.retract_before_wipe / 100.0).clamp(0.0, 1.0);
+        if before > 0.0 {
+            let f = self.feed_word(self.retraction.speed);
+            let e = self.e_word(-before);
+            let _ = writeln!(self.out, "G1{e}{f}");
+            self.record([0.0, 0.0, 0.0, -1.0], before, self.retraction.speed, None);
+        }
+        let rest = length - before;
         let speed = self.retraction.wipe_speed;
         let mut from = start;
         for to in legs {
@@ -1646,13 +1655,16 @@ impl<'a> Writer<'a> {
                 continue;
             }
             let f = self.feed_word(speed);
-            let e = self.e_word(-length * d / total);
+            let e = match rest > 0.0 {
+                true => self.e_word(-rest * d / total),
+                false => String::new(),
+            };
             let _ = writeln!(self.out, "G1 X{:.3} Y{:.3}{e}{f}", to[0], to[1]);
             let axes = [
                 (to[0] - from[0]) / d,
                 (to[1] - from[1]) / d,
                 0.0,
-                -length / total,
+                -rest / total,
             ];
             self.record(axes, d, speed, None);
             from = to;
@@ -4571,6 +4583,27 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         for (_, pulled) in with {
             assert!((pulled + plain.retraction_length).abs() < 1e-4, "{pulled}");
         }
+        // A share pulled back in place before the wipe, the rest on its way.
+        let first = Settings {
+            retract_before_wipe: 75.0,
+            ..wiping
+        };
+        let c = slice(&mesh, &first);
+        assert!((a.stats.filament_length_mm - c.stats.filament_length_mm).abs() < 1e-6);
+        let lines: Vec<&str> = c.gcode.lines().collect();
+        let mut split = 0;
+        for pair in lines.windows(2) {
+            if let (Some(e), None) = (word(pair[0], 'E'), word(pair[0], 'X'))
+                && e < 0.0
+                && word(pair[1], 'X').is_some()
+            {
+                let rest = word(pair[1], 'E').unwrap();
+                assert!((e + 0.75 * plain.retraction_length).abs() < 1e-4, "{e}");
+                assert!(rest < 0.0 && rest > -0.25 * plain.retraction_length - 1e-4);
+                split += 1;
+            }
+        }
+        assert!(split > 0);
     }
 
     #[test]
