@@ -993,7 +993,10 @@ pub struct Settings {
     /// `T{initial_extruder}` selects it, and the print does not select it
     /// again.
     pub start_gcode: String,
-    /// G-code inserted after the print. `{setting_name}` placeholders are replaced.
+    /// G-code inserted after the print. Placeholders as in `start_gcode`;
+    /// `{max_layer_z}` is the height of the top layer, and `{min(a, b)}`
+    /// the smaller of two numbers or placeholders, such as
+    /// `{min(max_layer_z+100, 250)}`.
     pub end_gcode: String,
     /// G-code inserted at every tool change, after the old extruder has
     /// retracted and before `T<n>` selects the new one. Besides

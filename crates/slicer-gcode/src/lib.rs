@@ -277,11 +277,25 @@ fn selects_tool(template: &str, name: &str) -> bool {
     })
 }
 
-/// The value of a placeholder: a value by its name, or a number value
-/// plus or minus a number, such as `nozzle_temp_first_layer-20`.
+/// The value of a placeholder: a value by its name, a number value plus
+/// or minus a number, such as `nozzle_temp_first_layer-20`, or the
+/// smaller of two such numbers or plain numbers, such as
+/// `min(max_layer_z+100, 250)`.
 fn placeholder(name: &str, values: &BTreeMap<String, String>) -> Option<String> {
     if let Some(value) = values.get(name) {
         return Some(value.clone());
+    }
+    if let Some((a, b)) = (name.strip_prefix("min("))
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|rest| rest.split_once(','))
+    {
+        let number = |text: &str| -> Option<f64> {
+            let text = text.trim();
+            text.parse()
+                .ok()
+                .or_else(|| placeholder(text, values)?.parse().ok())
+        };
+        return Some(number(a)?.min(number(b)?).to_string());
     }
     let at = name.rfind(['+', '-']).filter(|&at| at > 0)?;
     let base: f64 = values.get(name[..at].trim())?.parse().ok()?;
@@ -2720,7 +2734,11 @@ pub fn write_gcode_with_progress(
         .map_or(0, |path| path.extruder);
     start_values.insert("initial_extruder".to_owned(), initial.to_string());
     let start = expand(&settings.start_gcode, "start_gcode", &start_values)?;
-    let end = expand(&settings.end_gcode, "end_gcode", &values)?;
+    // The height of the top layer, for end G-code that moves clear of it.
+    let mut end_values = values.clone();
+    let top = toolpaths.layers.last().map_or(0.0, |layer| layer.z);
+    end_values.insert("max_layer_z".to_owned(), top.to_string());
+    let end = expand(&settings.end_gcode, "end_gcode", &end_values)?;
     let several = settings.extruder_count > 1;
     if several {
         // Mistakes in the tool change G-code show up even without a change.
@@ -5400,6 +5418,11 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
                 .into();
         let gcode = write_gcode(&toolpaths, &settings).unwrap().gcode;
         assert!(gcode.contains("M109 S195\nM104 S212.5\nT0\n"), "{gcode}");
+        settings.end_gcode =
+            "G1 Z{min(max_layer_z+100, 250)}\nG1 Z{ min( 50 , max_layer_z - 0.5 ) }".into();
+        let gcode = write_gcode(&toolpaths, &settings).unwrap().gcode;
+        assert!(gcode.contains("G1 Z101\nG1 Z0.5\n"), "{gcode}");
+        settings.end_gcode = String::new();
         settings.start_gcode = "M104 S{flavor-20}".into();
         assert!(write_gcode(&toolpaths, &settings).is_err());
 
