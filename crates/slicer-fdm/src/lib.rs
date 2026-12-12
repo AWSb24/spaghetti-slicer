@@ -2143,6 +2143,15 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>, marks: &S
                 path.height = Some(height);
             }
         }
+        Work::Staggered(pieces, by) => {
+            let start = paths.len();
+            for piece in pieces {
+                push_work(piece, position, paths, marks);
+            }
+            for path in paths[start..].iter_mut().filter(|p| p.closed) {
+                start_back(&mut path.points, by);
+            }
+        }
         Work::Widths(pieces, widths) => {
             let start = paths.len();
             for piece in pieces {
@@ -3313,6 +3322,9 @@ enum Work {
     Combined(Vec<Work>, f64),
     /// The work of a region, whose line types may have widths of their own.
     Widths(Vec<Work>, LineWidths),
+    /// Work whose loops start this many mm back along them from where
+    /// their seam would be (`staggered_inner_seams`).
+    Staggered(Vec<Work>, f64),
 }
 
 /// The widths of their own that the settings of a region give its line
@@ -3377,7 +3389,7 @@ impl Work {
             Work::Polylines(lines, ..) => lines.is_empty(),
             Work::Centred(lines, ..) => lines.is_empty(),
             Work::Islands(islands, ..) => islands.is_empty(),
-            Work::Combined(pieces, _) | Work::Widths(pieces, _) => {
+            Work::Combined(pieces, _) | Work::Widths(pieces, _) | Work::Staggered(pieces, _) => {
                 pieces.iter().all(Work::is_empty)
             }
         }
@@ -4088,7 +4100,11 @@ fn walls(
                 false
             });
         }
-        work.push(Work::Loops(loops, kind, width, settings.seam_position));
+        let walls = Work::Loops(loops, kind, width, settings.seam_position);
+        work.push(match settings.staggered_inner_seams && k > 0 {
+            true => Work::Staggered(vec![walls], k as f64 * width),
+            false => walls,
+        });
         cut.extend(pieces);
         if Some(k) == last_inner && !cut.is_empty() {
             // Within the outer wall.
@@ -5722,6 +5738,38 @@ fn push_loops(
     }
 }
 
+/// Has the closed loop `points` start `by` mm back along it from its first
+/// point, adding a point there; loops no longer than twice that keep their
+/// start.
+fn start_back(points: &mut Vec<Point>, by: f64) {
+    if by <= 0.0 || points.len() < 3 || line_length(points, true) <= 2.0 * by {
+        return;
+    }
+    let mut left = by;
+    // Back from the first point: to the last, the one before, ...
+    let mut at = points[0];
+    for j in (1..points.len()).rev() {
+        let d = distance(at, points[j]);
+        if (d - left).abs() <= 1e-9 {
+            points.rotate_left(j);
+            return;
+        }
+        if d > left {
+            let t = left / d;
+            let point = [
+                at[0] + (points[j][0] - at[0]) * t,
+                at[1] + (points[j][1] - at[1]) * t,
+            ];
+            // The new point goes between `j` and the one after it.
+            points.insert(j + 1, point);
+            points.rotate_left(j + 1);
+            return;
+        }
+        left -= d;
+        at = points[j];
+    }
+}
+
 /// Appends open lines (segments or polylines), always continuing with the
 /// nearest end. Lines starting within `join_distance` of the previous end
 /// are joined into one path.
@@ -6604,6 +6652,39 @@ mod tests {
             settings.seam_points = bad.into();
             assert!(settings.validate().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn inner_seams_can_be_staggered() {
+        let starts = |staggered: bool| -> Vec<Point> {
+            let settings = Settings {
+                wall_loops: 3,
+                staggered_inner_seams: staggered,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&Mesh::cuboid(20.0, 20.0, 3.0), &settings).unwrap();
+            (toolpaths.layers[5].paths.iter())
+                .filter(|p| p.kind == PathKind::InnerWall && p.closed)
+                .map(|p| p.points[0])
+                .collect()
+        };
+        let (plain, staggered) = (starts(false), starts(true));
+        assert_eq!(plain.len(), 2);
+        let mut moved: Vec<f64> = (plain.iter().zip(&staggered))
+            .map(|(&a, &b)| distance(a, b))
+            .collect();
+        moved.sort_by(f64::total_cmp);
+        let width = Settings::default().line_width;
+        assert!((moved[0] - width).abs() < 0.05, "{moved:?}");
+        assert!((moved[1] - 2.0 * width).abs() < 0.1, "{moved:?}");
+        // Back along the loop: the start moves, the loop stays the same.
+        let mut square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        start_back(&mut square, 3.0);
+        assert_eq!(square[0], [0.0, 3.0]);
+        assert_eq!(square.len(), 5);
+        assert_eq!(square[1], [0.0, 0.0]);
+        start_back(&mut square, 3.0);
+        assert_eq!(square[0], [0.0, 6.0]);
     }
 
     #[test]

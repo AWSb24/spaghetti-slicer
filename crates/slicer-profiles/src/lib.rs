@@ -529,6 +529,10 @@ pub struct Settings {
     /// so that the end does not bulge over the start at the seam; 0 for
     /// none.
     pub seam_gap: f64,
+    /// The seam of every inner wall moves back along its loop by a line
+    /// width for each wall it lies inside the outer one, so that the seams
+    /// of the walls do not lie on top of each other.
+    pub staggered_inner_seams: bool,
     /// Scarf joint seam: which closed wall loops start low and rise to the
     /// height of their layer over `seam_slope_min_length` with the flow
     /// growing in proportion to the height above the layer below, and at
@@ -1297,6 +1301,7 @@ impl Default for Settings {
             seam_slope_start_height: 0.0,
             seam_slope_min_length: 20.0,
             seam_gap: 0.0,
+            staggered_inner_seams: false,
             seam_slope_steps: 10,
             seam_slope_inner_walls: false,
             scarf_joint_speed: 0.0,

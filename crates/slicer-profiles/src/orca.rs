@@ -317,6 +317,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Number,
     ),
     ("seam_gap", "seam_gap", Kind::Number),
+    ("staggered_inner_seams", "staggered_inner_seams", Kind::Flag),
     (
         "seam_position",
         "seam_position",

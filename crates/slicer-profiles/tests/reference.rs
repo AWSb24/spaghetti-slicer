@@ -116,6 +116,7 @@ fn settings_reference_is_current() {
                 | "firmware_retraction"
                 | "wipe_on_loops"
                 | "wipe_before_external_loop"
+                | "staggered_inner_seams"
                 | "support_remove_small_overhangs"
                 | "support_ironing"
                 | "retract_on_layer_change"

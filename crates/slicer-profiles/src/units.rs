@@ -71,6 +71,7 @@
     ("seam_slope_start_height", "mm"),
     ("seam_slope_min_length", "mm"),
     ("seam_gap", "mm"),
+    ("staggered_inner_seams", ""),
     ("seam_slope_steps", ""),
     ("seam_slope_inner_walls", ""),
     ("scarf_joint_speed", "mm/s"),
