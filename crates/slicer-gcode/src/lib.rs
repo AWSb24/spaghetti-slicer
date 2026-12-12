@@ -2265,11 +2265,42 @@ fn write_layer(
             Some(ramp) => w.extrude_ramped(&points, filament_per_mm, speed, path.kind, &ramp),
             None => w.extrude_all(&points, filament_per_mm, speed, path.kind),
         }
+        if own.wipe_on_loops
+            && let Some(inside) = inward(path, own.nozzle_diameter)
+        {
+            w.go(inside);
+        }
     }
     if let Some(o) = open {
         end_label(&mut w.out, settings, o);
     }
     Ok(())
+}
+
+/// Where a closed wall loop moves into the part at its end
+/// (`wipe_on_loops`): `by` mm from its start, along the bisector of its
+/// corner there. The part lies left of the way of every loop (outer
+/// contours run counterclockwise, holes clockwise).
+fn inward(path: &Path, by: f64) -> Option<Point> {
+    let wall = matches!(path.kind, PathKind::OuterWall | PathKind::InnerWall);
+    let points = &path.points;
+    if !wall || !path.closed || path.width.is_some() || points.len() < 3 {
+        return None;
+    }
+    let left = |a: Point, b: Point| {
+        let d = distance(a, b);
+        (d > 1e-9).then(|| [(a[1] - b[1]) / d, (b[0] - a[0]) / d])
+    };
+    let into = left(points[points.len() - 1], points[0])?;
+    let out = left(points[0], points[1])?;
+    let sum = [into[0] + out[0], into[1] + out[1]];
+    let length = sum[0].hypot(sum[1]);
+    (length > 1e-6).then(|| {
+        [
+            points[0][0] + by * sum[0] / length,
+            points[0][1] + by * sum[1] / length,
+        ]
+    })
 }
 
 /// The points `path` extrudes to from its first one: the rest of them, and
@@ -3511,6 +3542,58 @@ mod tests {
         assert!(plain.gcode.lines().any(|l| alone(&l)));
         assert!(!firmware.gcode.lines().any(|l| alone(&l)));
         assert!((firmware.stats.filament_length_mm - plain.stats.filament_length_mm).abs() < 1.0);
+    }
+
+    #[test]
+    fn wall_loops_end_with_a_move_into_the_part() {
+        let mesh = slicer_core::primitives::tube(10.0, 5.0, 2.0, 64);
+        let mut settings = Settings::default();
+        let toolpaths = slicer_fdm::generate(&mesh, &settings).unwrap();
+        let plain = write_gcode(&toolpaths, &settings).unwrap().gcode;
+        settings.wipe_on_loops = true;
+        let moved = write_gcode(&toolpaths, &settings).unwrap().gcode;
+        // The same G-code with one travel more after every wall loop.
+        let bare = |line: &str| {
+            (line.split_whitespace())
+                .filter(|w| !w.starts_with('F'))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let (a, b): (Vec<String>, Vec<String>) = (
+            plain.lines().map(bare).collect(),
+            moved.lines().map(bare).collect(),
+        );
+        let (mut i, mut added) = (0, Vec::new());
+        for line in &b {
+            // The settings at the end differ in the one setting.
+            if a.get(i) == Some(line) || line.starts_with("; wipe_on_loops") {
+                i += 1;
+            } else {
+                assert!(line.starts_with("G0 X"), "{line}");
+                added.push([word(line, 'X').unwrap(), word(line, 'Y').unwrap()]);
+            }
+        }
+        assert_eq!(i, a.len());
+        let loops = (toolpaths.layers.iter().flat_map(|l| &l.paths))
+            .filter(|p| p.closed && matches!(p.kind, PathKind::OuterWall | PathKind::InnerWall))
+            .count();
+        assert!(
+            added.len() >= loops - 2 && added.len() <= loops,
+            "{} {loops}",
+            added.len()
+        );
+        // Into the ring: never out of the tube nor into its hole.
+        let all = toolpaths.layers[1].paths.iter().flat_map(|p| &p.points);
+        let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in all {
+            low = [low[0].min(p[0]), low[1].min(p[1])];
+            high = [high[0].max(p[0]), high[1].max(p[1])];
+        }
+        let centre = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+        for p in added {
+            let r = distance(p, centre);
+            assert!((5.3..9.7).contains(&r), "{r}");
+        }
     }
 
     #[test]

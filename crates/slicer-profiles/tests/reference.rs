@@ -114,6 +114,7 @@ fn settings_reference_is_current() {
                 | "support_soluble"
                 | "support_on_build_plate_only"
                 | "firmware_retraction"
+                | "wipe_on_loops"
                 | "support_remove_small_overhangs"
                 | "support_ironing"
                 | "retract_on_layer_change"

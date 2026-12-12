@@ -1133,6 +1133,10 @@ pub struct Settings {
     /// Share of the retraction, in percent, pulled back in place before
     /// the wipe; the rest is pulled back on the way of the wipe.
     pub retract_before_wipe: f64,
+    /// At the end of every wall loop the nozzle moves a nozzle diameter
+    /// into the part before it travels on, so that what oozes stays
+    /// inside and the seam shows less.
+    pub wipe_on_loops: bool,
 
     // Custom G-code
     /// G-code inserted before the print. `{setting_name}` placeholders are
@@ -1433,6 +1437,7 @@ impl Default for Settings {
             wipe_distance: 0.0,
             wipe_speed: 0.0,
             retract_before_wipe: 0.0,
+            wipe_on_loops: false,
             start_gcode: "M140 S{bed_temp_first_layer}\nM104 S{nozzle_temp_first_layer}\nG28\nM190 S{bed_temp_first_layer}\nM109 S{nozzle_temp_first_layer}"
                 .to_owned(),
             end_gcode: "M104 S0\nM140 S0\nM107\nG91\nG1 Z10 F600\nG90\nM84".to_owned(),
