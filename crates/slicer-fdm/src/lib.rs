@@ -4263,7 +4263,11 @@ fn fixed_walls(
         };
         let (lines, regions) = centre_lines(polygon::difference(inside, &reached), width);
         let lines = match settings.wall_generator {
-            WallGenerator::Arachne => split_wide(lines, SPLIT_WIDTH * width),
+            WallGenerator::Arachne => split_wide(
+                lines,
+                SPLIT_WIDTH * width,
+                0.01 * settings.wall_transition_length * settings.nozzle_diameter,
+            ),
             WallGenerator::Classic => lines,
         };
         if k == 0 {
@@ -5779,16 +5783,47 @@ fn centre_lines(missed: Shapes, width: f64) -> (Vec<CentreLine>, Shapes) {
 
 /// Lines along the middle of narrow regions, with those wider than `most`
 /// each replaced by two lines half as wide, a quarter of its width to
-/// either side of it, so that together they cover the same.
-// ponytail: a piece just over `most` next to one just under it turns from
-// one line into two at once, without Arachne's gradual transition.
-fn split_wide(lines: Vec<CentreLine>, most: f64) -> Vec<CentreLine> {
+/// either side of it, so that together they cover the same. Where such a
+/// line goes on as a single line, the two part from it gradually, as in
+/// Arachne: over `transition` millimetres from the end they share with it
+/// they come apart from the middle.
+fn split_wide(lines: Vec<CentreLine>, most: f64, transition: f64) -> Vec<CentreLine> {
+    // The ends of the lines that stay single.
+    let single: Vec<Point> = (lines.iter())
+        .filter(|(points, _, width)| *width <= most && points.len() >= 2)
+        .flat_map(|(points, ..)| [points[0], points[points.len() - 1]])
+        .collect();
+    let joins = |p: Point| single.iter().any(|&q| distance(p, q) < 1e-6);
     let mut out = Vec::with_capacity(lines.len());
     for (points, closed, width) in lines {
         if width <= most || points.len() < 2 {
             out.push((points, closed, width));
             continue;
         }
+        // How far each point lies along the line from either end, for the
+        // ends that go on as a single line.
+        let n = points.len();
+        let mut along = vec![0.0; n];
+        for i in 1..n {
+            along[i] = along[i - 1] + distance(points[i - 1], points[i]);
+        }
+        let total = along[n - 1];
+        let (from_start, from_end) = match closed {
+            true => (false, false),
+            false => (joins(points[0]), joins(points[n - 1])),
+        };
+        let part = |i: usize| {
+            let mut f: f64 = 1.0;
+            if transition > 0.0 {
+                if from_start {
+                    f = f.min(along[i] / transition);
+                }
+                if from_end {
+                    f = f.min((total - along[i]) / transition);
+                }
+            }
+            f.clamp(0.0, 1.0)
+        };
         let n = points.len();
         // The direction across the line at every point: the mean of the
         // normals of the segments meeting there.
@@ -5819,8 +5854,11 @@ fn split_wide(lines: Vec<CentreLine>, most: f64) -> Vec<CentreLine> {
             .collect();
         for side in [1.0, -1.0] {
             let shift = side * width / 4.0;
-            let moved = (points.iter().zip(&across))
-                .map(|(p, a)| [p[0] + shift * a[0], p[1] + shift * a[1]])
+            let moved = (points.iter().zip(&across).enumerate())
+                .map(|(i, (p, a))| {
+                    let s = shift * part(i);
+                    [p[0] + s * a[0], p[1] + s * a[1]]
+                })
                 .collect();
             out.push((moved, closed, width / 2.0));
         }
@@ -6473,6 +6511,44 @@ mod tests {
         assert!((thin.z - 4.7).abs() < 1e-6, "{}", thin.z);
         // The layers stay in order.
         assert!(exact.windows(2).all(|w| w[0].z < w[1].z));
+    }
+
+    #[test]
+    fn arachne_lines_part_gradually() {
+        // A single line that goes on as one twice as wide: the two halves
+        // start in its middle and are a quarter of the width to either side
+        // after the transition length.
+        let line = |x0: f64, x1: f64| {
+            (0..=10)
+                .map(|i| [x0 + (x1 - x0) * i as f64 / 10.0, 0.0])
+                .collect()
+        };
+        let lines = vec![(line(0.0, 5.0), false, 0.5), (line(5.0, 10.0), false, 1.0)];
+        let split = split_wide(lines, 0.675, 1.2);
+        assert_eq!(split.len(), 3);
+        for (points, _, width) in &split[1..] {
+            assert!((width - 0.5).abs() < 1e-9);
+            assert!(points[0][1].abs() < 1e-9, "{:?}", points[0]);
+            for p in points.iter().filter(|p| p[0] >= 6.2 - 1e-9) {
+                assert!((p[1].abs() - 0.25).abs() < 1e-9, "{p:?}");
+            }
+            let middle = points
+                .iter()
+                .find(|p| (p[0] - 5.0).abs() > 1e-9 && p[0] < 6.2)
+                .unwrap();
+            assert!(
+                middle[1].abs() > 0.0 && middle[1].abs() < 0.25,
+                "{middle:?}"
+            );
+        }
+        // Without a transition they part at once.
+        let lines = vec![(line(0.0, 5.0), false, 0.5), (line(5.0, 10.0), false, 1.0)];
+        let split = split_wide(lines, 0.675, 0.0);
+        assert!(
+            split[1..]
+                .iter()
+                .all(|(p, ..)| (p[0][1].abs() - 0.25).abs() < 1e-9)
+        );
     }
 
     #[test]

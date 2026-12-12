@@ -65,6 +65,7 @@
     ("wall_loops", ""),
     ("wall_order", ""),
     ("wall_generator", ""),
+    ("wall_transition_length", "%"),
     ("seam_position", ""),
     ("seam_points", "mm"),
     ("seam_slope_type", ""),

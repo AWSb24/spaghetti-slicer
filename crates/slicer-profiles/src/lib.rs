@@ -519,6 +519,10 @@ pub struct Settings {
     pub wall_order: WallOrder,
     /// How narrow parts are filled: `classic` or `arachne`.
     pub wall_generator: WallGenerator,
+    /// With `wall_generator = arachne`, how long a line along the middle of
+    /// a narrow region takes to part into two where the region gets wide
+    /// enough for them, in percent of the nozzle diameter.
+    pub wall_transition_length: f64,
     /// Where the walls of a layer start and end.
     pub seam_position: SeamPosition,
     /// Seams set by hand: points on the bed as `X,Y` in mm (the coordinates
@@ -1327,6 +1331,7 @@ impl Default for Settings {
             wall_loops: 2,
             wall_order: WallOrder::InnerOuter,
             wall_generator: WallGenerator::Classic,
+            wall_transition_length: 100.0,
             seam_position: SeamPosition::Rear,
             seam_points: String::new(),
             seam_slope_type: SeamSlopeType::None,
@@ -2301,6 +2306,12 @@ impl Settings {
             ),
             ("infill_density", self.infill_density, 0.0, 100.0),
             ("infill_overlap", self.infill_overlap, 0.0, 50.0),
+            (
+                "wall_transition_length",
+                self.wall_transition_length,
+                0.0,
+                1000.0,
+            ),
             (
                 "infill_combination_max_layer_height",
                 self.infill_combination_max_layer_height,

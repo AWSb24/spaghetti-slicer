@@ -425,8 +425,13 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "raft_contact_distance",
         Kind::Number,
     ),
-    // ponytail: Arachne's own lengths and widths (min_bead_width,
-    // wall_transition_length, ...) are not taken.
+    // ponytail: Arachne's other lengths and widths (min_bead_width,
+    // min_feature_size, ...) are not taken.
+    (
+        "wall_transition_length",
+        "wall_transition_length",
+        Kind::Percent,
+    ),
     (
         "wall_generator",
         "wall_generator",
