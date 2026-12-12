@@ -62,6 +62,55 @@ fn slices_a_cube_and_reports_json() {
 }
 
 #[test]
+fn post_processing_programs_run_on_the_written_file() {
+    let dir = workdir("post");
+    let stl = dir.join("cube.stl");
+    fs::write(
+        &stl,
+        slicer_formats::write_stl_binary(&Mesh::cuboid(10.0, 10.0, 1.0)),
+    )
+    .unwrap();
+    // A program that appends the layer height, and one that fails.
+    let (good, bad) = if cfg!(windows) {
+        let good = dir.join("good.bat");
+        fs::write(&good, "@echo ; post %SLIC3R_LAYER_HEIGHT%>> \"%~1\"\r\n").unwrap();
+        let bad = dir.join("bad.bat");
+        fs::write(&bad, "@exit /b 3\r\n").unwrap();
+        (good, bad)
+    } else {
+        let good = dir.join("good.sh");
+        fs::write(
+            &good,
+            "#!/bin/sh\necho \"; post $SLIC3R_LAYER_HEIGHT\" >> \"$1\"\n",
+        )
+        .unwrap();
+        let bad = dir.join("bad.sh");
+        fs::write(&bad, "#!/bin/sh\nexit 3\n").unwrap();
+        #[cfg(unix)]
+        for script in [&good, &bad] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (good, bad)
+    };
+    let stl = stl.to_str().unwrap();
+    let out = run(&["slice", stl, "--post-process", good.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let gcode = fs::read_to_string(dir.join("cube.gcode")).unwrap();
+    assert_eq!(gcode.lines().last().unwrap().trim(), "; post 0.2");
+    let out = run(&[
+        "slice",
+        stl,
+        "--post-process",
+        bad.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(!out.status.success());
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert!(said.contains("post_process.failed"), "{said}");
+}
+
+#[test]
 fn config_file_and_overrides_are_applied() {
     let dir = workdir("config");
     let stl = dir.join("box.stl");

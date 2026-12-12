@@ -117,6 +117,16 @@ enum Command {
         /// Write one SVG preview per layer into this directory
         #[arg(long, value_name = "DIR")]
         svg: Option<PathBuf>,
+        /// Program to run on the written file (Orca's post_process): it gets
+        /// the absolute path of the file as its only argument and every
+        /// setting as an environment variable SLIC3R_<NAME> (such as
+        /// SLIC3R_LAYER_HEIGHT), and may change the file; a program that
+        /// fails stops with an error. On Windows a .bat, .cmd or .exe. May
+        /// be given several times; the programs run in that order, before
+        /// an upload. Only the command line runs programs, never a setting
+        /// or a project file
+        #[arg(long = "post-process", value_name = "PROGRAM")]
+        post_process: Vec<PathBuf>,
         /// Also upload the G-code to a printer, e.g. moonraker://host:7125
         /// or octoprint://host (moonraker+https:// and octoprint+https://
         /// for TLS)
@@ -304,6 +314,7 @@ fn main() -> ExitCode {
             project_settings,
             plate,
             svg,
+            post_process,
             send,
             printer,
             json,
@@ -327,7 +338,11 @@ fn main() -> ExitCode {
                             enforcers: &support_enforcer,
                             project: project_settings,
                         };
-                        slice(&input, output, placement, &stored, plate, svg, send)
+                        let extras = Extras {
+                            svg,
+                            post_process: &post_process,
+                        };
+                        slice(&input, output, placement, &stored, plate, extras, send)
                     }),
                 json,
                 print_summary,
@@ -875,15 +890,54 @@ fn read_models(
     Ok((settings, objects, placement))
 }
 
+/// What `slice` writes or runs besides the G-code.
+struct Extras<'a> {
+    /// Directory for one SVG preview per layer.
+    svg: Option<PathBuf>,
+    /// Programs run on the written file, in order.
+    post_process: &'a [PathBuf],
+}
+
+/// Runs every program of `programs` on the file `output`: its absolute path
+/// as the only argument and the settings as `SLIC3R_<NAME>` environment
+/// variables, as Orca Slicer and PrusaSlicer pass them.
+fn post_process(
+    programs: &[PathBuf],
+    output: &Path,
+    settings: &Settings,
+) -> Result<(), Diagnostic> {
+    let path = fs::canonicalize(output).map_err(|e| io_error("io.read", output, &e))?;
+    for program in programs {
+        let mut command = std::process::Command::new(program);
+        command.arg(&path);
+        for (key, value) in settings.placeholder_values() {
+            command.env(format!("SLIC3R_{}", key.to_uppercase()), value);
+        }
+        command.env("SLIC3R_PP_OUTPUT_NAME", &path);
+        let status = command
+            .status()
+            .map_err(|e| io_error("post_process.start", program, &e))?;
+        if !status.success() {
+            return Err(Diagnostic::error(
+                "post_process.failed",
+                format!("{} failed: {status}", program.display()),
+            )
+            .with("path", program.display()));
+        }
+    }
+    Ok(())
+}
+
 fn slice(
     inputs: &[PathBuf],
     output: Option<PathBuf>,
     placing: load::Placing,
     args: &SettingsArgs,
     plate: Option<u32>,
-    svg: Option<PathBuf>,
+    extras: Extras,
     printer: Option<(Target, bool)>,
 ) -> Result<serde_json::Value, Diagnostic> {
+    let svg = extras.svg;
     let mut warnings = Diagnostics::new();
     let names: Vec<load::Name> = inputs.iter().map(|input| file_name(input)).collect();
     let files = inputs
@@ -999,6 +1053,14 @@ fn slice(
         result.gcode.clone().into_bytes()
     };
     fs::write(&output, content).map_err(|e| io_error("io.write", &output, &e))?;
+    if !extras.post_process.is_empty() {
+        post_process(extras.post_process, &output, &settings)?;
+        // A printer gets what the programs made of the G-code.
+        if !container {
+            result.gcode =
+                fs::read_to_string(&output).map_err(|e| io_error("io.read", &output, &e))?;
+        }
+    }
 
     if let Some(dir) = &svg {
         fs::create_dir_all(dir).map_err(|e| io_error("io.write", dir, &e))?;
