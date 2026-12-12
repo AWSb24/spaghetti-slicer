@@ -22,6 +22,15 @@ pub const PLATE_THUMBNAIL_SIZE: u32 = 512;
 /// Size in pixels of [`PrintInfo::thumbnail_small`].
 pub const PLATE_THUMBNAIL_SMALL_SIZE: u32 = 128;
 
+/// The version of Bambu Studio whose description files these follow,
+/// in its own form, for the `X-BBL-Client-Version` of `slice_info.config`.
+/// The printers read from it what a file can do; an empty one leaves out
+/// the choice of AMS spools on the printer.
+// ponytail: the version of Bambu Studio's source the attributes were
+// taken from (bbs_3mf.cpp, AGPL-3.0); newer printer firmware may expect
+// more, which only a print on the printer shows.
+const BAMBU_STUDIO_VERSION: &str = "02.09.02.62";
+
 /// What the description files say about a print.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PrintInfo {
@@ -301,8 +310,8 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
                 .map(|id| format!(" tray_info_idx=\"{id}\""))
                 .unwrap_or_default();
             format!(
-                "    <filament id=\"{}\" type=\"{}\" color=\"{}\" used_m=\"{:.2}\" used_g=\"{:.2}\"{tray}/>\n",
-                f.id, f.kind, f.colour, f.used_m, f.used_g
+                "    <filament id=\"{}\"{tray} type=\"{}\" color=\"{}\" used_m=\"{:.2}\" used_g=\"{:.2}\" nozzle_diameter=\"{:.2}\" volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\"/>\n",
+                f.id, f.kind, f.colour, f.used_m, f.used_g, info.nozzle_diameter
             )
         })
         .collect();
@@ -338,8 +347,13 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
         .model_id()
         .map(|id| format!("    <metadata key=\"printer_model_id\" value=\"{id}\"/>\n"))
         .unwrap_or_default();
+    // Every filament up to the highest one prints with the one nozzle.
+    let filament_maps = vec!["1"; filament_columns(info)[0].len()].join(" ");
+    // As Bambu Studio writes them: one direct drive extruder (type 0) with a
+    // standard nozzle (volume type 0), no timelapse and no pauses. Objects
+    // are not listed and not labelled, so the printer cannot skip one.
     let slice_info = format!(
-        "{XML}<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n    <header_item key=\"X-BBL-Client-Version\" value=\"\"/>\n  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>\n{model_id}    <metadata key=\"nozzle_diameters\" value=\"{}\"/>\n    <metadata key=\"prediction\" value=\"{:.0}\"/>\n    <metadata key=\"weight\" value=\"{:.2}\"/>\n    <metadata key=\"outside\" value=\"false\"/>\n    <metadata key=\"support_used\" value=\"false\"/>\n{filaments}    <layer_filament_lists>\n{layer_lists}    </layer_filament_lists>\n  </plate>\n</config>\n",
+        "{XML}<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n    <header_item key=\"X-BBL-Client-Version\" value=\"{BAMBU_STUDIO_VERSION}\"/>\n  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>\n    <metadata key=\"extruder_type\" value=\"0\"/>\n    <metadata key=\"nozzle_volume_type\" value=\"0\"/>\n{model_id}    <metadata key=\"nozzle_diameters\" value=\"{}\"/>\n    <metadata key=\"timelapse_type\" value=\"0\"/>\n    <metadata key=\"prediction\" value=\"{:.0}\"/>\n    <metadata key=\"weight\" value=\"{:.2}\"/>\n    <metadata key=\"pause_count\" value=\"0\"/>\n    <metadata key=\"outside\" value=\"false\"/>\n    <metadata key=\"support_used\" value=\"false\"/>\n    <metadata key=\"label_object_enabled\" value=\"false\"/>\n    <metadata key=\"support_material_on_wipe_tower\" value=\"false\"/>\n    <metadata key=\"enable_filament_dynamic_map\" value=\"false\"/>\n    <metadata key=\"has_filament_switcher\" value=\"false\"/>\n    <metadata key=\"multi_nozzle_diameter_mode\" value=\"0\"/>\n    <metadata key=\"filament_maps\" value=\"{filament_maps}\"/>\n{filaments}    <layer_filament_lists>\n{layer_lists}    </layer_filament_lists>\n  </plate>\n</config>\n",
         info.nozzle_diameter, info.seconds, info.weight_g,
     );
     let project_settings = project_settings(info);
@@ -494,7 +508,7 @@ mod tests {
         assert!(info.contains("key=\"weight\" value=\"3.46\""), "{info}");
         assert!(info.contains("layer_ranges=\"0 99\""), "{info}");
         assert!(
-            info.contains("<filament id=\"1\" type=\"PLA\" color=\"#FFFFFF\" used_m=\"1.20\" used_g=\"3.46\" tray_info_idx=\"GFL99\"/>"),
+            info.contains("<filament id=\"1\" tray_info_idx=\"GFL99\" type=\"PLA\" color=\"#FFFFFF\" used_m=\"1.20\" used_g=\"3.46\" nozzle_diameter=\"0.40\" volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\"/>"),
             "{info}"
         );
         assert!(read("Metadata/model_settings.config").contains("Metadata/plate_1.gcode"));
@@ -529,7 +543,16 @@ mod tests {
             .unwrap()
             .read_to_string(&mut text)
             .unwrap();
-        assert!(text.contains("    <filament id=\"1\" type=\"PLA\" color=\"#FF8000\" used_m=\"1.50\" used_g=\"4.50\" tray_info_idx=\"GFL99\"/>\n    <filament id=\"3\" type=\"PETG\" color=\"#202020\" used_m=\"0.25\" used_g=\"0.75\" tray_info_idx=\"GFG99\"/>\n    <layer_filament_lists>"), "{text}");
+        let rest = "volume_type=\"Standard\" used_for_object=\"true\" used_for_support=\"false\"/>";
+        assert!(text.contains(&format!("    <filament id=\"1\" tray_info_idx=\"GFL99\" type=\"PLA\" color=\"#FF8000\" used_m=\"1.50\" used_g=\"4.50\" nozzle_diameter=\"0.00\" {rest}\n    <filament id=\"3\" tray_info_idx=\"GFG99\" type=\"PETG\" color=\"#202020\" used_m=\"0.25\" used_g=\"0.75\" nozzle_diameter=\"0.00\" {rest}\n    <layer_filament_lists>")), "{text}");
+        assert!(
+            text.contains("key=\"filament_maps\" value=\"1 1 1\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("key=\"X-BBL-Client-Version\" value=\"02.09.02.62\""),
+            "{text}"
+        );
         assert_eq!(text.matches("<filament ").count(), 2);
     }
 
@@ -574,7 +597,10 @@ mod tests {
             "{slice_info}"
         );
         // A kind without a known identifier gets none.
-        assert!(slice_info.contains("used_g=\"3.00\"/>"), "{slice_info}");
+        assert!(
+            slice_info.contains("<filament id=\"4\" type=\"TPU\""),
+            "{slice_info}"
+        );
         let settings = read("Metadata/project_settings.config");
         for line in [
             "\"printer_model\": \"Bambu Lab X1 Carbon\"",

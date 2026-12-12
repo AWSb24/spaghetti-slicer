@@ -108,11 +108,16 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "nozzle_temp_first_layer",
         Kind::Number,
     ),
-    ("hot_plate_temp", "bed_temp", Kind::Number),
+    // The bed temperatures of the plate in use; see `PLATES`.
     (
-        "hot_plate_temp_initial_layer",
-        "bed_temp_first_layer",
-        Kind::Number,
+        "curr_bed_type",
+        "bed_type",
+        Kind::Choice(&[
+            ("Cool Plate", "cool_plate"),
+            ("Engineering Plate", "eng_plate"),
+            ("High Temp Plate", "hot_plate"),
+            ("Textured PEI Plate", "textured_plate"),
+        ]),
     ),
     ("fan_max_speed", "fan_speed", Kind::Number),
     (
@@ -459,6 +464,21 @@ const OVERHANG_BANDS: &[&str] = &[
     "overhang_4_4_speed",
 ];
 
+/// The plates of Orca and Bambu Studio (`curr_bed_type`) and the settings
+/// that hold the bed temperature for each, after the first layer; with
+/// `_initial_layer` after it, on the first layer. Only those of the plate
+/// in use become `bed_temp` and `bed_temp_first_layer`; without a plate
+/// (a filament profile on its own) those of the High Temp Plate, the
+/// plate Bambu Lab printers come with.
+const PLATES: &[(&str, &str)] = &[
+    ("Cool Plate", "cool_plate_temp"),
+    ("Engineering Plate", "eng_plate_temp"),
+    ("High Temp Plate", "hot_plate_temp"),
+    ("Textured PEI Plate", "textured_plate_temp"),
+    ("Textured Cool Plate", "textured_cool_plate_temp"),
+    ("Supertack Plate", "supertack_plate_temp"),
+];
+
 /// Keys that describe the profile itself, not the print.
 const METADATA: &[&str] = &[
     "name",
@@ -683,7 +703,36 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                 .push((key.clone(), "ignored for Klipper, as in Orca".into()));
             continue;
         }
-        let Some((_, ours, kind)) = MAPPING.iter().find(|(orca, ..)| orca == key) else {
+        // Bed temperatures: those of the plate in use, see `PLATES`.
+        let plate = entries.get("curr_bed_type").and_then(text);
+        let in_use = (PLATES.iter())
+            .find(|(name, _)| Some(*name) == plate.as_deref())
+            .map_or("hot_plate_temp", |&(_, temp)| temp);
+        let plate_temp = PLATES.iter().find_map(|&(_, temp)| {
+            let first = key.strip_suffix("_initial_layer").unwrap_or(key);
+            (first == temp).then_some((temp, first.len() < key.len()))
+        });
+        let plate_mapping;
+        let mapping = match plate_temp {
+            Some((temp, _)) if temp != in_use => {
+                if text(value).is_some() {
+                    let reason = format!("for another plate than the one in use ({in_use})");
+                    import.skipped.push((key.clone(), reason));
+                }
+                continue;
+            }
+            Some((_, first_layer)) => {
+                let ours = if first_layer {
+                    "bed_temp_first_layer"
+                } else {
+                    "bed_temp"
+                };
+                plate_mapping = (key.as_str(), ours, Kind::Number);
+                Some(&plate_mapping)
+            }
+            None => MAPPING.iter().find(|(orca, ..)| orca == key),
+        };
+        let Some((_, ours, kind)) = mapping else {
             if text(value).is_some() {
                 import
                     .skipped
@@ -780,6 +829,37 @@ mod tests {
                 .iter()
                 .any(|(key, _)| key == "emit_machine_limits_to_gcode")
         );
+    }
+
+    #[test]
+    fn bed_temperatures_come_from_the_plate_in_use() {
+        let temps = r#""cool_plate_temp": ["35"], "cool_plate_temp_initial_layer": ["35"],
+            "hot_plate_temp": ["55"], "hot_plate_temp_initial_layer": ["60"],
+            "textured_plate_temp": ["65"], "textured_plate_temp_initial_layer": ["65"]"#;
+        let import = |plate: &str| {
+            let mut settings = Settings::default();
+            let json = format!("{{ {plate} {temps} }}");
+            let import = import_orca(&json, &mut settings).unwrap();
+            (settings, import)
+        };
+        let (cool, report) = import(r#""curr_bed_type": "Cool Plate","#);
+        assert_eq!((cool.bed_temp, cool.bed_temp_first_layer), (35.0, 35.0));
+        assert_eq!(cool.bed_type, crate::BedType::CoolPlate);
+        assert_eq!(report.skipped.len(), 4, "{:?}", report.skipped);
+        let (textured, _) = import(r#""curr_bed_type": "Textured PEI Plate","#);
+        assert_eq!(
+            (textured.bed_temp, textured.bed_type),
+            (65.0, crate::BedType::TexturedPlate)
+        );
+        // A filament profile alone: the High Temp Plate, the plate type unset.
+        let (alone, _) = import("");
+        assert_eq!((alone.bed_temp, alone.bed_temp_first_layer), (55.0, 60.0));
+        assert_eq!(alone.bed_type, crate::BedType::None);
+        // A plate without a counterpart keeps its temperatures all the same.
+        let (supertack, report) =
+            import(r#""curr_bed_type": "Supertack Plate", "supertack_plate_temp": ["40"],"#);
+        assert_eq!(supertack.bed_temp, 40.0);
+        assert!(report.skipped.iter().any(|(key, _)| key == "curr_bed_type"));
     }
 
     #[test]
