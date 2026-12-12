@@ -1074,6 +1074,10 @@ pub struct Settings {
     // Retraction
     /// Filament length pulled back before a travel move; 0 disables retraction.
     pub retraction_length: f64,
+    /// Filament pulled back before a change to another extruder, in
+    /// millimetres, and pushed forward again when the extruder prints next;
+    /// 0 takes `retraction_length`.
+    pub retraction_length_toolchange: f64,
     /// Speed of retraction and unretraction.
     pub retraction_speed: f64,
     /// Speed of pushing the filament forward again after a retraction; 0
@@ -1385,6 +1389,7 @@ impl Default for Settings {
             junction_deviation: 0.0,
             emit_machine_limits: false,
             retraction_length: 0.8,
+            retraction_length_toolchange: 0.0,
             retraction_speed: 35.0,
             deretraction_speed: 0.0,
             retract_restart_extra: 0.0,
@@ -2458,6 +2463,12 @@ impl Settings {
             ("minimum_cruise_ratio", self.minimum_cruise_ratio, 0.0, 0.99),
             ("junction_deviation", self.junction_deviation, 0.0, 1.0),
             ("retraction_length", self.retraction_length, 0.0, 20.0),
+            (
+                "retraction_length_toolchange",
+                self.retraction_length_toolchange,
+                0.0,
+                100.0,
+            ),
             ("retraction_speed", self.retraction_speed, 1.0, 200.0),
             ("deretraction_speed", self.deretraction_speed, 0.0, 200.0),
             (

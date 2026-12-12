@@ -2049,7 +2049,17 @@ fn write_layer(
             let next = path.extruder;
             if let Some(previous) = carry.selected {
                 filament_gcode(w, "filament_end_gcode", previous, context.values)?;
-                w.retract();
+                // Pulled back by the length for a change; pushed forward
+                // by as much when this extruder prints again.
+                let toolchange = settings.retraction_length_toolchange;
+                if toolchange > 0.0 && w.retracted[w.tool].is_none() {
+                    let usual = w.retraction.length;
+                    w.retraction.length = toolchange;
+                    w.retract();
+                    w.retraction.length = usual;
+                } else {
+                    w.retract();
+                }
                 let values = toolchange_values(context.values, previous, next);
                 let mut block = expand(&settings.toolchange_gcode, "toolchange_gcode", &values)?;
                 if !selects_tool(&settings.toolchange_gcode, "next_extruder") {
@@ -5656,6 +5666,48 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         settings.extruder_count = 1;
         settings.filament_end_gcode = "; {extrudr}".into();
         assert!(write_gcode(&toolpaths, &settings).is_err());
+    }
+
+    #[test]
+    fn tool_changes_retract_by_a_length_of_their_own() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.retraction_length_toolchange = 5.0;
+        let toolpaths = slicer_fdm::generate(&two_cubes(), &settings).unwrap();
+        let gcode = write_gcode(&toolpaths, &settings).unwrap().gcode;
+        let lines: Vec<&str> = gcode.lines().collect();
+        let e = |line: &str| -> Option<f64> {
+            let word = line.split_whitespace().find(|w| w.starts_with('E'))?;
+            word[1..].parse().ok()
+        };
+        // The last extrusion move before every tool selection pulls back
+        // 5 mm, and the tool pushes 5 mm forward when it prints again.
+        let changes: Vec<usize> = (lines.iter().enumerate())
+            .filter(|(_, l)| l.trim() == "T0" || l.trim() == "T1")
+            .map(|(i, _)| i)
+            .skip(1)
+            .collect();
+        assert!(changes.len() >= 2, "{changes:?}");
+        for &at in &changes {
+            let pulled = (lines[..at].iter().rev())
+                .filter(|l| l.starts_with("G1") && !l.contains('X') && !l.contains('Z'))
+                .find_map(|l| e(l))
+                .unwrap();
+            assert!((pulled + 5.0).abs() < 1e-9, "{pulled}");
+        }
+        let pushed = lines
+            .iter()
+            .filter(|l| l.starts_with("G1") && e(l) == Some(5.0))
+            .count();
+        assert!(pushed >= changes.len() - 1, "{pushed}");
+        // Without a length of its own, the usual retraction.
+        settings.retraction_length_toolchange = 0.0;
+        let gcode = write_gcode(&toolpaths, &settings).unwrap().gcode;
+        assert!(
+            !gcode
+                .lines()
+                .any(|l| l.starts_with("G1") && l.contains("E-5"))
+        );
     }
 
     #[test]

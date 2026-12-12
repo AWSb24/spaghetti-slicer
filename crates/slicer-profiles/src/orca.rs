@@ -64,6 +64,11 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("printable_height", "max_print_height", Kind::Number),
     ("nozzle_diameter", "nozzle_diameter", Kind::Number),
     ("retraction_length", "retraction_length", Kind::Number),
+    (
+        "retract_length_toolchange",
+        "retraction_length_toolchange",
+        Kind::Number,
+    ),
     ("retraction_speed", "retraction_speed", Kind::Number),
     ("z_hop", "z_hop", Kind::Number),
     ("retract_lift_above", "z_hop_above", Kind::Number),
