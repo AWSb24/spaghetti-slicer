@@ -94,6 +94,21 @@ impl Machine {
         })
     }
 
+    /// The printer part of Bambu Studio's profile names, such as `X1C` in
+    /// `Generic PLA @BBL X1C`; `None` for models not known here.
+    // ponytail: taken from the profile names of Bambu Studio's
+    // resources/profiles/BBL (AGPL-3.0); newer models need their own entry.
+    fn profile_suffix(&self) -> Option<&'static str> {
+        Some(match self.model.as_str() {
+            "Bambu Lab X1 Carbon" | "Bambu Lab X1" | "Bambu Lab P1S" => "X1C",
+            "Bambu Lab X1E" => "X1E",
+            "Bambu Lab P1P" => "P1P",
+            "Bambu Lab A1 mini" => "A1M",
+            "Bambu Lab A1" => "A1",
+            _ => return None,
+        })
+    }
+
     /// The name of the plate in the settings file, such as `Textured PEI
     /// Plate`; `None` for no or an unknown plate.
     fn plate_name(&self) -> Option<&'static str> {
@@ -482,6 +497,59 @@ fn project_settings(info: &PrintInfo) -> String {
     lines.push(format!("    \"filament_type\": {}", json_list(&kinds)));
     lines.push(format!("    \"filament_colour\": {}", json_list(&colours)));
     lines.push(format!("    \"filament_ids\": {}", json_list(&ids)));
+    // The printer, its one extruder and the filament profiles, as Bambu
+    // Studio names them. A container without these made the X1 Carbon
+    // ignore the filament changes of an AMS print; with the settings Bambu
+    // Studio wrote it changed (corpus/bambu-test, tests 4 and 7).
+    // ponytail: which of these keys the printer needs is not narrowed down;
+    // Bambu Studio writes some 640, these are those that name the printer,
+    // extruder and filaments.
+    let n = kinds.len();
+    let d = info.nozzle_diameter.to_string();
+    let profiles: Vec<String> = kinds
+        .iter()
+        .map(|kind| match (filament_id(kind), machine.profile_suffix()) {
+            (Some(_), Some(suffix)) => format!("Generic {kind} @BBL {suffix}"),
+            _ => String::new(),
+        })
+        .collect();
+    let numbers: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
+    let variant = "Direct Drive Standard";
+    for (key, list) in [
+        ("filament_settings_id", profiles),
+        ("filament_vendor", vec!["Generic".to_owned(); n]),
+        ("filament_self_index", numbers),
+        ("filament_extruder_variant", vec![variant.to_owned(); n]),
+        ("filament_nozzle_map", vec!["1".to_owned(); n]),
+    ] {
+        lines.push(format!("    \"{key}\": {}", json_list(&list)));
+    }
+    for (key, value) in [
+        ("physical_extruder_map", "0"),
+        ("extruder_type", "Direct Drive"),
+        ("extruder_variant_list", variant),
+        ("extruder_nozzle_count", "1"),
+        ("extruder_max_nozzle_count", "1"),
+        ("extruder_nozzle_diameter", &d),
+        ("extruder_nozzle_volume_type", "Standard"),
+        ("nozzle_volume_type", "Standard"),
+        ("default_nozzle_volume_type", "Standard"),
+        ("print_extruder_id", "1"),
+        ("print_extruder_variant", variant),
+        ("printer_extruder_id", "1"),
+        ("printer_extruder_variant", variant),
+    ] {
+        lines.push(format!("    \"{key}\": {}", json_list(&[value])));
+    }
+    lines.push("    \"master_extruder_id\": \"1\"".to_owned());
+    lines.push("    \"printer_technology\": \"FFF\"".to_owned());
+    if !machine.model.is_empty() {
+        lines.push(format!(
+            "    \"printer_settings_id\": \"{} {d} nozzle\"",
+            json_text(&machine.model)
+        ));
+        lines.push(format!("    \"printer_variant\": \"{d}\""));
+    }
     lines.push("    \"from\": \"project\"".to_owned());
     lines.push("    \"name\": \"project_settings\"".to_owned());
     lines.push(format!("    \"version\": \"{BAMBU_STUDIO_VERSION}\""));
@@ -713,6 +781,10 @@ mod tests {
             "\"filament_ids\": [\"GFL99\", \"GFL99\", \"GFL99\", \"\"]",
             "\"filament_map\": [\"1\", \"1\", \"1\", \"1\"]",
             "\"single_extruder_multi_material\": \"1\"",
+            "\"filament_settings_id\": [\"Generic PLA @BBL X1C\", \"Generic PLA @BBL X1C\", \"Generic PLA @BBL X1C\", \"\"]",
+            "\"filament_self_index\": [\"1\", \"2\", \"3\", \"4\"]",
+            "\"printer_settings_id\": \"Bambu Lab X1 Carbon 0.4 nozzle\"",
+            "\"extruder_variant_list\": [\"Direct Drive Standard\"]",
             "\"from\": \"project\"",
         ] {
             assert!(settings.contains(line), "{line} in {settings}");
