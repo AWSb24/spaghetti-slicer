@@ -223,6 +223,66 @@ impl Drop for SliceJob {
     }
 }
 
+/// Checks `request` as slicing it would, without making paths
+/// ([`slicer_fdm::check_plate`]): the warnings, such as repaired meshes, or
+/// the error that would stop the slice.
+pub fn check(request: &SliceRequest) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let mut diagnostics = Diagnostics::new();
+    slicer_fdm::check_plate(
+        &request.objects,
+        request.own.borrowed(),
+        slicer_fdm::Placement::AsGiven,
+        &request.settings,
+        &mut diagnostics,
+    )
+    .map_err(|error| error.diagnostic())?;
+    Ok(diagnostics.as_slice().to_vec())
+}
+
+/// A check of a plate running in the background, so that a large model
+/// does not hold up the window.
+#[derive(Debug)]
+pub struct CheckJob {
+    result: Receiver<Result<Vec<Diagnostic>, Diagnostic>>,
+}
+
+impl CheckJob {
+    /// Starts checking `request` in a thread of its own; `notify` is called
+    /// when the result is ready. `None` in the browser, which has no
+    /// threads: there the slice reports the same problems.
+    pub fn start(request: SliceRequest, notify: impl FnOnce() + Send + 'static) -> Option<Self> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (request, notify);
+            None
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (sender, result) = mpsc::channel();
+            std::thread::spawn(move || {
+                // The receiver is gone if the job was dropped; nobody waits
+                // then.
+                let _ = sender.send(check(&request));
+                notify();
+            });
+            Some(Self { result })
+        }
+    }
+
+    /// The result once the check has ended, `None` while it runs. A thread
+    /// that ended without a result gives the error `ui.check_failed`.
+    pub fn try_result(&self) -> Option<Result<Vec<Diagnostic>, Diagnostic>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Diagnostic::error(
+                "ui.check_failed",
+                "checking stopped unexpectedly",
+            ))),
+        }
+    }
+}
+
 /// Whether a file name asks for the `.gcode.3mf` container of Bambu Lab
 /// printers instead of plain G-code.
 pub fn is_gcode_3mf(name: &str) -> bool {
@@ -327,6 +387,31 @@ mod tests {
             settings: Settings::default(),
             own: PlateOwnSettings::default(),
         }
+    }
+
+    #[test]
+    fn checking_finds_what_slicing_would() {
+        assert!(check(&request()).is_ok());
+
+        let too_tall = SliceRequest {
+            objects: vec![Mesh::cuboid(10.0, 10.0, 300.0)],
+            ..request()
+        };
+        assert_eq!(check(&too_tall).unwrap_err().code, "slicing.too_large");
+        let sliced = slice(&too_tall, &AtomicBool::new(false), &Progress::new());
+        assert_eq!(sliced.err().unwrap().code, "slicing.too_large");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_check_runs_in_the_background() {
+        let (tx, rx) = mpsc::channel();
+        let job = CheckJob::start(request(), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert!(matches!(job.try_result(), Some(Ok(_))));
     }
 
     #[test]

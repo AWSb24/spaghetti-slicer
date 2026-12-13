@@ -18,7 +18,8 @@ use slicer_profiles::Settings;
 use slicer_ui::camera::CameraView;
 use slicer_ui::filaments;
 use slicer_ui::job::{
-    SliceJob, SliceRequest, SliceResult, encode_output, format_duration, with_output_extension,
+    CheckJob, SliceJob, SliceRequest, SliceResult, encode_output, format_duration,
+    with_output_extension,
 };
 use slicer_ui::plate::{
     Cut, HeightRange, Item, MeshTransform, Placement, Plate, SCALE_RANGE, VolumeKind, bed_center,
@@ -94,6 +95,25 @@ enum Tab {
     Preview,
     Device,
     Project,
+}
+
+/// Seconds a plate must stay unchanged before it is checked, so that
+/// dragging a model does not start a check in every frame.
+const CHECK_DELAY: f64 = 0.5;
+
+/// The check of the plate before slicing, for one state of the plate and
+/// its settings.
+struct PlateCheck {
+    serial: u64,
+    placements: Vec<Placement>,
+    settings: Settings,
+    /// When this state was first seen, in seconds of the window's clock.
+    since: f64,
+    /// Whether the check was started (in the browser it never runs).
+    started: bool,
+    job: Option<CheckJob>,
+    /// Warnings, or the error that would stop the slice.
+    outcome: Option<Result<Vec<Diagnostic>, Diagnostic>>,
 }
 
 /// A finished slice and what it was made from.
@@ -237,6 +257,9 @@ pub struct App {
     /// The settings to slice with, rebuilt every frame.
     current: Result<Settings, Diagnostic>,
     job: Option<SliceJob>,
+    /// The check of the plate before slicing, for its repair warnings and
+    /// for errors that would stop the slice.
+    check: Option<PlateCheck>,
     /// The plates still to slice after the running job, for "Slice all
     /// plates".
     queue: Vec<usize>,
@@ -334,6 +357,7 @@ impl App {
             base,
             overrides: String::new(),
             job: None,
+            check: None,
             queue: Vec::new(),
             sliced: None,
             project_path: None,
@@ -726,6 +750,83 @@ impl App {
         }
     }
 
+    /// Keeps the check of the plate up to date: starts it once the plate
+    /// has stayed unchanged for [`CHECK_DELAY`] and collects its result.
+    fn poll_check(&mut self, ctx: &egui::Context) {
+        let settings = match &self.current {
+            Ok(settings) if !self.plate.items.is_empty() && self.plate.check(settings).is_ok() => {
+                settings.clone()
+            }
+            _ => {
+                self.check = None;
+                return;
+            }
+        };
+        let now = ctx.input(|input| input.time);
+        let placements = self.plate.placements();
+        let serial = self.plate.serial;
+        let unchanged = self.check.as_ref().is_some_and(|check| {
+            check.serial == serial && check.placements == placements && check.settings == settings
+        });
+        if !unchanged {
+            self.check = Some(PlateCheck {
+                serial,
+                placements,
+                settings,
+                since: now,
+                started: false,
+                job: None,
+                outcome: None,
+            });
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(CHECK_DELAY));
+            return;
+        }
+        let due = self
+            .check
+            .as_ref()
+            .is_some_and(|check| !check.started && now - check.since >= CHECK_DELAY);
+        if due {
+            let request = self.plate.own_settings(&settings).map(|own| SliceRequest {
+                objects: self.plate.meshes(),
+                settings,
+                own,
+            });
+            let Some(check) = &mut self.check else {
+                return;
+            };
+            check.started = true;
+            match request {
+                Ok(request) => {
+                    let ctx = ctx.clone();
+                    check.job = CheckJob::start(request, move || ctx.request_repaint());
+                }
+                Err(error) => check.outcome = Some(Err(error)),
+            }
+        } else if let Some(check) = self.check.as_ref().filter(|check| !check.started) {
+            let remaining = (CHECK_DELAY - (now - check.since)).max(0.0);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        }
+        if let Some(check) = &mut self.check
+            && let Some(outcome) = check.job.as_ref().and_then(CheckJob::try_result)
+        {
+            check.outcome = Some(outcome);
+            check.job = None;
+        }
+    }
+
+    /// The result of the check, if it was made for the plate and settings
+    /// as they are now.
+    fn check_outcome(&self) -> Option<&Result<Vec<Diagnostic>, Diagnostic>> {
+        self.check
+            .as_ref()
+            .filter(|check| {
+                check.serial == self.plate.serial
+                    && check.placements == self.plate.placements()
+                    && self.current.as_ref() == Ok(&check.settings)
+            })
+            .and_then(|check| check.outcome.as_ref())
+    }
+
     /// Why slicing is not possible now, if it is not.
     fn slice_blocker(&self) -> Option<String> {
         let settings = match &self.current {
@@ -733,7 +834,13 @@ impl App {
             Err(error) if !self.plate.items.is_empty() => return Some(error.message.clone()),
             Err(_) => &self.base,
         };
-        self.plate.check(settings).err().map(|error| error.message)
+        if let Err(error) = self.plate.check(settings) {
+            return Some(error.message);
+        }
+        match self.check_outcome() {
+            Some(Err(error)) => Some(error.message.clone()),
+            _ => None,
+        }
     }
 
     fn start_slice(&mut self, ctx: &egui::Context) {
@@ -2342,6 +2449,18 @@ impl App {
             ui.add(
                 egui::Label::new(RichText::new(text).color(ui.visuals().warn_fg_color)).truncate(),
             );
+        } else if let Some(Ok(warnings)) = self.check_outcome()
+            && let Some(first) = warnings.first()
+        {
+            let mut text = first.message.clone();
+            if warnings.len() > 1 {
+                text.push_str(&format!(" (+{})", warnings.len() - 1));
+            }
+            let all: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();
+            ui.add(
+                egui::Label::new(RichText::new(text).color(ui.visuals().warn_fg_color)).truncate(),
+            )
+            .on_hover_text(all.join("\n"));
         }
     }
 
@@ -3596,6 +3715,7 @@ impl eframe::App for App {
         self.poll_job(&ctx);
         self.handle_dropped_files(&ctx);
         self.current = self.editor.build(&self.base, &self.common, &self.overrides);
+        self.poll_check(&ctx);
         self.shortcuts(&ctx);
 
         egui::Panel::top("top")
