@@ -76,6 +76,18 @@ pub struct Machine {
     /// Build plate as these files name it, such as `textured_plate`; empty
     /// for none.
     pub bed_type: String,
+    /// What the slots of the AMS hold, the first one first, as far as it is
+    /// known. The printer shows the slots a print does not use from these.
+    pub slots: Vec<Slot>,
+}
+
+/// The filament in a slot of the AMS.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Slot {
+    /// Kind, such as `PLA`.
+    pub kind: String,
+    /// Colour as `#RRGGBB`.
+    pub colour: String,
 }
 
 impl Machine {
@@ -448,17 +460,24 @@ fn duration(seconds: f64) -> String {
 }
 
 /// The filaments by number, counted from 1 up to the highest one used:
-/// kind, colour and identifier of each; numbers the print does not use
-/// repeat the first filament.
+/// kind, colour and identifier of each. A number the print does not use
+/// has what [`Machine::slots`] says is in its slot, or repeats the first
+/// filament.
 fn filament_columns(info: &PrintInfo) -> [Vec<String>; 3] {
     let list = info.filament_list();
     let highest = list.iter().map(|f| f.id).max().unwrap_or(1);
     let mut columns = [Vec::new(), Vec::new(), Vec::new()];
     for id in 1..=highest {
-        let f = list.iter().find(|f| f.id == id).unwrap_or(&list[0]);
-        columns[0].push(f.kind.clone());
-        columns[1].push(f.colour.clone());
-        columns[2].push(filament_id(&f.kind).unwrap_or_default().to_owned());
+        let used = list.iter().find(|f| f.id == id);
+        let slot = info.machine.slots.get(id as usize - 1);
+        let (kind, colour) = match (used, slot) {
+            (Some(f), _) => (&f.kind, &f.colour),
+            (None, Some(slot)) => (&slot.kind, &slot.colour),
+            (None, None) => (&list[0].kind, &list[0].colour),
+        };
+        columns[0].push(kind.clone());
+        columns[1].push(colour.clone());
+        columns[2].push(filament_id(kind).unwrap_or_default().to_owned());
     }
     columns
 }
@@ -746,6 +765,7 @@ mod tests {
                 model: "Bambu Lab X1 Carbon".to_owned(),
                 nozzle_type: "hardened_steel".to_owned(),
                 bed_type: "textured_plate".to_owned(),
+                slots: Vec::new(),
             },
             ..PrintInfo::default()
         };
@@ -789,6 +809,22 @@ mod tests {
         ] {
             assert!(settings.contains(line), "{line} in {settings}");
         }
+
+        // With what the other slots hold, those are named instead.
+        let slot = |kind: &str, colour: &str| Slot {
+            kind: kind.to_owned(),
+            colour: colour.to_owned(),
+        };
+        let mut info = info;
+        info.machine.slots = vec![
+            slot("PLA", "#000000"),
+            slot("PLA", "#808080"),
+            slot("PETG", "#00FF00"),
+        ];
+        let [kinds, colours, ids] = filament_columns(&info);
+        assert_eq!(kinds, ["PLA", "PLA", "PETG", "TPU"]);
+        assert_eq!(colours[1..3], ["#808080", "#00FF00"]);
+        assert_eq!(ids, ["GFL99", "GFL99", "GFG99", ""]);
         let plate = read("Metadata/plate_1.json");
         assert!(
             plate.starts_with("{\"bed_type\": \"textured_plate\""),

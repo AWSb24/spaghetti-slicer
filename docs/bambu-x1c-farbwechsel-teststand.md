@@ -25,9 +25,11 @@ nie committet werden.
 | 6 | `bambu-test-6-new-container-bambu-filament-list.gcode.3mf` | Test 4, nur Filamentliste in `slice_info.config` wie Referenz | nicht gedruckt, nicht nötig |
 | 7 | `bambu-test-7-new-container-bambu-project-settings.gcode.3mf` | Test 4, nur `Metadata/project_settings.config` aus der Referenz | **Farbwechsel ok** |
 | 8 | `bambu-test-8-new-container-bambu-rest.gcode.3mf` | Test 4 mit allem aus der Referenz außer G-Code und project_settings | nicht gedruckt, nicht nötig |
-| 9 | `bambu-test-9-new-container-printer-settings.gcode.3mf` | **neuer Writer** (siehe unten), G-Code bytegleich zu Test 4 | **noch offen – als Nächstes drucken** |
+| 9 | `bambu-test-9-new-container-printer-settings.gcode.3mf` | **neuer Writer** (siehe unten), G-Code bytegleich zu Test 4 | gestartet am 13.12.: **Filamentanzeige am Drucker falsch** (bei Test 7 ok); Farbwechsel noch offen |
+| 10 | `bambu-test-10-slot-colours.gcode.3mf` | wie Test 9, aber die unbenutzten Slots 2 und 3 mit ihren eingestellten Farben | **noch offen** |
+| 11 | `bambu-test-11-bambu-filament-ids.gcode.3mf` | Test 9, nur `filament_ids`, `filament_settings_id` und `filament_vendor` wie in Test 7 (von Hand geändert, nicht vom Writer) | **noch offen** |
 
-Die MD5 des G-Codes ist in Test 4, 5 und 9 identisch: `AE1E20AF035D2F5FE36C7D31311AC243`.
+Die MD5 des G-Codes ist in Test 4, 5, 9, 10 und 11 identisch: `AE1E20AF035D2F5FE36C7D31311AC243`.
 
 ## Erkenntnisse
 
@@ -61,12 +63,31 @@ Die MD5 des G-Codes ist in Test 4, 5 und 9 identisch: `AE1E20AF035D2F5FE36C7D313
   Bambu-Profilnamen, zum Beispiel `X1C` in `Generic PLA @BBL X1C`.
 - Der Test `container_names_printer_nozzle_plate_and_filaments` prüft die neuen Schlüssel.
 
+## Filamentanzeige (Test 9 → Test 10)
+
+- In `project_settings.config` von Test 9 standen für die unbenutzten Slots 2 und 3
+  Art, Farbe und ID des ersten Filaments (`#0A2989` statt `#808080`). Test 7 hatte
+  dort die Werte der Referenz, also Grau.
+- Der Writer nimmt für unbenutzte Slots jetzt `filament_colours` und
+  `filament_type` (`Machine::slots`).
+- Noch nicht bestätigt, dass das die falsche Anzeige erklärt. Weitere Unterschiede
+  zu Test 7: `filament_ids` `GFL99` statt `GFA00`, `filament_settings_id`
+  „Generic PLA“ statt „Bambu PLA Basic“, `filament_vendor`.
+- **Prüfen ohne zu drucken:** Druck starten, die Filamentzuordnung auf dem
+  Bildschirm ablesen, abbrechen. Festhalten: Farben, Namen und vor allem, welchem
+  AMS-Fach jedes Filament zugeordnet ist (Filament 4 muss auf A4 zeigen, sonst
+  lädt `T3` das falsche Fach).
+- In Slot 3 liegt PETG. Dafür beim Erzeugen
+  `-s "filament_type=PLA,PLA,PETG,PLA"` angeben (ändert den G-Code-Kopf).
+
 ## Nächste Schritte
 
-1. **Test 9 auf der X1C drucken**, mit AMS-Slot 1 und 4.
-2. **Wenn die Farbe wechselt:** Der Fix ist bestätigt. Die Zeile von Test 9 in
-   der Tabelle oben aktualisieren.
-3. **Wenn die Farbe nicht wechselt:** Die übrigen Schlüssel der Referenz weiter
+1. **Test 10 und 11 auf der X1C starten**, die Filamentzuordnung ablesen und
+   abbrechen (siehe „Filamentanzeige“).
+2. **Die Datei mit richtiger Anzeige drucken**, mit AMS-Slot 1 und 4.
+3. **Wenn die Farbe wechselt:** Der Farbwechsel-Fix ist bestätigt. Die Tabelle
+   oben aktualisieren.
+4. **Wenn die Farbe nicht wechselt:** Die übrigen Schlüssel der Referenz weiter
    eingrenzen. Dazu `project_settings.config` aus Test 7 in zwei Hälften teilen,
    jeweils zu unseren Schlüsseln hinzufügen und drucken. Erste Kandidaten:
    - `filament_ids` = `GFA00`
@@ -75,7 +96,7 @@ Die MD5 des G-Codes ist in Test 4, 5 und 9 identisch: `AE1E20AF035D2F5FE36C7D313
    - `flush_volumes_matrix`
    - `print_settings_id`
    - `filament_map` mit nur einem Eintrag `["1"]` wie in der Referenz
-4. Noch offen ist, wie der Druck gestartet wird: über Bambu Studio, die Handy-App
+5. Noch offen ist, wie der Druck gestartet wird: über Bambu Studio, die Handy-App
    oder direkt am Drucker. Das beeinflusst, wer den Container liest.
 
 ## Testdateien neu erzeugen

@@ -170,6 +170,14 @@ fn stored_text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
+/// A slot of the AMS as [`Job::save`] stores it.
+fn stored_slot(value: &Value) -> slicer_formats::Slot {
+    slicer_formats::Slot {
+        kind: stored_text(&value["kind"]),
+        colour: stored_text(&value["colour"]),
+    }
+}
+
 /// A filament as [`Job::save`] stores it; `None` if it cannot be read.
 fn stored_filament(value: &Value) -> Option<slicer_formats::Filament> {
     Some(slicer_formats::Filament {
@@ -324,6 +332,10 @@ impl Job {
                     "model": info.machine.model,
                     "nozzle_type": info.machine.nozzle_type,
                     "bed_type": info.machine.bed_type,
+                    "slots": info.machine.slots.iter().map(|slot| json!({
+                        "kind": slot.kind,
+                        "colour": slot.colour,
+                    })).collect::<Vec<_>>(),
                 },
             })
         });
@@ -385,6 +397,10 @@ impl Job {
                     model: stored_text(&info["machine"]["model"]),
                     nozzle_type: stored_text(&info["machine"]["nozzle_type"]),
                     bed_type: stored_text(&info["machine"]["bed_type"]),
+                    slots: info["machine"]["slots"]
+                        .as_array()
+                        .map(|list| list.iter().map(stored_slot).collect())
+                        .unwrap_or_default(),
                 },
             };
             (Some(Arc::new(gcode)), Some(info))

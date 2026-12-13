@@ -178,7 +178,8 @@ pub fn filaments(stats: &Stats, settings: &Settings) -> Vec<slicer_formats::Fila
 
 /// The printer of a print for the description files of a `.gcode.3mf`
 /// container ([`slicer_formats::PrintInfo::machine`]), from
-/// `printer_model`, `nozzle_type` and `bed_type`.
+/// `printer_model`, `nozzle_type`, `bed_type` and the filaments of
+/// `filament_colours` and `filament_type`.
 pub fn machine(settings: &Settings) -> slicer_formats::Machine {
     let values = settings.values();
     let named = |key: &str| {
@@ -188,10 +189,22 @@ pub fn machine(settings: &Settings) -> slicer_formats::Machine {
             .cloned()
             .unwrap_or_default()
     };
+    // The slots `filament_colours` names, each with its kind as in
+    // [`filaments`]. Settings are checked when they are read.
+    let types = settings.filament_types().unwrap_or_default();
+    let slots = (settings.filament_colours().unwrap_or_default())
+        .into_iter()
+        .enumerate()
+        .map(|(index, colour)| slicer_formats::Slot {
+            kind: types.get(index).copied().unwrap_or("PLA").to_owned(),
+            colour: slicer_profiles::colour_hex(colour),
+        })
+        .collect();
     slicer_formats::Machine {
         model: settings.printer_model.clone(),
         nozzle_type: named("nozzle_type"),
         bed_type: named("bed_type"),
+        slots,
     }
 }
 

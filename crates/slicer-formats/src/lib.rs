@@ -17,7 +17,7 @@ pub use svg::{SVG_HEIGHT, parse_svg, parse_svg_with_height};
 
 pub use bambu::{
     Filament, LayerFilaments, Machine, PLATE_THUMBNAIL_SIZE, PLATE_THUMBNAIL_SMALL_SIZE, PrintInfo,
-    layer_filament_ranges, write_gcode_3mf,
+    Slot, layer_filament_ranges, write_gcode_3mf,
 };
 pub use project::{
     MAX_FILE_BYTES, ProjectItem, ProjectObject, ProjectPackage, read_file, read_part, read_project,
