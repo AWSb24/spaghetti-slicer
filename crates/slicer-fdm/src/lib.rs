@@ -236,10 +236,8 @@ pub struct Path {
     pub extruder: u32,
     /// Object on the plate the path belongs to, counted from 0 in the order
     /// the objects were given; [`NO_OBJECT`] for skirt, brim, supports and
-    /// the prime tower. On a plate of several objects printed together it
-    /// is only worked out with `Settings::label_objects` or settings of
-    /// objects for the G-code writer ([`Toolpaths::object_settings`]) and
-    /// is [`NO_OBJECT`] for every path otherwise.
+    /// the prime tower, and for a path outside every object's part of its
+    /// layer.
     pub object: u32,
     /// Width of the extruded line in millimetres where it differs from the
     /// line width setting: lines along the middle of regions too narrow for
@@ -1893,14 +1891,7 @@ fn generate_together(
     if stopped() {
         return Err(FdmError::Cancelled);
     }
-    assign_objects(
-        &mut layers,
-        objects,
-        placement,
-        shift,
-        &cut_heights,
-        settings.label_objects || !object_settings.is_empty() || !range_settings.is_empty(),
-    );
+    assign_objects(&mut layers, objects, placement, shift, &cut_heights);
     // Every wall is split with the overhang speeds of its object and the
     // height range of its layer.
     let bands = |s: &Settings| (1..=4).any(|band| s.overhang_band_speed(band) > 0.0);
@@ -2163,11 +2154,10 @@ fn generate_together(
     })
 }
 
-/// Sets [`Path::object`] of every path that belongs to an object: with one
-/// object to it, with several and `several` (for `label_objects` or speeds
-/// of objects) to the object whose part of the layer the path starts in
-/// (see [`objects::regions`]), trying the other points of the path if the
-/// first lies in none.
+/// Sets [`Path::object`] of every path that belongs to an object: to the
+/// object whose part of the layer the path starts in (see
+/// [`objects::regions`]), trying the other points of the path if the first
+/// lies in none.
 // ponytail: objects whose outlines overlap are printed as one, and a path
 // running from one into the other belongs to the first one it starts in;
 // for speeds of objects every object is cut once more on its own.
@@ -2177,7 +2167,6 @@ fn assign_objects(
     placement: Placement,
     shift: Option<[f64; 3]>,
     cut_heights: &[f64],
-    several: bool,
 ) {
     let own = |path: &Path| {
         !matches!(
@@ -2195,9 +2184,6 @@ fn assign_objects(
                 path.object = 0;
             }
         }
-        return;
-    }
-    if !several {
         return;
     }
     let membership: Vec<usize> = (0..objects.len()).collect();

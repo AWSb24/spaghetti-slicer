@@ -522,6 +522,8 @@ impl<'a> Estimator<'a> {
                 speed: self.feed,
                 tool: self.tool,
                 kind: None,
+                layer: 0,
+                object: slicer_fdm::NO_OBJECT,
             });
         }
     }
@@ -933,6 +935,8 @@ mod tests {
             tool: 0,
             kind: None,
             accel: None,
+            layer: 0,
+            object: slicer_fdm::NO_OBJECT,
         };
         let (a, b) = (along([1.0, 0.0]), along([0.0, 1.0]));
         let square = machine.corner(&a, &b, [100.0; 2]);

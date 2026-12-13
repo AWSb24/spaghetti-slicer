@@ -75,6 +75,41 @@ pub struct Stats {
     /// file or to JSON.
     #[serde(skip)]
     pub layer_filaments: Vec<slicer_formats::LayerFilaments>,
+    /// Per layer, in the order of the layers of the toolpaths: the seconds
+    /// its moves take and the filament it uses. The times add up to the
+    /// sum of `times`, the filament to `filament_length_mm`; start and end
+    /// G-code, tool changes and heating belong to no layer. Not written to
+    /// the file or to JSON.
+    #[serde(skip)]
+    pub layer_stats: Vec<Usage>,
+    /// Per object of the plate ([`slicer_fdm::Path::object`]), by number,
+    /// then what belongs to no object (skirt, brim, supports, prime tower):
+    /// the time of its moves, including the travel to each of its paths,
+    /// and its filament. They add up like `layer_stats`. Not written to the
+    /// file or to JSON.
+    #[serde(skip)]
+    pub objects: Vec<ObjectUsage>,
+}
+
+/// The time and filament of one layer of a print.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Usage {
+    /// Estimated seconds of the moves.
+    pub print_time_s: f64,
+    /// Filament consumed, in millimetres of filament.
+    pub filament_length_mm: f64,
+    /// Filament consumed, in grams.
+    pub filament_weight_g: f64,
+}
+
+/// The time and filament of one object of a print.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ObjectUsage {
+    /// The object, counted from 0 in the order the objects were given;
+    /// `None` for what belongs to no object.
+    pub object: Option<u32>,
+    /// Its time and filament.
+    pub usage: Usage,
 }
 
 /// Whether a figure is 0, to leave it out of JSON.
@@ -262,6 +297,12 @@ pub enum GcodeError {
         /// One-based line within the custom G-code.
         line: usize,
     },
+    /// The G-code could not be written to the sink of
+    /// [`write_gcode_to`].
+    Write {
+        /// What the sink reported.
+        message: String,
+    },
 }
 
 impl fmt::Display for GcodeError {
@@ -281,6 +322,7 @@ impl fmt::Display for GcodeError {
                 write!(f, "{setting}, line {line}: '{{' without matching '}}'")
             }
             Self::Cancelled => write!(f, "slicing was cancelled"),
+            Self::Write { message } => write!(f, "the G-code could not be written: {message}"),
         }
     }
 }
@@ -293,6 +335,7 @@ impl slicer_core::Diagnose for GcodeError {
             Self::UnknownPlaceholder { .. } => "gcode.unknown_placeholder",
             Self::UnclosedPlaceholder { .. } => "gcode.unclosed_placeholder",
             Self::Cancelled => "slicing.cancelled",
+            Self::Write { .. } => "gcode.write_failed",
         }
     }
 
@@ -312,6 +355,7 @@ impl slicer_core::Diagnose for GcodeError {
                 ("line", line.to_string()),
             ],
             Self::Cancelled => Vec::new(),
+            Self::Write { message } => vec![("message", message.clone())],
         }
     }
 }
@@ -438,6 +482,11 @@ struct Move {
     /// Acceleration the G-code set for the move in mm/s², if it set one
     /// (see [`path_acceleration`]).
     accel: Option<f64>,
+    /// Number of the layer being written, for [`Stats::layer_stats`].
+    layer: usize,
+    /// Object of the path being written or travelled to, for
+    /// [`Stats::objects`].
+    object: u32,
 }
 
 /// How the printer takes corners, for the time estimate.
@@ -1015,6 +1064,11 @@ struct Writer<'a> {
     /// The paths written: layer and path number, where their G-code
     /// starts and ends in `out` and what they print with.
     paths: Vec<(usize, usize, usize, usize, PathPreview)>,
+    /// The layer and object being written (see [`Move`]).
+    layer: usize,
+    object: u32,
+    /// Filament pushed through for each object so far, in millimetres.
+    object_filament: BTreeMap<u32, f64>,
 }
 
 /// G-code the writer writes between its moves that the estimate reads.
@@ -1167,6 +1221,9 @@ impl<'a> Writer<'a> {
             machines: Vec::new(),
             custom_accel: self.custom_accel,
             paths: Vec::new(),
+            layer: self.layer,
+            object: self.object,
+            object_filament: BTreeMap::new(),
         }
     }
 
@@ -1276,7 +1333,7 @@ impl<'a> Writer<'a> {
                 let _ = writeln!(self.out, "G1{e}{f}");
             }
             self.retracted[self.tool] = Some(r);
-            self.filament[self.tool] -= r.length;
+            self.use_filament(-r.length);
             self.record([0.0, 0.0, 0.0, -1.0], r.length, r.speed, None);
         }
     }
@@ -1298,7 +1355,7 @@ impl<'a> Writer<'a> {
                 let e = self.e_word(amount);
                 let _ = writeln!(self.out, "G1{e}{f}");
             }
-            self.filament[self.tool] += amount;
+            self.use_filament(amount);
             self.record([0.0, 0.0, 0.0, 1.0], amount, r.restart_speed, None);
         }
     }
@@ -1314,6 +1371,13 @@ impl<'a> Writer<'a> {
         self.tool = tool;
     }
 
+    /// Counts `amount` mm of filament pushed through (pulled back if
+    /// negative) by the selected extruder for the object being written.
+    fn use_filament(&mut self, amount: f64) {
+        self.filament[self.tool] += amount;
+        *self.object_filament.entry(self.object).or_default() += amount;
+    }
+
     /// Records a move of `length` mm at `speed` for the time estimate; `axes`
     /// says how far X, Y, Z and the filament go per mm of it.
     fn record(&mut self, axes: [f64; 4], length: f64, speed: f64, kind: Option<PathKind>) {
@@ -1326,6 +1390,8 @@ impl<'a> Writer<'a> {
                 tool: self.tool,
                 kind,
                 accel: self.writer_accel(),
+                layer: self.layer,
+                object: self.object,
             });
         }
     }
@@ -1461,7 +1527,7 @@ impl<'a> Writer<'a> {
 
     /// Counts `e` mm of filament extruded for a line of `kind`.
     fn count(&mut self, e: f64, kind: PathKind) {
-        self.filament[self.tool] += e;
+        self.use_filament(e);
         if kind == PathKind::PrimeTower {
             self.tower += e;
         }
@@ -1824,7 +1890,7 @@ impl<'a> Writer<'a> {
             from = to;
         }
         self.retracted[self.tool] = Some(self.retraction);
-        self.filament[self.tool] -= length;
+        self.use_filament(-length);
         self.position = Some(from);
         self.trail.clear();
     }
@@ -2264,6 +2330,7 @@ fn write_layer(
             carry.selected = Some(next);
             w.select(next as usize);
         }
+        w.object = path.object;
         let object = Some(path.object).filter(|&o| o != NO_OBJECT);
         if settings.label_objects && object != open {
             if let Some(o) = open {
@@ -3184,12 +3251,87 @@ pub fn write_gcode_mapped(
     write(toolpaths, settings, progress, Some(stop))
 }
 
+/// Like [`write_gcode_mapped`], writing the G-code to `sink` instead of
+/// returning it: the same bytes, without a second copy of the whole file
+/// in memory.
+///
+/// # Errors
+///
+/// Those of [`write_gcode_mapped`], and [`GcodeError::Write`]
+/// (`gcode.write_failed`) when `sink` fails.
+// ponytail: the moves of the layers are still kept as text until the
+// header, which needs the statistics of all of them, is written; the
+// sink saves the copy that joins header and moves. Streaming the layers
+// as they come needs a header written after them or room left for it.
+pub fn write_gcode_to(
+    toolpaths: &Toolpaths,
+    settings: &Settings,
+    stop: &AtomicBool,
+    progress: &Progress,
+    sink: &mut dyn std::io::Write,
+) -> Result<(Stats, GcodeMap), GcodeError> {
+    let (parts, map) = write_parts(toolpaths, settings, progress, Some(stop))?;
+    let failed = |e: std::io::Error| GcodeError::Write {
+        message: e.to_string(),
+    };
+    for part in [&parts.head, &parts.body, &parts.tail] {
+        sink.write_all(part.as_bytes()).map_err(failed)?;
+    }
+    sink.flush().map_err(failed)?;
+    Ok((parts.stats, map))
+}
+
+/// Like [`write_gcode_mapped`] for a preview: the statistics and where
+/// every path would be in the G-code and what it prints with, without
+/// keeping the G-code.
+///
+/// # Errors
+///
+/// Those of [`write_gcode_mapped`].
+pub fn preview_gcode(
+    toolpaths: &Toolpaths,
+    settings: &Settings,
+    stop: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Stats, GcodeMap), GcodeError> {
+    write_parts(toolpaths, settings, progress, Some(stop)).map(|(parts, map)| (parts.stats, map))
+}
+
+/// A G-code file in three parts: the header with the statistics, the moves
+/// and the list of settings at the end.
+struct Parts {
+    head: String,
+    body: String,
+    tail: String,
+    stats: Stats,
+}
+
 fn write(
     toolpaths: &Toolpaths,
     settings: &Settings,
     progress: &Progress,
     stop: Option<&AtomicBool>,
 ) -> Result<(Output, GcodeMap), GcodeError> {
+    let (parts, map) = write_parts(toolpaths, settings, progress, stop)?;
+    let Parts {
+        mut head,
+        body,
+        tail,
+        stats,
+    } = parts;
+    head.reserve(body.len() + tail.len());
+    head.push_str(&body);
+    drop(body);
+    head.push_str(&tail);
+    Ok((Output { gcode: head, stats }, map))
+}
+
+fn write_parts(
+    toolpaths: &Toolpaths,
+    settings: &Settings,
+    progress: &Progress,
+    stop: Option<&AtomicBool>,
+) -> Result<(Parts, GcodeMap), GcodeError> {
     // One part per layer and one for the time estimate.
     progress.start(Step::Gcode, toolpaths.layers.len() + 1);
     let values = settings.placeholder_values();
@@ -3241,6 +3383,9 @@ fn write(
         machines: Vec::new(),
         custom_accel: false,
         paths: Vec::new(),
+        layer: 0,
+        object: NO_OBJECT,
+        object_filament: BTreeMap::new(),
     };
     if settings.emit_machine_limits {
         w.out.push_str(&machine_limits(settings));
@@ -3306,6 +3451,7 @@ fn write(
     // the speed and fan of a first layer again.
     let mut index = 0;
     let mut below = f64::NEG_INFINITY;
+    let mut layer_filament = Vec::with_capacity(toolpaths.layers.len());
     for (number, layer) in toolpaths.layers.iter().enumerate() {
         if layer.z <= below + 1e-9 {
             index = 0;
@@ -3313,12 +3459,16 @@ fn write(
         below = layer.z;
         carry.number = number;
         context.check()?;
+        w.layer = number;
+        let before: f64 = w.filament.iter().sum();
         let (slow, time) = slowdown(&w, carry, layer, index, &context)?;
         write_layer(&mut w, &mut carry, layer, index, &context, (slow, time))?;
+        layer_filament.push(w.filament.iter().sum::<f64>() - before);
         progress.advance();
         index += 1;
     }
     context.check()?;
+    let after_layers: f64 = w.filament.iter().sum();
     let last = carry.selected.unwrap_or(initial);
     filament_gcode(&mut w, "filament_end_gcode", last, &values)?;
     w.retract();
@@ -3397,6 +3547,47 @@ fn write(
     );
     let total: f64 = used.iter().sum();
     let moving: f64 = times.iter().sum();
+    // What the last layer left pulled back is not consumed: given back to
+    // the last layer and object.
+    if let Some(last) = layer_filament.last_mut() {
+        *last += total - after_layers;
+    }
+    let given_back = total - w.filament.iter().sum::<f64>();
+    *w.object_filament.entry(w.object).or_default() += given_back;
+    let usage = |time: f64, length: f64| Usage {
+        print_time_s: time,
+        filament_length_mm: length,
+        filament_weight_g: volume(length) * settings.filament_density,
+    };
+    let mut layer_times = vec![0.0; layer_filament.len()];
+    let mut object_times: BTreeMap<u32, f64> = BTreeMap::new();
+    for (m, &time) in w.moves.iter().zip(&times) {
+        if let Some(sum) = layer_times.get_mut(m.layer) {
+            *sum += time;
+        }
+        *object_times.entry(m.object).or_default() += time;
+    }
+    let layer_stats = (layer_times.iter().zip(&layer_filament))
+        .map(|(&time, &length)| usage(time, length))
+        .collect();
+    let mut objects: BTreeMap<u32, ObjectUsage> = BTreeMap::new();
+    for (&object, &time) in &object_times {
+        objects
+            .entry(object)
+            .or_insert(ObjectUsage {
+                object: Some(object).filter(|&o| o != NO_OBJECT),
+                usage: usage(0.0, 0.0),
+            })
+            .usage
+            .print_time_s = time;
+    }
+    for (&object, &length) in &w.object_filament {
+        let entry = objects.entry(object).or_insert(ObjectUsage {
+            object: Some(object).filter(|&o| o != NO_OBJECT),
+            usage: usage(0.0, 0.0),
+        });
+        entry.usage = usage(entry.usage.print_time_s, length);
+    }
     let stats = Stats {
         layers: toolpaths.layers.len(),
         filament_length_mm: total,
@@ -3411,6 +3602,8 @@ fn write(
         flush_weight_g: volume(w.tower) * settings.filament_density,
         times: by_kind,
         layer_filaments,
+        layer_stats,
+        objects: objects.into_values().collect(),
     };
 
     let flavor = match settings.flavor {
@@ -3473,13 +3666,18 @@ fn write(
     let map = GcodeMap {
         paths: lines_of(&w.paths, &w.out, 1 + gcode.matches('\n').count()),
     };
-    gcode.push_str(&w.out);
-    gcode.push_str("; settings\n");
+    let mut tail = String::from("; settings\n");
     for (key, value) in settings.placeholder_values() {
-        let _ = writeln!(gcode, "; {key} = {value}");
+        let _ = writeln!(tail, "; {key} = {value}");
     }
     progress.finish();
-    Ok((Output { gcode, stats }, map))
+    let parts = Parts {
+        head: gcode,
+        body: w.out,
+        tail,
+        stats,
+    };
+    Ok((parts, map))
 }
 
 /// The paths the writer recorded with their lines: where `out` starts at
@@ -3515,6 +3713,39 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
     use super::*;
     use slicer_core::Mesh;
+
+    #[test]
+    fn a_sink_gets_the_same_gcode_and_a_preview_the_same_map() {
+        let settings = Settings {
+            file_start_gcode: "; time {print_time_total_sec}".to_owned(),
+            ..Settings::default()
+        };
+        let toolpaths = slicer_fdm::generate(&Mesh::cuboid(20.0, 20.0, 2.0), &settings).unwrap();
+        let go = AtomicBool::new(false);
+        let (output, map) =
+            write_gcode_mapped(&toolpaths, &settings, &go, &Progress::new()).unwrap();
+        let mut sink = Vec::new();
+        let (stats, streamed_map) =
+            write_gcode_to(&toolpaths, &settings, &go, &Progress::new(), &mut sink).unwrap();
+        assert_eq!(sink, output.gcode.as_bytes());
+        assert_eq!((stats, streamed_map), (output.stats.clone(), map.clone()));
+        let preview = preview_gcode(&toolpaths, &settings, &go, &Progress::new()).unwrap();
+        assert_eq!(preview, (output.stats, map));
+        // A sink that fails says so.
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk full"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let error = write_gcode_to(&toolpaths, &settings, &go, &Progress::new(), &mut Full);
+        let error = error.unwrap_err();
+        assert_eq!(slicer_core::Diagnose::code(&error), "gcode.write_failed");
+        assert!(error.to_string().contains("disk full"));
+    }
 
     #[test]
     fn writing_gives_up_once_the_stop_flag_is_set() {
@@ -5242,6 +5473,8 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             tool: 0,
             kind: None,
             accel: None,
+            layer: 0,
+            object: NO_OBJECT,
         };
         let machine = Machine::of(&Settings::default());
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
@@ -5291,6 +5524,8 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             tool: 0,
             kind,
             accel: None,
+            layer: 0,
+            object: NO_OBJECT,
         }
     }
 
@@ -6799,6 +7034,43 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             .filter(|l| !l.starts_with(';') && !l.starts_with("EXCLUDE_OBJECT"))
             .filter(|l| !l.starts_with("M486"))
             .collect()
+    }
+
+    #[test]
+    fn layers_and_objects_add_up_to_the_print() {
+        let settings = Settings {
+            skirt_loops: 1,
+            ..Settings::default()
+        };
+        // The second cube is twice as high and so takes longer and more
+        // filament.
+        let stats = cubes(&[2.0, 4.0], 10.0, &settings).stats;
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6 * b.max(1.0);
+        let moving: f64 = stats.times.iter().map(|(_, t)| t).sum();
+        assert_eq!(stats.layer_stats.len(), stats.layers);
+        for parts in [
+            stats.layer_stats.clone(),
+            stats.objects.iter().map(|o| o.usage).collect(),
+        ] {
+            let time: f64 = parts.iter().map(|p| p.print_time_s).sum();
+            let length: f64 = parts.iter().map(|p| p.filament_length_mm).sum();
+            let weight: f64 = parts.iter().map(|p| p.filament_weight_g).sum();
+            assert!(close(time, moving), "{time} {moving}");
+            assert!(close(length, stats.filament_length_mm), "{length}");
+            assert!(close(weight, stats.filament_weight_g), "{weight}");
+        }
+        let numbers: Vec<Option<u32>> = stats.objects.iter().map(|o| o.object).collect();
+        assert_eq!(numbers, [Some(0), Some(1), None]);
+        let [low, high] = [0, 1].map(|k| stats.objects[k].usage);
+        // Top and bottom layers are the same for both.
+        let ratio = high.filament_length_mm / low.filament_length_mm;
+        assert!((1.2..2.4).contains(&ratio), "{ratio}");
+        let ratio = high.print_time_s / low.print_time_s;
+        assert!((1.2..2.4).contains(&ratio), "{ratio}");
+        // Above the low cube only the high one prints.
+        let top = stats.layer_stats.last().unwrap();
+        let first = stats.layer_stats[0];
+        assert!(top.filament_length_mm < first.filament_length_mm);
     }
 
     #[test]

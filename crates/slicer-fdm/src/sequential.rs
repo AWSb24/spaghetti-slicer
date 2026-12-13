@@ -236,14 +236,6 @@ mod tests {
         let objects = [cube(0.0, 1.0), cube(20.0, 1.0)];
         let mut settings = Settings::default();
         let together = plate(&objects, &settings).unwrap();
-        let all = |t: &Toolpaths| -> Vec<u32> {
-            t.layers
-                .iter()
-                .flat_map(|l| &l.paths)
-                .map(|p| p.object)
-                .collect()
-        };
-        assert!(all(&together).iter().all(|&o| o == NO_OBJECT));
         settings.label_objects = true;
         let labelled = plate(&objects, &settings).unwrap();
         for layer in &labelled.layers {
@@ -257,12 +249,7 @@ mod tests {
                 assert_eq!(path.object, expected, "{:?}", path.kind);
             }
         }
-        // Only the objects differ.
-        let mut cleared = labelled.clone();
-        for path in cleared.layers.iter_mut().flat_map(|l| &mut l.paths) {
-            path.object = NO_OBJECT;
-        }
-        assert_eq!(cleared, together);
+        assert_eq!(labelled, together);
         // One object on its own knows it without being asked.
         let single = plate(&objects[..1], &Settings::default()).unwrap();
         assert!(single.layers[0].paths.iter().any(|p| p.object == 0));

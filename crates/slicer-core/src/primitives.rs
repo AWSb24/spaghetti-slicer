@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
+use crate::boolean::{crosses, ear_clip};
 use crate::mesh::Mesh;
-use crate::polygon::Point;
+use crate::polygon::{Point, Shape, Shapes, signed_area};
 
 /// Assembles a mesh from triangles given by coordinates, merging identical
 /// vertices and dropping degenerate triangles.
@@ -105,6 +106,105 @@ pub fn extrude(
         builder.triangle(top, at(i, rings), at(i + 1, rings));
     }
     builder.mesh
+}
+
+/// Extrudes flat shapes (an outer contour and its holes each, as the
+/// operations of [`crate::polygon`] give them) from z 0 to `height`: a
+/// closed mesh with flat caps.
+pub fn extrude_shapes(shapes: &Shapes, height: f64) -> Mesh {
+    let mut builder = Builder::default();
+    for shape in shapes {
+        let (points, triangles) = triangulate_shape(shape);
+        let at = |i: usize, z: f64| [points[i][0], points[i][1], z];
+        for [a, b, c] in triangles {
+            builder.triangle(at(a, height), at(b, height), at(c, height));
+            builder.triangle(at(a, 0.0), at(c, 0.0), at(b, 0.0));
+        }
+        for (k, contour) in shape.iter().enumerate() {
+            let n = contour.len();
+            // The outer contour counter-clockwise, holes clockwise: the
+            // walls then face away from the solid.
+            let reversed = (signed_area(contour) > 0.0) != (k == 0);
+            for i in 0..n {
+                let (mut p, mut q) = (contour[i], contour[(i + 1) % n]);
+                if reversed {
+                    (p, q) = (q, p);
+                }
+                builder.quad(
+                    [p[0], p[1], 0.0],
+                    [q[0], q[1], 0.0],
+                    [q[0], q[1], height],
+                    [p[0], p[1], height],
+                );
+            }
+        }
+    }
+    builder.mesh
+}
+
+/// The points of `shape` (outer contour first, then its holes) and
+/// counter-clockwise triangles covering it. Every hole, from the one
+/// reaching furthest in x on, is joined to the outer ring by an edge from
+/// its point furthest in x to the nearest point of the ring that crosses no
+/// side; the ring with its holes is then cut into ears.
+fn triangulate_shape(shape: &Shape) -> (Vec<Point>, Vec<[usize; 3]>) {
+    let mut points: Vec<Point> = Vec::new();
+    let mut rings: Vec<Vec<usize>> = Vec::new();
+    for (k, contour) in shape.iter().enumerate() {
+        let start = points.len();
+        points.extend(contour);
+        let mut ring: Vec<usize> = (start..points.len()).collect();
+        if (signed_area(contour) > 0.0) != (k == 0) {
+            ring.reverse();
+        }
+        rings.push(ring);
+    }
+    if rings.is_empty() {
+        return (points, Vec::new());
+    }
+    let mut ring = rings.remove(0);
+    let reach = |hole: &Vec<usize>| hole.iter().map(|&i| points[i][0]).fold(f64::MIN, f64::max);
+    rings.sort_by(|a, b| reach(b).total_cmp(&reach(a)));
+    for (number, hole) in rings.iter().enumerate() {
+        let Some(at) =
+            (0..hole.len()).max_by(|&a, &b| points[hole[a]][0].total_cmp(&points[hole[b]][0]))
+        else {
+            continue;
+        };
+        let h = hole[at];
+        let distance = |i: usize| {
+            let d = [points[i][0] - points[h][0], points[i][1] - points[h][1]];
+            d[0] * d[0] + d[1] * d[1]
+        };
+        let mut order: Vec<usize> = (0..ring.len()).collect();
+        order.sort_by(|&a, &b| distance(ring[a]).total_cmp(&distance(ring[b])));
+        // The sides of the ring and of the holes still to join.
+        let sides: Vec<(usize, usize)> = (0..ring.len())
+            .map(|i| (ring[i], ring[(i + 1) % ring.len()]))
+            .chain(
+                rings[number..]
+                    .iter()
+                    .flat_map(|r| (0..r.len()).map(move |i| (r[i], r[(i + 1) % r.len()]))),
+            )
+            .collect();
+        let free = |v: usize| {
+            sides.iter().all(|&(a, b)| {
+                [a, b].contains(&v)
+                    || [a, b].contains(&h)
+                    || !crosses(points[h], points[v], points[a], points[b])
+            })
+        };
+        let Some(&j) = order.iter().find(|&&j| free(ring[j])).or(order.first()) else {
+            continue;
+        };
+        let mut joined: Vec<usize> = ring[..=j].to_vec();
+        joined.extend((0..=hole.len()).map(|i| hole[(at + i) % hole.len()]));
+        joined.push(ring[j]);
+        joined.extend(&ring[j + 1..]);
+        ring = joined;
+    }
+    let triangles = ear_clip(&points, &ring);
+    (points, triangles)
 }
 
 /// A cylinder standing on the XY plane, centred on the Z axis.
@@ -288,5 +388,32 @@ mod tests {
             1e-9,
         );
         assert_eq!(regular_polygon(3.0, 6).len(), 6);
+    }
+
+    #[test]
+    fn shapes_with_holes() {
+        let square = |s: f64, x: f64| vec![[x, 0.0], [x + s, 0.0], [x + s, s], [x, s]];
+        let mut hole = vec![[2.0, 2.0], [4.0, 2.0], [4.0, 4.0], [2.0, 4.0]];
+        hole.reverse();
+        let mut second = vec![[6.0, 5.0], [8.0, 5.0], [7.0, 8.0]];
+        second.reverse();
+        let shapes = vec![
+            vec![square(10.0, 0.0), hole, second],
+            vec![square(3.0, 20.0)],
+        ];
+        let mesh = extrude_shapes(&shapes, 2.0);
+        check(
+            "plate with holes",
+            &mesh,
+            (100.0 - 4.0 - 3.0 + 9.0) * 2.0,
+            1e-9,
+        );
+        // Holes given in either direction cut the same.
+        let mut turned = shapes.clone();
+        for contour in turned.iter_mut().flatten() {
+            contour.reverse();
+        }
+        check("turned", &extrude_shapes(&turned, 2.0), 204.0, 1e-9);
+        assert!(extrude_shapes(&Vec::new(), 1.0).triangles.is_empty());
     }
 }

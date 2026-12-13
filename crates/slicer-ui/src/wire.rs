@@ -15,7 +15,7 @@ use std::sync::{Mutex, PoisonError};
 
 use slicer_core::{Diagnose, Diagnostic, Mesh, SeamPaint, Severity};
 use slicer_fdm::{Layer, ObjectRange, Path, PathKind, Step, SupportVolumeKind, Toolpaths};
-use slicer_gcode::{ExtruderStats, Output, Stats};
+use slicer_gcode::{ExtruderStats, ObjectUsage, Output, Stats, Usage};
 use slicer_profiles::Settings;
 
 use crate::job::{SliceRequest, SliceResult};
@@ -515,6 +515,8 @@ fn write_stats(out: &mut Writer, stats: &Stats) {
         flush_weight_g,
         times,
         layer_filaments,
+        layer_stats,
+        objects,
     } = stats;
     out.len(*layers);
     for value in [
@@ -563,6 +565,28 @@ fn write_stats(out: &mut Writer, stats: &Stats) {
         out.len(run.first);
         out.len(run.last);
     }
+    let usage = |out: &mut Writer, usage: &Usage| {
+        out.f64(usage.print_time_s);
+        out.f64(usage.filament_length_mm);
+        out.f64(usage.filament_weight_g);
+    };
+    out.len(layer_stats.len());
+    for layer in layer_stats {
+        usage(out, layer);
+    }
+    out.len(objects.len());
+    for object in objects {
+        out.u32(object.object.unwrap_or(u32::MAX));
+        usage(out, &object.usage);
+    }
+}
+
+fn read_usage(input: &mut Reader) -> Result<Usage, Malformed> {
+    Ok(Usage {
+        print_time_s: input.f64()?,
+        filament_length_mm: input.f64()?,
+        filament_weight_g: input.f64()?,
+    })
 }
 
 fn read_stats(input: &mut Reader) -> Result<Stats, Malformed> {
@@ -598,6 +622,13 @@ fn read_stats(input: &mut Reader) -> Result<Stats, Malformed> {
                 filaments: input.list(Reader::u32)?,
                 first: input.len()?,
                 last: input.len()?,
+            })
+        })?,
+        layer_stats: input.list(read_usage)?,
+        objects: input.list(|input| {
+            Ok(ObjectUsage {
+                object: Some(input.u32()?).filter(|&o| o != u32::MAX),
+                usage: read_usage(input)?,
             })
         })?,
     })

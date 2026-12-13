@@ -1488,6 +1488,8 @@ mod tests {
                 flush_weight_g: 0.0,
                 times: Vec::new(),
                 layer_filaments: Vec::new(),
+                layer_stats: Vec::new(),
+                objects: Vec::new(),
             },
         };
         let mut settings = Settings::default();

@@ -640,7 +640,7 @@ fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
 }
 
 /// Whether the segments `a`–`b` and `c`–`d` meet.
-fn crosses(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+pub(crate) fn crosses(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
     let (t1, t2) = (turn(a, b, c), turn(a, b, d));
     let (t3, t4) = (turn(c, d, a), turn(c, d, b));
     t1 * t2 <= 0.0 && t3 * t4 <= 0.0
@@ -674,7 +674,7 @@ fn area(flat: &[[f64; 2]], face: &[usize]) -> f64 {
 /// points, the corner that turns left the most is cut off anyway: the
 /// triangles still cover every side of the polygon once, so the surface
 /// stays closed.
-fn ear_clip(flat: &[[f64; 2]], face: &[usize]) -> Vec<[usize; 3]> {
+pub(crate) fn ear_clip(flat: &[[f64; 2]], face: &[usize]) -> Vec<[usize; 3]> {
     let mut ring: Vec<usize> = face.to_vec();
     let mut out = Vec::with_capacity(ring.len().saturating_sub(2));
     let corner = |ring: &[usize], i: usize| {
