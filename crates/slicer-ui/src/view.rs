@@ -1,6 +1,7 @@
 //! Colours, names and lengths of the line types in the preview.
 
 use slicer_fdm::{Layer, Path, PathKind, Toolpaths};
+use slicer_gcode::GcodeMap;
 use slicer_profiles::Settings;
 
 /// What the colours of the preview show.
@@ -228,10 +229,10 @@ impl GcodeIndex {
         start..end
     }
 
-    /// The line about `fraction` (0 to 1) of the way through layer `layer`.
-    // ponytail: lines are spread evenly over the moves of the layer, so
-    // the line found is near the move shown, not exactly it; exact would
-    // need the writer to record the line of every move.
+    /// The line about `fraction` (0 to 1) of the way through layer `layer`,
+    /// with the lines spread evenly over the moves of the layer. Only for a
+    /// slice without a map of its lines, such as one changed by a
+    /// calibration; otherwise [`mapped_line`] gives the exact line.
     pub fn line_at(&self, layer: usize, fraction: f64) -> usize {
         let range = self.layer(layer);
         let last = range.end.saturating_sub(1).max(range.start);
@@ -239,11 +240,51 @@ impl GcodeIndex {
     }
 }
 
+/// The line, counted from 0, that draws segment `segment` of path `path`
+/// of layer `layer`: the first line of the path in `map` and one more for
+/// every segment, at most its last line. `None` for a path not in `map`.
+// ponytail: one line per segment holds where the writer prints a path
+// with straight moves; arcs and wipes make the line found near the move,
+// not exactly it.
+pub fn mapped_line(map: &GcodeMap, layer: usize, path: usize, segment: usize) -> Option<usize> {
+    map.find(layer, path).map(|record| {
+        let first = record.first_line.saturating_sub(1);
+        let last = record.last_line.saturating_sub(1);
+        first.saturating_add(segment).min(last)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn mapped_lines_stay_inside_their_path() {
+        let record = |layer, path, first_line, last_line| slicer_gcode::PathRecord {
+            layer,
+            path,
+            first_line,
+            last_line,
+            preview: slicer_gcode::PathPreview {
+                speed_mm_s: 50.0,
+                flow_mm3_s: 4.0,
+                temperature_c: 210.0,
+                fan_percent: 100.0,
+                acceleration_mm_s2: None,
+                extruder: 0,
+            },
+        };
+        let map = GcodeMap {
+            paths: vec![record(0, 1, 10, 14), record(1, 0, 30, 30)],
+        };
+        assert_eq!(mapped_line(&map, 0, 1, 0), Some(9));
+        assert_eq!(mapped_line(&map, 0, 1, 3), Some(12));
+        assert_eq!(mapped_line(&map, 0, 1, 9), Some(13));
+        assert_eq!(mapped_line(&map, 1, 0, 2), Some(29));
+        assert_eq!(mapped_line(&map, 0, 0, 0), None);
+    }
 
     #[test]
     fn gcode_lines_and_layers_are_found() {

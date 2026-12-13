@@ -123,12 +123,11 @@ impl Strands {
         [width, height]: [f64; 2],
         color: [u8; 4],
     ) {
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let length = (dx * dx + dy * dy).sqrt();
-        // Also false for NaN.
-        if length.partial_cmp(&1e-9) != Some(std::cmp::Ordering::Greater) {
+        if !has_length(a, b) {
             return;
         }
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let length = (dx * dx + dy * dy).sqrt();
         let side = [-dy / length, dx / length];
         let (w, h) = (width / 2.0, height / 2.0);
         let Ok(base) = u32::try_from(self.positions.len()) else {
@@ -377,6 +376,52 @@ pub fn toolpath_strands(
     strands
 }
 
+/// Whether the segment from `a` to `b` is long enough to be drawn; one
+/// with a length of NaN is not.
+fn has_length(a: [f64; 2], b: [f64; 2]) -> bool {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length = (dx * dx + dy * dy).sqrt();
+    length.partial_cmp(&1e-9) == Some(std::cmp::Ordering::Greater)
+}
+
+/// The number of segments [`toolpath_strands`] draws for `path`: one
+/// between every two points and one back to the first point of a loop,
+/// leaving out those without length.
+pub fn path_segments(path: &Path) -> usize {
+    let mut segments = path
+        .points
+        .windows(2)
+        .filter(|pair| has_length(pair[0], pair[1]))
+        .count();
+    if path.closed
+        && path.points.len() > 2
+        && let (Some(&first), Some(&last)) = (path.points.first(), path.points.last())
+        && has_length(last, first)
+    {
+        segments += 1;
+    }
+    segments
+}
+
+/// The path that segment `segment` of `layer` belongs to, counted from 0 in
+/// the order [`toolpath_strands`] draws them without the kinds in `hidden`:
+/// the index of the path in [`Layer::paths`] and the number of the segment
+/// in the path. `None` past the last segment.
+pub fn segment_owner(layer: &Layer, hidden: &[PathKind], segment: usize) -> Option<(usize, usize)> {
+    let mut remaining = segment;
+    for (index, path) in layer.paths.iter().enumerate() {
+        if hidden.contains(&path.kind) {
+            continue;
+        }
+        let count = path_segments(path);
+        if remaining < count {
+            return Some((index, remaining));
+        }
+        remaining -= count;
+    }
+    None
+}
+
 /// Heights of a closed loop through `points` that climbs by `rise` from
 /// `from` as it goes round, in proportion to the length gone: one for every
 /// point and one more for the way back to the first.
@@ -406,6 +451,67 @@ mod tests {
     use crate::camera::transform_point;
     use crate::plate::placed_outline;
     use crate::view::path_color;
+
+    #[test]
+    fn segments_of_paths_match_the_strands() {
+        let path = |kind, points: Vec<[f64; 2]>, closed| Path {
+            kind,
+            points,
+            closed,
+            travel_inside: false,
+            extruder: 0,
+            object: 0,
+            width: None,
+            height: None,
+            travel: Vec::new(),
+            hanging: false,
+            overhang: 0,
+            loop_length: None,
+        };
+        let layer = Layer {
+            z: 0.2,
+            height: 0.2,
+            paths: vec![
+                path(
+                    PathKind::OuterWall,
+                    vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                    false,
+                ),
+                path(
+                    PathKind::OuterWall,
+                    vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    true,
+                ),
+                // Two equal points: one segment without length.
+                path(
+                    PathKind::OuterWall,
+                    vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0]],
+                    false,
+                ),
+                path(PathKind::SparseInfill, vec![[0.0, 0.0], [1.0, 0.0]], false),
+            ],
+            spiral: false,
+        };
+        let hidden = [PathKind::SparseInfill];
+        let toolpaths = Toolpaths {
+            layers: vec![layer.clone()],
+            ..Default::default()
+        };
+        let strands = toolpath_strands(&toolpaths, 0.4, &hidden, |_, _, _| [0, 0, 0]);
+        let visible: usize = (layer.paths.iter())
+            .filter(|path| !hidden.contains(&path.kind))
+            .map(path_segments)
+            .sum();
+        assert_eq!(visible, 7);
+        assert_eq!(strands.segments_per_layer(), vec![visible]);
+        assert_eq!(segment_owner(&layer, &hidden, 0), Some((0, 0)));
+        assert_eq!(segment_owner(&layer, &hidden, 2), Some((1, 0)));
+        assert_eq!(segment_owner(&layer, &hidden, 5), Some((1, 3)));
+        assert_eq!(segment_owner(&layer, &hidden, 6), Some((2, 0)));
+        assert_eq!(segment_owner(&layer, &hidden, 7), None);
+        // Shown, the infill comes last.
+        assert_eq!(segment_owner(&layer, &[], 7), Some((3, 0)));
+    }
 
     #[test]
     fn mesh_matrix_matches_the_transformed_mesh() {

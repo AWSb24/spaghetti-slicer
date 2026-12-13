@@ -33,11 +33,11 @@ use slicer_ui::project::{
     ProjectInfo, ProjectSettings, is_orca_project, is_project, load_orca_project, load_project,
     project_file_name, save_project, with_project_extension,
 };
-use slicer_ui::scene::mesh_matrix;
+use slicer_ui::scene::{mesh_matrix, segment_owner};
 use slicer_ui::settings::{CommonSettings, SettingsFile, load_settings};
 use slicer_ui::settings_list::{PROCESS_TABS, SettingsEditor};
 use slicer_ui::view::{
-    ColorBy, GcodeIndex, gradient, kind_name, kinds_in, length_by_kind, path_color,
+    ColorBy, GcodeIndex, gradient, kind_name, kinds_in, length_by_kind, mapped_line, path_color,
 };
 
 use crate::icons::{self, Icon};
@@ -1270,7 +1270,7 @@ impl App {
     }
 
     /// The G-code of the shown layer at the bottom left of the preview, with
-    /// the line near the last shown move marked.
+    /// the line of the last shown move marked.
     fn gcode_view(&mut self, ctx: &egui::Context, canvas: Rect) {
         let Some(sliced) = &self.sliced else {
             return;
@@ -1282,7 +1282,15 @@ impl App {
             Some(shown) if count > 0 => shown as f64 / count as f64,
             _ => 1.0,
         };
-        let current = index.line_at(self.layer, fraction);
+        // The line the writer printed the last shown segment with; the
+        // estimate for a slice without a map, or before the first segment.
+        let mapped = sliced.result.map.as_ref().and_then(|map| {
+            let segment = self.moves.unwrap_or(count).checked_sub(1)?;
+            let layer = sliced.result.toolpaths.layers.get(self.layer)?;
+            let (path, in_path) = segment_owner(layer, &self.hidden, segment)?;
+            mapped_line(map, self.layer, path, in_path)
+        });
+        let current = mapped.unwrap_or_else(|| index.line_at(self.layer, fraction));
         let mut open = self.gcode_open;
         egui::Area::new(egui::Id::unique("gcode_view"))
             // Right of the view buttons, above the moves slider; the legend
