@@ -101,9 +101,11 @@ fn german(text: &str) -> Option<&'static str> {
         "Back to where the part or volume came from" => {
             "Zurück dorthin, wo das Teil oder Volumen herkam"
         }
+        "Back view" => "Hinten",
         "Bambu Lab project (.gcode.3mf)" => "Bambu-Lab-Projekt (.gcode.3mf)",
         "Bed" => "Bett",
         "Bottom surface" => "Unterseite",
+        "Bottom view" => "Unten",
         "Bridge" => "Brücke",
         "Bridging" => "Brücken",
         "Brim" => "Rand",
@@ -173,6 +175,7 @@ fn german(text: &str) -> Option<&'static str> {
         "From" => "Von",
         "From parts or file" => "Aus Teilen oder Datei",
         "Front" => "Vorne",
+        "Front view" => "Vorne",
         "Fuzzy skin" => "Rauhe Oberfläche",
         "G-code (.gcode)" => "G-Code (.gcode)",
         "Gap fill" => "Lückenfüllung",
@@ -210,13 +213,18 @@ fn german(text: &str) -> Option<&'static str> {
         "Layer height" => "Schichthöhe",
         "Layer; arrow keys up and down" => "Schicht; Pfeiltasten auf und ab",
         "Layers:" => "Schichten:",
+        "Left view" => "Von links",
         "Length" => "Länge",
         "Licence" => "Lizenz",
         "Line type" => "Linientyp",
         "Line width" => "Linienbreite",
         "Look at the whole bed" => "Das ganze Bett zeigen",
         "Look from above" => "Von oben ansehen",
+        "Look from below" => "Von unten ansehen",
+        "Look from the back" => "Von hinten ansehen",
         "Look from the front" => "Von vorne ansehen",
+        "Look from the left" => "Von links ansehen",
+        "Look from the right" => "Von rechts ansehen",
         "Material" => "Material",
         "Mirror" => "Spiegeln",
         "Models" => "Modelle",
@@ -303,6 +311,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Reset rotation and scale" => "Drehung und Skalierung zurücksetzen",
         "Reset transform" => "Transformation zurücksetzen",
         "Retraction" => "Rückzug",
+        "Right view" => "Von rechts",
         "Rotate" => "Drehen",
         "Rotation" => "Drehung",
         "Save as profile…" => "Als Profil speichern…",
@@ -379,6 +388,7 @@ fn german(text: &str) -> Option<&'static str> {
         "To" => "Bis",
         "Top" => "Oben",
         "Top surface" => "Oberseite",
+        "Top view" => "Oben",
         "Top/bottom shells" => "Ober- und Unterseiten",
         "Total estimation" => "Gesamtschätzung",
         "Total time:" => "Gesamtzeit:",
@@ -399,6 +409,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Values for this model only; the rest come from the plate." => {
             "Werte nur für dieses Modell; der Rest kommt von der Platte."
         }
+        "View" => "Ansicht",
         "Volume" => "Volumen",
         "Volumetric speed" => "Volumenstrom",
         "Wall generator" => "Wandgenerator",

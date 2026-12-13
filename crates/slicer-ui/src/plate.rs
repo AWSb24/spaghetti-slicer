@@ -764,6 +764,14 @@ impl Plate {
         }
     }
 
+    /// Selects every model on the plate; the last one is the primary
+    /// selection, as after a range selection. Selects nothing on an empty
+    /// plate.
+    pub fn select_all(&mut self) {
+        self.multi = (0..self.items.len()).collect();
+        self.selected = self.items.len().checked_sub(1);
+    }
+
     /// Adds model `index` to the selection, or takes it out.
     pub fn toggle_selected(&mut self, index: usize) {
         if index >= self.items.len() {
@@ -1495,6 +1503,25 @@ mod tests {
         // Somewhere off the origin, as models in files often are.
         mesh.translate([37.0, -12.0, 5.0]);
         Model::from_mesh("cube", mesh).unwrap()
+    }
+
+    #[test]
+    fn select_all_takes_every_model() {
+        let settings = Settings::default();
+        let mut plate = Plate::default();
+        plate.add(cube_model(10.0, 10.0, 10.0), &settings);
+        plate.add(cube_model(20.0, 10.0, 10.0), &settings);
+        plate.clear_selection();
+        assert!(plate.selected_indices().is_empty());
+
+        plate.select_all();
+        assert_eq!(plate.selected_indices(), vec![0, 1]);
+        assert_eq!(plate.selected, Some(1));
+
+        let mut empty = Plate::default();
+        empty.select_all();
+        assert_eq!(empty.selected, None);
+        assert!(empty.selected_indices().is_empty());
     }
 
     #[test]

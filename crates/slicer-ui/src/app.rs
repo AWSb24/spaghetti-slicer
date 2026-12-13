@@ -15,6 +15,7 @@ use eframe::egui::{
 use slicer_core::{Diagnostic, Dowels, Mesh, Severity};
 use slicer_fdm::PathKind;
 use slicer_profiles::Settings;
+use slicer_ui::camera::CameraView;
 use slicer_ui::filaments;
 use slicer_ui::job::{
     SliceJob, SliceRequest, SliceResult, encode_output, format_duration, with_output_extension,
@@ -2223,6 +2224,23 @@ impl App {
                     self.save(true);
                 }
             });
+            ui.menu_button(tr("View"), |ui| {
+                if ui.button(tr("Whole bed (double-click)")).clicked() {
+                    self.view3d.fit();
+                    ui.close();
+                }
+                ui.separator();
+                for view in CameraView::ALL {
+                    if ui
+                        .add(egui::Button::new(tr(view.name())).shortcut_text(view.shortcut()))
+                        .on_hover_text(tr(view.tip()))
+                        .clicked()
+                    {
+                        self.view3d.look(view);
+                        ui.close();
+                    }
+                }
+            });
             self.calibration_menu(ui);
             ui.add_space(8.0);
             for (tab, icon, name) in [
@@ -3059,8 +3077,9 @@ impl App {
     }
 
     /// Keyboard shortcuts, when no text field has the keyboard: open and
-    /// save a project, undo and redo, copy and paste, duplicate, delete, arrange, move the selected
-    /// model with the arrow keys (Shift for 10 mm), Escape to deselect.
+    /// save a project, undo and redo, copy and paste, duplicate, delete,
+    /// select all, arrange, move the selected model with the arrow keys
+    /// (Shift for 10 mm), camera views with 1–6, Escape to deselect.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -3095,6 +3114,25 @@ impl App {
         // The Device and Project tabs have no plate to edit.
         if matches!(self.tab, Tab::Device | Tab::Project) {
             return;
+        }
+        if command && self.tab == Tab::Plate && pressed(egui::Key::A) {
+            self.plate.select_all();
+            self.tree = None;
+            self.reset_drafts(None);
+            return;
+        }
+        for (key, view) in [
+            (egui::Key::Num1, CameraView::Top),
+            (egui::Key::Num2, CameraView::Bottom),
+            (egui::Key::Num3, CameraView::Front),
+            (egui::Key::Num4, CameraView::Back),
+            (egui::Key::Num5, CameraView::Left),
+            (egui::Key::Num6, CameraView::Right),
+        ] {
+            if pressed(key) {
+                self.view3d.look(view);
+                return;
+            }
         }
         // Copy and paste arrive as events; Ctrl+C and Ctrl+V are not keys.
         let (copy, paste) = ctx.input(|i| {

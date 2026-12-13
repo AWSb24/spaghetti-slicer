@@ -21,7 +21,7 @@ use eframe::egui::{
 use eframe::egui_glow::{self, ShaderVersion};
 use eframe::glow::{self, HasContext};
 use slicer_fdm::{Layer, Path, PathKind, Toolpaths};
-use slicer_ui::camera::{Mat4, OrbitCamera, multiply, ray_plane_z, transform_point};
+use slicer_ui::camera::{CameraView, Mat4, OrbitCamera, multiply, ray_plane_z, transform_point};
 use slicer_ui::plate::{Model, Placement, bounds_2d, cut_normal, placed_outline};
 use slicer_ui::scene::{
     INDICES_PER_SEGMENT, Lines, Strands, Triangles, bed_grid, bed_plate, mesh_triangles,
@@ -224,6 +224,8 @@ pub enum Event {
 pub struct View3d {
     /// `None` until the first frame, which fits it to the bed.
     camera: Option<OrbitCamera>,
+    /// A view chosen before the camera existed; applied on the next frame.
+    pending_view: Option<CameraView>,
     /// Bed the bed buffers were made for.
     bed_sent: Option<[f64; 2]>,
     /// Plate the model buffers were made for.
@@ -262,6 +264,22 @@ impl View3d {
         self.models_sent = None;
     }
 
+    /// Looks at the plate from `view`, keeping the target and distance. If
+    /// the camera has not been fitted yet, the view is applied with that
+    /// first frame.
+    pub fn look(&mut self, view: CameraView) {
+        match &mut self.camera {
+            Some(camera) => camera.look(view),
+            None => self.pending_view = Some(view),
+        }
+    }
+
+    /// Fits the whole build volume into the view again on the next frame.
+    pub fn fit(&mut self) {
+        self.camera = None;
+        self.pending_view = None;
+    }
+
     /// Draws the scene into the rest of `ui` and handles the mouse: a
     /// click selects, dragging a model moves it over the bed, dragging
     /// elsewhere turns the view, the right button or Shift pans, the wheel
@@ -273,10 +291,14 @@ impl View3d {
         let rect = response.rect;
         if self.bed_sent.is_some_and(|bed| bed != scene.bed) || response.double_clicked() {
             self.camera = None;
+            self.pending_view = None;
         }
         let camera = self
             .camera
             .get_or_insert_with(|| OrbitCamera::fit(scene.bed, scene.height));
+        if let Some(view) = self.pending_view.take() {
+            camera.look(view);
+        }
         let aspect = rect.width() / rect.height().max(1.0);
         let ray_at = |camera: &OrbitCamera, pos: Pos2| {
             let ndc = [
@@ -764,10 +786,10 @@ impl View3d {
     }
 
     /// Round buttons at the bottom left: whole bed, from above, from the
-    /// front.
+    /// front, and a menu with the other sides.
     fn view_buttons(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let size = Vec2::new(46.0, 26.0);
-        let corner = rect.left_bottom() + Vec2::new(12.0, -12.0 - 3.0 * (size.y + 4.0));
+        let corner = rect.left_bottom() + Vec2::new(12.0, -12.0 - 4.0 * (size.y + 4.0));
         let place = |row: usize| {
             Rect::from_min_size(corner + Vec2::new(0.0, row as f32 * (size.y + 4.0)), size)
         };
@@ -785,18 +807,32 @@ impl View3d {
         let fit_clicked = button(ui, fit, "", "Whole bed (double-click)");
         icons::paint(ui.painter(), fit.shrink(6.0), Icon::Fit, theme::TEXT);
         if fit_clicked {
-            self.camera = None;
+            self.fit();
         }
-        if button(ui, place(1), "Top", "Look from above")
-            && let Some(camera) = &mut self.camera
-        {
-            camera.look(true);
+        if button(ui, place(1), "Top", "Look from above") {
+            self.look(CameraView::Top);
         }
-        if button(ui, place(2), "Front", "Look from the front")
-            && let Some(camera) = &mut self.camera
-        {
-            camera.look(false);
+        if button(ui, place(2), "Front", "Look from the front") {
+            self.look(CameraView::Front);
         }
+        let more = ui.put(
+            place(3),
+            egui::Button::new(egui::RichText::new(tr("View")).small())
+                .fill(theme::TOOLBAR)
+                .corner_radius(size.y / 2.0),
+        );
+        egui::Popup::menu(&more).show(|ui| {
+            for view in CameraView::ALL {
+                if ui
+                    .add(egui::Button::new(tr(view.name())).shortcut_text(view.shortcut()))
+                    .on_hover_text(tr(view.tip()))
+                    .clicked()
+                {
+                    self.look(view);
+                    ui.close();
+                }
+            }
+        });
     }
 
     /// Builds vertex data for a changed bed or model.

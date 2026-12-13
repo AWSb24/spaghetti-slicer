@@ -18,6 +18,83 @@ const PITCH_LIMIT_DEG: f32 = 89.0;
 /// Closest and farthest distance from the target in millimetres.
 pub const DISTANCE_RANGE: (f32, f32) = (1.0, 20_000.0);
 
+/// A preset direction to look at the plate from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraView {
+    /// Straight down onto the bed.
+    Top,
+    /// From below the bed, looking up.
+    Bottom,
+    /// From the front of the bed (low Y), looking towards +Y.
+    Front,
+    /// From behind the bed (high Y), looking towards -Y.
+    Back,
+    /// From the left of the bed (low X), looking towards +X.
+    Left,
+    /// From the right of the bed (high X), looking towards -X.
+    Right,
+}
+
+impl CameraView {
+    /// Every preset, in the order of its number shortcut.
+    pub const ALL: [Self; 6] = [
+        Self::Top,
+        Self::Bottom,
+        Self::Front,
+        Self::Back,
+        Self::Left,
+        Self::Right,
+    ];
+
+    /// The English name of the preset.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Top => "Top view",
+            Self::Bottom => "Bottom view",
+            Self::Front => "Front view",
+            Self::Back => "Back view",
+            Self::Left => "Left view",
+            Self::Right => "Right view",
+        }
+    }
+
+    /// The number key that selects the preset.
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Self::Top => "1",
+            Self::Bottom => "2",
+            Self::Front => "3",
+            Self::Back => "4",
+            Self::Left => "5",
+            Self::Right => "6",
+        }
+    }
+
+    /// What the preset looks at, for a tooltip.
+    pub fn tip(self) -> &'static str {
+        match self {
+            Self::Top => "Look from above",
+            Self::Bottom => "Look from below",
+            Self::Front => "Look from the front",
+            Self::Back => "Look from the back",
+            Self::Left => "Look from the left",
+            Self::Right => "Look from the right",
+        }
+    }
+
+    /// Yaw and pitch of the camera for this view, in degrees.
+    fn angles(self) -> (f32, f32) {
+        match self {
+            Self::Top => (-90.0, PITCH_LIMIT_DEG),
+            Self::Bottom => (-90.0, -PITCH_LIMIT_DEG),
+            Self::Front => (-90.0, 0.0),
+            Self::Back => (90.0, 0.0),
+            Self::Left => (180.0, 0.0),
+            Self::Right => (0.0, 0.0),
+        }
+    }
+}
+
 /// A camera on a sphere around a target point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitCamera {
@@ -169,16 +246,12 @@ impl OrbitCamera {
         (self.eye(), normalize(add(forward, sideways)))
     }
 
-    /// Turns the camera to look straight down (`top`) or from the front,
-    /// keeping target and distance.
-    pub fn look(&mut self, top: bool) {
-        if top {
-            self.yaw_deg = -90.0;
-            self.pitch_deg = PITCH_LIMIT_DEG;
-        } else {
-            self.yaw_deg = -90.0;
-            self.pitch_deg = 0.0;
-        }
+    /// Turns the camera to look from one of the named sides, keeping
+    /// target and distance.
+    pub fn look(&mut self, view: CameraView) {
+        let (yaw_deg, pitch_deg) = view.angles();
+        self.yaw_deg = yaw_deg;
+        self.pitch_deg = pitch_deg;
     }
 }
 
@@ -343,6 +416,26 @@ mod tests {
         assert!(near(camera.yaw_deg, yaw - 4.0));
         // Straight from above the view is still defined.
         assert!(ndc(&camera, camera.target).iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn every_view_looks_from_its_side() {
+        let mut camera = OrbitCamera::fit(BED, 250.0);
+        for view in CameraView::ALL {
+            camera.look(view);
+            let eye = sub(camera.eye(), camera.target);
+            let horizontal = (eye[0] * eye[0] + eye[1] * eye[1]).sqrt();
+            let side = match view {
+                CameraView::Top => eye[2] > 0.0 && horizontal < 0.02 * camera.distance,
+                CameraView::Bottom => eye[2] < 0.0 && horizontal < 0.02 * camera.distance,
+                CameraView::Front => eye[1] < 0.0 && eye[2].abs() < 1e-3,
+                CameraView::Back => eye[1] > 0.0 && eye[2].abs() < 1e-3,
+                CameraView::Left => eye[0] < 0.0 && eye[2].abs() < 1e-3,
+                CameraView::Right => eye[0] > 0.0 && eye[2].abs() < 1e-3,
+            };
+            assert!(side, "{view:?}: eye offset {eye:?}");
+            assert!(ndc(&camera, camera.target).iter().all(|c| c.is_finite()));
+        }
     }
 
     #[test]
