@@ -25,7 +25,7 @@ pub struct Triangles {
 
 impl Triangles {
     /// Adds a triangle; one without area is left out.
-    fn push(&mut self, corners: [[f32; 3]; 3]) {
+    pub(crate) fn push(&mut self, corners: [[f32; 3]; 3]) {
         let [a, b, c] = corners;
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];

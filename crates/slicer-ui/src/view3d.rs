@@ -22,6 +22,7 @@ use eframe::egui_glow::{self, ShaderVersion};
 use eframe::glow::{self, HasContext};
 use slicer_fdm::{Layer, Path, PathKind, Toolpaths};
 use slicer_ui::camera::{CameraView, Mat4, OrbitCamera, multiply, ray_plane_z, transform_point};
+use slicer_ui::paint::{self, Brush};
 use slicer_ui::plate::{Model, Placement, bounds_2d, cut_normal, placed_outline};
 use slicer_ui::scene::{
     INDICES_PER_SEGMENT, Lines, Strands, Triangles, bed_grid, bed_plate, mesh_triangles,
@@ -66,7 +67,17 @@ pub struct Scene<'a> {
     /// Draw the plane a model is about to be cut with: model index and
     /// height above the bed in millimetres.
     pub cut: Option<(usize, f64, [f64; 2])>,
+    /// Paint with the pointer instead of moving models: the kind of brush,
+    /// for showing what is painted, and the filament colours.
+    pub paint: Option<(Brush, Vec<[u8; 3]>)>,
 }
+
+/// What the paint overlays on the GPU show: the models, the kind of brush
+/// and the colours.
+type Overlay = (u64, Option<(std::mem::Discriminant<Brush>, Vec<[u8; 3]>)>);
+
+/// The painted triangles of one model, by colour.
+type Painted = Vec<([f32; 3], Triangles)>;
 
 /// How far from a handle, in pixels, a press still grabs it.
 const GRAB: f32 = 9.0;
@@ -199,6 +210,9 @@ fn polyline_distance(points: &[Pos2], p: Pos2) -> f32 {
 /// What the user did to the models in the 3D view in this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
+    /// The brush touches a triangle of a model, at this point in the
+    /// model's coordinates.
+    Paint(usize, usize, [f64; 3]),
     /// Nothing.
     None,
     /// Clicked a model, or empty space (`None`).
@@ -230,6 +244,10 @@ pub struct View3d {
     bed_sent: Option<[f64; 2]>,
     /// Plate the model buffers were made for.
     models_sent: Option<u64>,
+    /// Uploaded again when it changes.
+    overlay_sent: Option<Overlay>,
+    /// Whether the running drag paints.
+    painting: bool,
     /// The model being dragged, the height it was grabbed at and where the
     /// pointer was on that plane last.
     dragging: Option<(usize, f32, [f32; 3])>,
@@ -289,7 +307,9 @@ impl View3d {
     pub fn show(&mut self, ui: &mut egui::Ui, scene: &Scene) -> (Event, egui::Response) {
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
-        if self.bed_sent.is_some_and(|bed| bed != scene.bed) || response.double_clicked() {
+        // Two quick dabs of the brush are not a double click.
+        let refit = response.double_clicked() && scene.paint.is_none();
+        if self.bed_sent.is_some_and(|bed| bed != scene.bed) || refit {
             self.camera = None;
             self.pending_view = None;
         }
@@ -553,13 +573,30 @@ impl View3d {
         {
             let origin = ui.input(|i| i.pointer.press_origin());
             if let Some((index, point, _)) = origin.and_then(|pos| hit(camera, pos)) {
-                self.dragging = Some((index, point[2], point));
-                event = Event::Select(Some(index));
+                if scene.paint.is_some() {
+                    self.painting = true;
+                } else {
+                    self.dragging = Some((index, point[2], point));
+                    event = Event::Select(Some(index));
+                }
             }
         }
         let delta = response.drag_delta();
+        let dab = |camera: &OrbitCamera, pos: Pos2| {
+            let (index, point, triangle) = hit(camera, pos)?;
+            let point = paint::to_model(matrices.get(index)?, point);
+            Some(Event::Paint(index, triangle, point))
+        };
         if self.grip.is_some() {
             // The handle takes the drag.
+        } else if self.painting {
+            // The brush takes the drag: the view stays where it is.
+            if let Some(found) = response
+                .interact_pointer_pos()
+                .and_then(|pos| dab(camera, pos))
+            {
+                event = found;
+            }
         } else if let Some((index, z, last)) = self.dragging {
             if let Some(pos) = response.interact_pointer_pos() {
                 let (origin, dir) = ray_at(camera, pos);
@@ -579,6 +616,13 @@ impl View3d {
         if response.drag_stopped() {
             self.dragging = None;
         }
+        // Also when the tool was put away in the middle of a stroke.
+        if response.drag_stopped()
+            || scene.paint.is_none()
+            || !ui.input(|i| i.pointer.primary_down())
+        {
+            self.painting = false;
+        }
         if (response.clicked() || response.secondary_clicked()) && pickable {
             let picked = response
                 .interact_pointer_pos()
@@ -589,6 +633,14 @@ impl View3d {
                 }
                 _ => Event::Select(picked.map(|(index, ..)| index)),
             };
+            if scene.paint.is_some()
+                && response.clicked()
+                && let Some(found) = response
+                    .interact_pointer_pos()
+                    .and_then(|pos| dab(camera, pos))
+            {
+                event = found;
+            }
         }
         if response.hovered() {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
@@ -850,6 +902,7 @@ impl View3d {
         }
         if self.models_sent != Some(scene.serial) {
             self.models_sent = Some(scene.serial);
+            self.overlay_sent = None;
             gpu.pending_models = Some(
                 scene
                     .models
@@ -862,6 +915,29 @@ impl View3d {
                     .volumes
                     .iter()
                     .map(|(_, mesh, ..)| mesh_triangles(mesh))
+                    .collect(),
+            );
+        }
+        let shown = scene
+            .paint
+            .as_ref()
+            .map(|(brush, colours)| (std::mem::discriminant(brush), colours.clone()));
+        let key = (scene.serial, shown);
+        if self.overlay_sent.as_ref() != Some(&key) {
+            self.overlay_sent = Some(key);
+            // ponytail: all models again on every step of a stroke; upload
+            // only the painted one if large plates make the brush lag.
+            gpu.pending_overlays = Some(
+                scene
+                    .models
+                    .iter()
+                    .map(|(model, ..)| match &scene.paint {
+                        Some((brush, colours)) => paint::overlay(&model.mesh, *brush, colours)
+                            .into_iter()
+                            .map(|(colour, triangles)| (rgb(colour), triangles))
+                            .collect(),
+                        None => Vec::new(),
+                    })
                     .collect(),
             );
         }
@@ -896,10 +972,13 @@ struct Gpu {
     grid: Option<Buffers>,
     models: Vec<Buffers>,
     volumes: Vec<Buffers>,
+    /// Painted triangles over every model, with their colours.
+    overlays: Vec<Vec<(Buffers, [f32; 3])>>,
     paths: Option<Buffers>,
     pending_bed: Option<(Triangles, Lines)>,
     pending_models: Option<Vec<Triangles>>,
     pending_volumes: Option<Vec<Triangles>>,
+    pending_overlays: Option<Vec<Painted>>,
     pending_paths: Option<Strands>,
 }
 
@@ -1238,6 +1317,12 @@ impl Gpu {
             for (buffers, (model, color)) in self.models.iter().zip(&frame.models) {
                 solid(Some(buffers), model, color, 1.0);
             }
+            // The same triangles at the same depth, which LEQUAL lets through.
+            for (overlays, (model, _)) in self.overlays.iter().zip(&frame.models) {
+                for (buffers, color) in overlays {
+                    solid(Some(buffers), model, color, 1.0);
+                }
+            }
             // Volumes are drawn through the model, so that a modifier or a
             // negative volume inside it stays visible.
             if !frame.volumes.is_empty() {
@@ -1295,6 +1380,18 @@ impl Gpu {
         if let Some((plate, grid)) = self.pending_bed.take() {
             replace(gl, &mut self.plate, Buffers::triangles(gl, &plate))?;
             replace(gl, &mut self.grid, Buffers::lines(gl, &grid))?;
+        }
+        if let Some(overlays) = self.pending_overlays.take() {
+            for (old, _) in self.overlays.drain(..).flatten() {
+                old.delete(gl);
+            }
+            for model in overlays {
+                let mut buffers = Vec::with_capacity(model.len());
+                for (color, triangles) in model {
+                    buffers.push((Buffers::triangles(gl, &triangles)?, color));
+                }
+                self.overlays.push(buffers);
+            }
         }
         if let Some(models) = self.pending_models.take() {
             for old in self.models.drain(..) {

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
+use paint_panel::PaintState;
 use slicer_core::{Diagnostic, Dowels, Mesh, Severity};
 use slicer_fdm::PathKind;
 use slicer_profiles::Settings;
@@ -21,6 +22,7 @@ use slicer_ui::job::{
     CheckJob, SliceJob, SliceRequest, SliceResult, encode_output, format_duration,
     with_output_extension,
 };
+use slicer_ui::paint::stroke;
 use slicer_ui::plate::{
     Cut, HeightRange, Item, MeshTransform, Placement, Plate, SCALE_RANGE, VolumeKind, bed_center,
     check_placement, face_normal, load_model, load_volume,
@@ -53,6 +55,7 @@ use crate::wizard::{Wizard, WizardEnd};
 
 mod calibrate;
 mod device;
+mod paint_panel;
 mod project_page;
 
 /// How serious a message in the side panel is.
@@ -305,6 +308,8 @@ pub struct App {
     wizard: Option<Wizard>,
     /// Whether the next click on a model picks the face to lay it on.
     face_mode: bool,
+    /// The paint tool, while it is chosen.
+    paint: Option<PaintState>,
     /// The cut dialog, if open.
     cut: Option<CutDialog>,
     /// Whether the G-code view of the preview is unfolded.
@@ -380,6 +385,7 @@ impl App {
             filament_drafts: BTreeMap::new(),
             wizard: (!setup.done).then(|| Wizard::new(&setup)),
             face_mode: false,
+            paint: None,
             cut: None,
             gcode_open: true,
             calibrate: Default::default(),
@@ -603,6 +609,7 @@ impl App {
         self.job = None;
         self.cut = None;
         self.face_mode = false;
+        self.paint = None;
         self.tab = Tab::Plate;
         self.project_path = own.then(|| path.to_path_buf());
         let count: usize = self.plates.model_counts(&self.plate).iter().sum();
@@ -1233,6 +1240,7 @@ impl App {
             && let Some(item) = self.plate.items.get(index)
         {
             self.face_mode = false;
+            self.paint = None;
             self.cut = Some(CutDialog {
                 index,
                 height: item.model.size[2] * item.placement.scale / 2.0,
@@ -2544,6 +2552,26 @@ impl App {
                                 .inner;
                             if lay.clicked() {
                                 self.face_mode = !self.face_mode;
+                                self.paint = None;
+                            }
+                            let paint = ui
+                                .add_enabled_ui(any, |ui| {
+                                    icons::button(
+                                        ui,
+                                        Icon::Brush,
+                                        34.0,
+                                        "Paint seams, supports and colours (Esc to stop)",
+                                        self.paint.is_some(),
+                                    )
+                                })
+                                .inner;
+                            if paint.clicked() {
+                                self.paint = match self.paint {
+                                    Some(_) => None,
+                                    None => Some(PaintState::default()),
+                                };
+                                self.face_mode = false;
+                                self.cut = None;
                             }
                             let orient = ui
                                 .add_enabled_ui(selected, |ui| {
@@ -3205,6 +3233,7 @@ impl App {
         });
         if ui.button(tr("Lay on face")).clicked() {
             self.face_mode = true;
+            self.paint = None;
             ui.close();
         }
         if ui.button(tr("Auto orient")).clicked() {
@@ -3310,6 +3339,8 @@ impl App {
                 self.cut = None;
             } else if self.face_mode {
                 self.face_mode = false;
+            } else if self.paint.is_some() {
+                self.paint = None;
             } else {
                 self.plate.clear_selection();
                 self.tree = None;
@@ -3420,15 +3451,19 @@ impl App {
             layer,
             moves: self.moves,
             face_mode: self.face_mode && self.tab == Tab::Plate,
-            handles: self.tab == Tab::Plate && self.cut.is_none(),
+            handles: self.tab == Tab::Plate && self.cut.is_none() && self.paint.is_none(),
             lift: chosen.and_then(|chosen| owners.iter().position(|&o| o == chosen)),
             cut: self
                 .cut
                 .filter(|_| self.tab == Tab::Plate)
                 .map(|c| (c.index, c.height, c.tilt)),
+            paint: self
+                .paint
+                .filter(|_| self.tab == Tab::Plate)
+                .map(|paint| (paint.brush, self.filament_colours())),
         };
         let (event, response) = self.view3d.show(ui, &scene);
-        if self.face_mode {
+        if self.face_mode || (self.paint.is_some() && self.tab == Tab::Plate) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         if self.tab == Tab::Plate && self.plate.selected.is_some() {
@@ -3451,6 +3486,26 @@ impl App {
                 self.reset_drafts(None);
             }
             Event::Face(index, triangle) => self.lay_on_face(index, triangle),
+            Event::Paint(index, triangle, point) => {
+                if let Some(state) = self.paint {
+                    // The panel's hints are about the selected object.
+                    if self.plate.selected != Some(index) {
+                        self.plate.select_only(index);
+                        self.tree = None;
+                        self.reset_drafts(None);
+                    }
+                    // The whole stroke is one undo step: the plate settles
+                    // once the pointer is let go.
+                    stroke(
+                        &mut self.plate,
+                        index,
+                        triangle,
+                        point,
+                        state.radius,
+                        state.brush,
+                    );
+                }
+            }
             Event::Lift(entry, mm) => {
                 if let Some(&(object, volume)) = owners.get(entry)
                     && let Some(item) = self.plate.items.get(object)
@@ -3812,6 +3867,7 @@ impl eframe::App for App {
                     }
                 } else {
                     self.toolbar(&ctx, canvas);
+                    self.paint_panel(&ctx, canvas);
                     self.object_info(&ctx, canvas);
                     self.cut_window(&ctx, canvas);
                 }

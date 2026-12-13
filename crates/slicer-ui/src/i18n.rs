@@ -104,11 +104,13 @@ fn german(text: &str) -> Option<&'static str> {
         "Back view" => "Hinten",
         "Bambu Lab project (.gcode.3mf)" => "Bambu-Lab-Projekt (.gcode.3mf)",
         "Bed" => "Bett",
+        "Block" => "Sperren",
         "Bottom surface" => "Unterseite",
         "Bottom view" => "Unten",
         "Bridge" => "Brücke",
         "Bridging" => "Brücken",
         "Brim" => "Rand",
+        "Brush radius (mm)" => "Pinselradius (mm)",
         "Cancel" => "Abbrechen",
         "Cancelling" => "Wird abgebrochen",
         "Changed since this slice" => "Seit diesem Slice geändert",
@@ -144,6 +146,9 @@ fn german(text: &str) -> Option<&'static str> {
         "Diameter" => "Durchmesser",
         "Done" => "Fertig",
         "Dowel holes and pins" => "Dübellöcher und Stifte",
+        "Drag on a model to paint. Press Esc to stop." => {
+            "Zum Malen auf einem Modell ziehen. Esc beendet."
+        }
         "Drop STL or 3MF files here, or add them with + above the plate." => {
             "STL- oder 3MF-Dateien hier ablegen oder mit + über der Platte hinzufügen."
         }
@@ -151,6 +156,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Edit filament settings" => "Filamenteinstellungen bearbeiten",
         "Edit printer settings" => "Druckereinstellungen bearbeiten",
         "End" => "Ende",
+        "Enforce" => "Erzwingen",
+        "Erase" => "Radieren",
         "Every setting with search, also printer and filament values" => {
             "Alle Einstellungen mit Suche, auch Drucker- und Filamentwerte"
         }
@@ -274,6 +281,10 @@ fn german(text: &str) -> Option<&'static str> {
         "Overhang speed" => "Überhanggeschwindigkeit",
         "Overhang wall" => "Überhangwand",
         "Overhang wall full" => "Überhangwand voll",
+        "Paint" => "Malen",
+        "Paint seams, supports and colours (Esc to stop)" => {
+            "Nähte, Stützen und Farben malen (Esc beendet)"
+        }
         "Part" => "Teil",
         "Parts" => "Teile",
         "Plate" => "Platte",
@@ -384,6 +395,9 @@ fn german(text: &str) -> Option<&'static str> {
         "The object is printed without it" => "Das Objekt wird ohne es gedruckt",
         "The slice is older than the plate. Slice again to send the current version." => {
             "Der Slice ist älter als die Platte. Neu slicen, um den aktuellen Stand zu senden."
+        }
+        "This object has a filament set; painted colours do not apply to it." => {
+            "Für dieses Objekt ist ein Filament festgelegt; gemalte Farben wirken nicht."
         }
         "Time" => "Zeit",
         "Title" => "Titel",

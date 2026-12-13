@@ -60,6 +60,8 @@ pub enum Icon {
     Cut,
     /// The Project tab: a page with lines of text.
     Project,
+    /// Paint on the model: a brush with its tip filled.
+    Brush,
 }
 
 /// Draws `icon` into `rect` in `color`.
@@ -275,6 +277,17 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 [at(0.02, 0.5), at(0.98, 0.5)],
                 Stroke::new(stroke.width * 1.4, theme::ACCENT),
             );
+        }
+        Icon::Brush => {
+            line(&[(0.9, 0.1), (0.48, 0.52)]);
+            closed(&[
+                (0.4, 0.42),
+                (0.58, 0.6),
+                (0.34, 0.84),
+                (0.1, 0.9),
+                (0.16, 0.66),
+            ]);
+            painter.circle_filled(at(0.24, 0.76), 0.09 * size, theme::ACCENT);
         }
         Icon::Mirror => {
             closed(&[(0.08, 0.82), (0.4, 0.82), (0.4, 0.22)]);

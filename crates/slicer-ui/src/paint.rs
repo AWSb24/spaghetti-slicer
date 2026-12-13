@@ -1,0 +1,479 @@
+//! Painting triangles of a model: seams, supports and colours.
+
+use std::sync::Arc;
+
+use slicer_core::{Mesh, SeamPaint, SupportPaint};
+
+use crate::camera::Mat4;
+use crate::plate::{Item, Plate};
+use crate::scene::Triangles;
+
+/// Colour of triangles that enforce a seam or support.
+const ENFORCE: [u8; 3] = [0x2e, 0x86, 0xde];
+
+/// Colour of triangles that block a seam or support.
+const BLOCK: [u8; 3] = [0xd9, 0x3a, 0x3a];
+
+/// Colour of an extruder the palette does not name.
+const NO_COLOUR: [u8; 3] = [0x80; 3];
+
+/// What a brush stroke writes onto triangles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brush {
+    /// Paints for the seams; [`SeamPaint::None`] erases.
+    Seam(SeamPaint),
+    /// Paints for supports; [`SeamPaint::None`] erases.
+    Support(SupportPaint),
+    /// Gives triangles to an extruder, counted from 0.
+    Colour(u32),
+}
+
+/// The point in model coordinates that `matrix` (rotation, uniform scale
+/// and translation) maps to `point`.
+pub fn to_model(matrix: &Mat4, point: [f32; 3]) -> [f64; 3] {
+    let d = [0, 1, 2].map(|a| f64::from(point[a]) - f64::from(matrix[12 + a]));
+    let column = |c: usize| [0, 1, 2].map(|r| f64::from(matrix[4 * c + r]));
+    let length_squared = dot(column(0), column(0));
+    if length_squared == 0.0 {
+        return [0.0; 3];
+    }
+    [0, 1, 2].map(|c| dot(column(c), d) / length_squared)
+}
+
+/// The triangles a brush of `radius` mm (model coordinates) around `point`
+/// paints: always `hit`, and every triangle within `radius` of `point`
+/// that faces the same side as `hit`, so that the brush does not paint
+/// through a thin wall.
+pub fn brush_triangles(mesh: &Mesh, hit: usize, point: [f64; 3], radius: f64) -> Vec<usize> {
+    let Some(hit_corners) = corners(mesh, hit) else {
+        return Vec::new();
+    };
+    let hit_normal = normal(hit_corners);
+    (0..mesh.triangles.len())
+        .filter(|&index| {
+            index == hit
+                || corners(mesh, index).is_some_and(|triangle| {
+                    dot(normal(triangle), hit_normal) > 0.0
+                        && distance_to_triangle(point, triangle) <= radius
+                })
+        })
+        .collect()
+}
+
+/// Whether a filament is set for the object or one of its parts; it then
+/// overrides painted colours.
+pub fn colour_locked(item: &Item) -> bool {
+    item.extruder.is_some() || item.parts.iter().any(|part| part.extruder.is_some())
+}
+
+/// Paints `triangles` of the model of `item`, in its mesh and in the meshes
+/// of its parts. Returns whether anything changed; only then is the model
+/// copied. Colour strokes change nothing while the colour is locked.
+pub fn paint(item: &mut Item, triangles: &[usize], brush: Brush) -> bool {
+    if matches!(brush, Brush::Colour(_)) && colour_locked(item) {
+        return false;
+    }
+    let mesh = &item.model.mesh;
+    let changed: Vec<usize> = triangles
+        .iter()
+        .copied()
+        .filter(|&index| index < mesh.triangles.len() && differs(mesh, index, brush))
+        .collect();
+    if changed.is_empty() {
+        return false;
+    }
+    write(&mut Arc::make_mut(&mut item.model).mesh, &changed, brush);
+    // The model lists the triangles of the parts one after the other, and is
+    // built from the parts again when they change. Should the two ever not
+    // match, the parts are left alone rather than painted in wrong places.
+    let listed: usize = item
+        .parts
+        .iter()
+        .map(|part| part.mesh.triangles.len())
+        .sum();
+    if listed != item.model.mesh.triangles.len() {
+        return true;
+    }
+    let mut offset = 0;
+    for part in &mut item.parts {
+        let count = part.mesh.triangles.len();
+        let local: Vec<usize> = changed
+            .iter()
+            .filter_map(|&index| index.checked_sub(offset).filter(|&local| local < count))
+            .collect();
+        if !local.is_empty() {
+            write(Arc::make_mut(&mut part.mesh), &local, brush);
+        }
+        offset += count;
+    }
+    true
+}
+
+/// One step of a brush stroke on model `index` of the plate: the brush of
+/// `radius` mm on the bed touches triangle `hit` at `point` (model
+/// coordinates). Returns whether anything changed; the plate then counts as
+/// changed.
+pub fn stroke(
+    plate: &mut Plate,
+    index: usize,
+    hit: usize,
+    point: [f64; 3],
+    radius: f64,
+    brush: Brush,
+) -> bool {
+    let Some(item) = plate.items.get_mut(index) else {
+        return false;
+    };
+    let radius = radius / item.placement.scale.max(1e-6);
+    let triangles = brush_triangles(&item.model.mesh, hit, point, radius);
+    let changed = paint(item, &triangles, brush);
+    if changed {
+        plate.serial += 1;
+    }
+    changed
+}
+
+/// The painted triangles of `mesh` for the kind of `brush`, one colour per
+/// state, to draw over the model. Seam and support show what is enforced
+/// and blocked; colour shows every triangle in the `palette` entry of its
+/// extruder. States without triangles are left out.
+pub fn overlay(mesh: &Mesh, brush: Brush, palette: &[[u8; 3]]) -> Vec<([u8; 3], Triangles)> {
+    let mut groups: Vec<([u8; 3], Triangles)> = Vec::new();
+    for index in 0..mesh.triangles.len() {
+        let state = match brush {
+            Brush::Seam(_) => mesh.seam(index),
+            Brush::Support(_) => mesh.support(index),
+            Brush::Colour(_) => SeamPaint::None,
+        };
+        let colour = match (brush, state) {
+            (Brush::Colour(_), _) => palette
+                .get(mesh.extruder(index) as usize)
+                .copied()
+                .unwrap_or(NO_COLOUR),
+            (_, SeamPaint::Enforce) => ENFORCE,
+            (_, SeamPaint::Block) => BLOCK,
+            (_, SeamPaint::None) => continue,
+        };
+        let Some(triangle) = corners(mesh, index) else {
+            continue;
+        };
+        let triangle = triangle.map(|p| p.map(|c| c as f32));
+        match groups.iter_mut().find(|(known, _)| *known == colour) {
+            Some((_, drawn)) => drawn.push(triangle),
+            None => {
+                let mut drawn = Triangles::default();
+                drawn.push(triangle);
+                groups.push((colour, drawn));
+            }
+        }
+    }
+    groups
+}
+
+/// Whether `brush` would change triangle `index`.
+fn differs(mesh: &Mesh, index: usize, brush: Brush) -> bool {
+    match brush {
+        Brush::Seam(paint) => mesh.seam(index) != paint,
+        Brush::Support(paint) => mesh.support(index) != paint,
+        Brush::Colour(extruder) => mesh.extruder(index) != extruder,
+    }
+}
+
+/// Writes `brush` onto the triangles `indices` of `mesh`.
+fn write(mesh: &mut Mesh, indices: &[usize], brush: Brush) {
+    match brush {
+        Brush::Seam(paint) => indices.iter().for_each(|&i| mesh.set_seam(i, paint)),
+        Brush::Support(paint) => indices.iter().for_each(|&i| mesh.set_support(i, paint)),
+        Brush::Colour(extruder) => {
+            mesh.extruders.resize(mesh.triangles.len(), 0);
+            for &index in indices {
+                if let Some(slot) = mesh.extruders.get_mut(index) {
+                    *slot = extruder;
+                }
+            }
+        }
+    }
+}
+
+/// The corners of triangle `index`, if it and its indices exist.
+fn corners(mesh: &Mesh, index: usize) -> Option<[[f64; 3]; 3]> {
+    let [a, b, c] = mesh
+        .triangles
+        .get(index)?
+        .map(|i| mesh.vertices.get(i as usize).copied());
+    Some([a?, b?, c?])
+}
+
+/// The face normal of a triangle, not normalised.
+fn normal([a, b, c]: [[f64; 3]; 3]) -> [f64; 3] {
+    cross(sub(b, a), sub(c, a))
+}
+
+/// The distance between `point` and a triangle.
+fn distance_to_triangle(point: [f64; 3], triangle: [[f64; 3]; 3]) -> f64 {
+    let gap = sub(closest_point(point, triangle), point);
+    dot(gap, gap).sqrt()
+}
+
+/// The point of the triangle closest to `p`, after Ericson, Real-Time
+/// Collision Detection.
+fn closest_point(p: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> [f64; 3] {
+    let along = |from: [f64; 3], by: [f64; 3], t: f64| [0, 1, 2].map(|i| from[i] + by[i] * t);
+    let ratio = |n: f64, d: f64| if d == 0.0 { 0.0 } else { n / d };
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return along(a, ab, ratio(d1, d1 - d3));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return along(a, ac, ratio(d2, d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return along(b, sub(c, b), ratio(d4 - d3, (d4 - d3) + (d5 - d6)));
+    }
+    let sum = va + vb + vc;
+    if sum == 0.0 {
+        return a;
+    }
+    along(along(a, ab, vb / sum), ac, vc / sum)
+}
+
+/// `a - b`.
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| a[i] - b[i])
+}
+
+/// The dot product.
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The cross product.
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use slicer_profiles::Settings;
+
+    use super::*;
+    use crate::plate::{Model, Placement, Plate};
+    use crate::project::{ProjectInfo, ProjectSettings, load_project, save_project};
+    use crate::scene::model_matrix;
+    use crate::settings::CommonSettings;
+
+    fn cube() -> Mesh {
+        Mesh::cuboid(10.0, 10.0, 10.0)
+    }
+
+    fn item() -> Item {
+        let model = Model::from_mesh("cube", cube()).unwrap();
+        Item::new(model, Placement::centered(&Settings::default()))
+    }
+
+    /// The triangles of `mesh` that lie flat at height `z`.
+    fn at_height(mesh: &Mesh, z: f64) -> Vec<usize> {
+        (0..mesh.triangles.len())
+            .filter(|&i| {
+                corners(mesh, i)
+                    .unwrap()
+                    .iter()
+                    .all(|c| (c[2] - z).abs() < 1e-9)
+            })
+            .collect()
+    }
+
+    fn enforced(mesh: &Mesh) -> Vec<usize> {
+        (0..mesh.triangles.len())
+            .filter(|&i| mesh.support(i) == SeamPaint::Enforce)
+            .collect()
+    }
+
+    #[test]
+    fn brush_stays_on_the_side_it_hits() {
+        let mesh = cube();
+        let top = at_height(&mesh, 10.0);
+        // A thin wall: the bottom is within reach but faces the other way.
+        let found = brush_triangles(&mesh, top[0], [5.0, 5.0, 10.0], 20.0);
+        assert!(top.iter().all(|i| found.contains(i)), "{found:?}");
+        let bottom = at_height(&mesh, 0.0);
+        assert!(bottom.iter().all(|i| !found.contains(i)), "{found:?}");
+        assert_eq!(
+            brush_triangles(&mesh, top[0], [500.0; 3], 0.0),
+            vec![top[0]]
+        );
+        assert!(brush_triangles(&mesh, 99, [0.0; 3], 1.0).is_empty());
+    }
+
+    #[test]
+    fn to_model_undoes_the_model_matrix() {
+        let model = Model::from_mesh("cube", cube()).unwrap();
+        let placement = Placement {
+            center: [70.0, 40.0],
+            rotation_deg: 30.0,
+            scale: 2.0,
+        };
+        let m = model_matrix(&model, &placement);
+        let p = [1.0_f32, -2.0, 3.0];
+        let placed = [0, 1, 2].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+        let back = to_model(&m, placed);
+        for a in 0..3 {
+            assert!((back[a] - f64::from(p[a])).abs() < 1e-4, "{back:?}");
+        }
+    }
+
+    #[test]
+    fn a_stroke_copies_the_model_only_if_it_changes_something() {
+        let mut item = item();
+        let held = Arc::clone(&item.model);
+        assert!(!paint(&mut item, &[0], Brush::Support(SeamPaint::None)));
+        assert!(Arc::ptr_eq(&held, &item.model));
+        assert!(paint(
+            &mut item,
+            &[0, 99],
+            Brush::Support(SeamPaint::Enforce)
+        ));
+        assert_eq!(enforced(&item.model.mesh), vec![0]);
+        assert!(!held.mesh.has_support_paint());
+    }
+
+    #[test]
+    fn paint_survives_changes_of_the_parts() {
+        let mut item = item();
+        item.add_part("second", cube());
+        let first = item.parts[0].mesh.triangles.len();
+        let painted = [1, first + 2];
+        assert!(paint(
+            &mut item,
+            &painted,
+            Brush::Support(SeamPaint::Enforce)
+        ));
+        assert!(paint(&mut item, &painted, Brush::Colour(1)));
+        assert_eq!(enforced(&item.parts[1].mesh), vec![2]);
+        item.rebuild();
+        assert_eq!(enforced(&item.model.mesh), painted);
+        assert_eq!(item.model.mesh.extruder(first + 2), 1);
+        let mirrored = item.model.mirrored(0, 0.0);
+        assert_eq!(enforced(&mirrored.mesh), painted);
+    }
+
+    #[test]
+    fn a_stroke_marks_the_plate_as_changed_and_scales_the_brush() {
+        let mut plate = Plate::default();
+        let mut item = item();
+        item.placement.scale = 2.0;
+        plate.items.push(item);
+        let brush = Brush::Seam(SeamPaint::Enforce);
+        let mesh = &plate.items[0].model.mesh;
+        let top = at_height(mesh, 10.0)[0];
+        // 8 mm on the bed are 4 mm of the model: from a corner of the top
+        // only the triangles at that corner are in reach.
+        let point = [-5.0, -5.0, 10.0];
+        assert!(stroke(&mut plate, 0, top, point, 8.0, brush));
+        assert_eq!(plate.serial, 1);
+        let painted = (0..12)
+            .filter(|&i| plate.items[0].model.mesh.seam(i) == SeamPaint::Enforce)
+            .count();
+        assert!((1..12).contains(&painted), "{painted}");
+        assert!(!stroke(&mut plate, 0, top, point, 8.0, brush));
+        assert!(!stroke(&mut plate, 5, top, point, 8.0, brush));
+        assert_eq!(plate.serial, 1);
+    }
+
+    #[test]
+    fn strokes_reach_the_meshes_that_are_sliced() {
+        let mut plate = Plate::default();
+        plate.items.push(item());
+        let mesh = &plate.items[0].model.mesh;
+        let top = at_height(mesh, 10.0)[0];
+        let point = [0.0, 0.0, 10.0];
+        for brush in [
+            Brush::Seam(SeamPaint::Block),
+            Brush::Support(SeamPaint::Enforce),
+            Brush::Colour(1),
+        ] {
+            assert!(stroke(&mut plate, 0, top, point, 0.0, brush));
+        }
+        let painted = enforced(&plate.items[0].model.mesh);
+        assert!(painted.contains(&top), "{painted:?}");
+        let sliced = &plate.meshes()[0];
+        assert_eq!(enforced(sliced), painted);
+        for index in painted {
+            assert_eq!(sliced.seam(index), SeamPaint::Block);
+            assert_eq!(sliced.extruder(index), 1);
+        }
+    }
+
+    #[test]
+    fn a_set_filament_locks_the_colour() {
+        let mut item = item();
+        item.set_object_extruder(Some(1));
+        assert!(colour_locked(&item));
+        assert!(!paint(&mut item, &[0], Brush::Colour(0)));
+        assert!(paint(&mut item, &[0], Brush::Seam(SeamPaint::Block)));
+    }
+
+    #[test]
+    fn overlay_groups_triangles_by_state() {
+        let mut mesh = cube();
+        assert!(overlay(&mesh, Brush::Seam(SeamPaint::None), &[]).is_empty());
+        mesh.set_seam(0, SeamPaint::Block);
+        let seams = overlay(&mesh, Brush::Seam(SeamPaint::None), &[]);
+        assert_eq!(seams.len(), 1);
+        assert_eq!(seams[0].0, BLOCK);
+        let colours = overlay(&mesh, Brush::Colour(0), &[[1, 2, 3]]);
+        assert_eq!(colours.len(), 1);
+        assert_eq!(colours[0].1.positions.len(), 3 * mesh.triangles.len());
+    }
+
+    #[test]
+    fn paint_of_parts_survives_the_project_file() {
+        let mut item = item();
+        item.add_part("second", cube());
+        let first = item.parts[0].mesh.triangles.len();
+        let painted = [1, first + 2];
+        assert!(paint(
+            &mut item,
+            &painted,
+            Brush::Support(SeamPaint::Enforce)
+        ));
+        let mut plate = Plate::default();
+        plate.items.push(item);
+        let slice = Settings::default();
+        let settings = ProjectSettings {
+            files: Vec::new(),
+            common: CommonSettings::from_settings(&slice),
+            edits: Default::default(),
+            overrides: String::new(),
+        };
+        let info = ProjectInfo::default();
+        let bytes = save_project(&[&plate], &settings, &info, &slice).unwrap();
+        let (loaded, _) = load_project(&bytes).unwrap();
+        let back = &loaded.plates[0].items[0];
+        assert_eq!(enforced(&back.model.mesh), painted);
+        assert_eq!(enforced(&back.parts[1].mesh), vec![2]);
+    }
+}
