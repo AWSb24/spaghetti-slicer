@@ -319,6 +319,7 @@ fn write_mesh(out: &mut Writer, mesh: &Mesh) {
         triangles,
         extruders,
         seams,
+        supports,
     } = mesh;
     out.len(vertices.len());
     for vertex in vertices {
@@ -330,13 +331,24 @@ fn write_mesh(out: &mut Writer, mesh: &Mesh) {
     }
     out.len(extruders.len());
     extruders.iter().for_each(|&e| out.u32(e));
-    out.len(seams.len());
-    for seam in seams {
-        out.u8(match seam {
-            SeamPaint::None => 0,
-            SeamPaint::Enforce => 1,
-            SeamPaint::Block => 2,
-        });
+    for paint in [seams, supports] {
+        out.len(paint.len());
+        for seam in paint {
+            out.u8(match seam {
+                SeamPaint::None => 0,
+                SeamPaint::Enforce => 1,
+                SeamPaint::Block => 2,
+            });
+        }
+    }
+}
+
+fn read_paint(input: &mut Reader) -> Result<SeamPaint, Malformed> {
+    match input.u8()? {
+        0 => Ok(SeamPaint::None),
+        1 => Ok(SeamPaint::Enforce),
+        2 => Ok(SeamPaint::Block),
+        _ => Err(Malformed),
     }
 }
 
@@ -345,12 +357,8 @@ fn read_mesh(input: &mut Reader) -> Result<Mesh, Malformed> {
         vertices: input.list(|input| Ok([input.f64()?, input.f64()?, input.f64()?]))?,
         triangles: input.list(|input| Ok([input.u32()?, input.u32()?, input.u32()?]))?,
         extruders: input.list(Reader::u32)?,
-        seams: input.list(|input| match input.u8()? {
-            0 => Ok(SeamPaint::None),
-            1 => Ok(SeamPaint::Enforce),
-            2 => Ok(SeamPaint::Block),
-            _ => Err(Malformed),
-        })?,
+        seams: input.list(read_paint)?,
+        supports: input.list(read_paint)?,
     })
 }
 

@@ -16,7 +16,7 @@ pub mod thumbnail;
 
 pub use cut::{DOWEL_WALL, Dowels};
 pub use diagnostics::{Diagnose, Diagnostic, Diagnostics, Severity};
-pub use mesh::{Mesh, SeamPaint};
+pub use mesh::{Mesh, SeamPaint, SupportPaint};
 pub use parallel::parallel_map;
 pub use polygon::{Contour, Point, Shape, Shapes};
 pub use repair::MeshRepair;

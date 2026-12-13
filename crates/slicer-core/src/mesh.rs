@@ -20,7 +20,15 @@ pub struct Mesh {
     /// otherwise one entry per triangle (or fewer: the missing ones are
     /// unpainted). Read it through [`Mesh::seam`], which tolerates both.
     pub seams: Vec<SeamPaint>,
+    /// Support painting of each triangle, kept like [`Mesh::seams`]. Read
+    /// it through [`Mesh::support`].
+    pub supports: Vec<SupportPaint>,
 }
+
+/// What the user painted on a triangle for supports: overhangs there get
+/// support whatever the settings say ([`SeamPaint::Enforce`]), or none
+/// ([`SeamPaint::Block`]).
+pub type SupportPaint = SeamPaint;
 
 /// What the user painted on a triangle for the seams of the walls that
 /// pass it: the seam should go there, or must not.
@@ -57,17 +65,37 @@ impl Mesh {
         self.seams.iter().any(|&paint| paint != SeamPaint::None)
     }
 
-    /// Keeps the seam painting of the triangles whose entry in `keep` is
-    /// true, one entry per triangle before the removal.
-    pub(crate) fn retain_seams(&mut self, keep: impl Fn(usize) -> bool) {
-        if self.seams.is_empty() {
+    /// Support painting of triangle `index`.
+    pub fn support(&self, index: usize) -> SupportPaint {
+        self.supports.get(index).copied().unwrap_or_default()
+    }
+
+    /// Paints triangle `index` for supports.
+    pub fn set_support(&mut self, index: usize, paint: SupportPaint) {
+        if paint == SeamPaint::None && self.supports.len() <= index {
             return;
         }
-        let mut index = 0;
-        self.seams.retain(|_| {
-            index += 1;
-            keep(index - 1)
-        });
+        if self.supports.len() <= index {
+            self.supports.resize(index + 1, SeamPaint::None);
+        }
+        self.supports[index] = paint;
+    }
+
+    /// Whether some triangle is painted for supports.
+    pub fn has_support_paint(&self) -> bool {
+        self.supports.iter().any(|&paint| paint != SeamPaint::None)
+    }
+
+    /// Keeps the seam and support painting of the triangles whose entry in
+    /// `keep` is true, one entry per triangle before the removal.
+    pub(crate) fn retain_seams(&mut self, keep: impl Fn(usize) -> bool) {
+        for paint in [&mut self.seams, &mut self.supports] {
+            let mut index = 0;
+            paint.retain(|_| {
+                index += 1;
+                keep(index - 1)
+            });
+        }
     }
 
     /// Extruder that prints triangle `index`.
@@ -165,6 +193,7 @@ impl Mesh {
             ],
             extruders: Vec::new(),
             seams: Vec::new(),
+            supports: Vec::new(),
         }
     }
 
@@ -229,6 +258,11 @@ impl Mesh {
             self.seams.resize(first, SeamPaint::None);
             self.seams
                 .extend((0..other.triangles.len()).map(|i| other.seam(i)));
+        }
+        if other.has_support_paint() {
+            self.supports.resize(first, SeamPaint::None);
+            self.supports
+                .extend((0..other.triangles.len()).map(|i| other.support(i)));
         }
     }
 
@@ -728,6 +762,36 @@ mod tests {
         flat.set_seam(5, SeamPaint::Block);
         assert_eq!(flat.remove_degenerate(1e-6), 1);
         assert_eq!(flat.seam(4), SeamPaint::Block);
+    }
+
+    #[test]
+    fn support_painting_follows_its_triangles() {
+        let mut cube = Mesh::cuboid(10.0, 10.0, 10.0);
+        assert!(!cube.has_support_paint());
+        cube.set_support(4, SupportPaint::Block);
+        assert_eq!(
+            (cube.support(4), cube.seam(4)),
+            (SupportPaint::Block, SeamPaint::None)
+        );
+        let mut mesh = Mesh::cuboid(5.0, 5.0, 5.0);
+        mesh.merge(&cube);
+        assert_eq!(mesh.support(16), SupportPaint::Block);
+        assert!(mesh.seams.is_empty());
+        for half in cube.cut(5.0) {
+            let painted: Vec<usize> = (0..half.triangles.len())
+                .filter(|&i| half.support(i) == SupportPaint::Block)
+                .collect();
+            assert!(!painted.is_empty());
+            assert!(painted.iter().all(|&i| {
+                (half.triangles[i].iter()).all(|&v| half.vertices[v as usize][1] == 0.0)
+            }));
+        }
+        let mut flat = Mesh::cuboid(10.0, 10.0, 10.0);
+        flat.vertices.push([0.0, 0.0, 0.0]);
+        flat.triangles.insert(0, [0, 8, 8]);
+        flat.set_support(5, SupportPaint::Enforce);
+        assert_eq!(flat.remove_degenerate(1e-6), 1);
+        assert_eq!(flat.support(4), SupportPaint::Enforce);
     }
 
     #[test]

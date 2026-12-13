@@ -1330,6 +1330,7 @@ mod tests {
             triangles,
             extruders: Vec::new(),
             seams: Vec::new(),
+            supports: Vec::new(),
         }
     }
 
@@ -1546,6 +1547,7 @@ mod tests {
             triangles: (0..n).map(|k| [0, k + 1, (k + 1) % n + 1]).collect(),
             extruders: Vec::new(),
             seams: Vec::new(),
+            supports: Vec::new(),
         };
         let repair = fan.repair(1e-6);
         assert_eq!((repair.holes, repair.open_edges), (0, 70));

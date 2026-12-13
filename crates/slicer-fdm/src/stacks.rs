@@ -88,6 +88,7 @@ pub(crate) fn generate(
     diagnostics: &mut Diagnostics,
     stop: &AtomicBool,
     progress: &Progress,
+    plan: bool,
 ) -> Result<Toolpaths, FdmError> {
     plate::check(objects, placement, settings, diagnostics)?;
     let placed = sequential::place(objects, own, placement, settings)?;
@@ -123,6 +124,7 @@ pub(crate) fn generate(
         raft_lift: rafted.then_some(lift),
         stop,
         progress,
+        plan,
     };
     let mut parts: Vec<(usize, Layer)> = Vec::new();
     let mut raft_under: Option<RaftUnder> = None;
@@ -164,8 +166,12 @@ pub(crate) fn generate(
         tower.report(overlap, settings, diagnostics);
     }
     // The raft goes under all stacks, which move up onto it.
-    let raft = raft_under
-        .and_then(|(footprint, tools)| raft::build(&footprint, &[], settings, tools, &[], None));
+    let raft = match plan {
+        true => rafted.then(|| raft::planned(settings)),
+        false => raft_under.and_then(|(footprint, tools)| {
+            raft::build(&footprint, &[], settings, tools, &[], None)
+        }),
+    };
     if let Some(raft) = raft {
         for layer in &mut layers {
             layer.z += lift;
@@ -194,6 +200,8 @@ struct Plate<'a> {
     raft_lift: Option<f64>,
     stop: &'a AtomicBool,
     progress: &'a Progress,
+    /// Whether only the layers are wanted, without paths.
+    plan: bool,
 }
 
 impl Plate<'_> {
@@ -262,6 +270,7 @@ impl Plate<'_> {
             around: around.to_vec(),
             raft_lift: self.raft_lift,
             raft: None,
+            plan: self.plan,
         };
         let toolpaths = crate::generate_together(
             &meshes,

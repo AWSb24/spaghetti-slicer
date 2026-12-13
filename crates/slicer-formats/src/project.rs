@@ -7,7 +7,7 @@
 use slicer_core::Mesh;
 
 use crate::threemf::{
-    CORE_NS, DEFAULT_MODEL_PART, Emit, IDENTITY, MODEL_RELATIONSHIP, Package, Reference,
+    CORE_NS, DEFAULT_MODEL_PART, Emit, IDENTITY, MODEL_RELATIONSHIP, PAINT_NS, Package, Reference,
     ThreeMfError, push_mesh, write_binary_package,
 };
 
@@ -77,7 +77,7 @@ fn content_type(name: &str) -> &'static str {
 pub fn write_project(project: &ProjectPackage) -> Result<Vec<u8>, ThreeMfError> {
     const XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     let mut model = format!(
-        "{XML}<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"{CORE_NS}\">\n <metadata name=\"Application\">spaghetti-slicer-{}</metadata>\n <resources>\n",
+        "{XML}<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"{CORE_NS}\" xmlns:s=\"{PAINT_NS}\">\n <metadata name=\"Application\">spaghetti-slicer-{}</metadata>\n <resources>\n",
         env!("CARGO_PKG_VERSION")
     );
     for (name, value) in &project.metadata {
@@ -268,6 +268,7 @@ mod tests {
             triangles: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
             extruders: Vec::new(),
             seams: Vec::new(),
+            supports: Vec::new(),
         }
     }
 

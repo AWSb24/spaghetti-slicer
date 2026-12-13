@@ -48,6 +48,22 @@ pub(crate) fn heights(settings: &Settings, count: usize) -> Vec<f64> {
         .collect()
 }
 
+/// The layers of a raft as [`build`] lays them, without paths.
+pub(crate) fn planned(settings: &Settings) -> Vec<Layer> {
+    let mut z = 0.0;
+    (heights(settings, settings.raft_layers as usize).into_iter())
+        .map(|height| {
+            z += height;
+            Layer {
+                z,
+                height,
+                paths: Vec::new(),
+                spiral: false,
+            }
+        })
+        .collect()
+}
+
 /// The extruders that print a raft: `skirt` the skirt around it (and a
 /// draft shield), `base` its lower layers (`support_extruder`), `top` its
 /// solid top layers (`support_interface_extruder`).

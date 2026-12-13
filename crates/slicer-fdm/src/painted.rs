@@ -67,6 +67,7 @@ pub(crate) fn regions(
             .collect(),
         extruders: Vec::new(),
         seams: Vec::new(),
+        supports: Vec::new(),
     };
     let mut own: Vec<Vec<Shapes>> = used
         .iter()

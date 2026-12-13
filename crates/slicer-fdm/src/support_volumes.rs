@@ -1,8 +1,10 @@
 //! Support blockers and enforcers: volumes of an object that are not
-//! printed and say where supports go, whatever the settings say.
+//! printed and say where supports go, whatever the settings say. Triangles
+//! of an object painted for supports ([`Mesh::supports`]) work the same
+//! way, as if a volume covered them on the layers they cross.
 
 use slicer_core::slice::slice_mesh;
-use slicer_core::{Mesh, Shapes, parallel_map, polygon};
+use slicer_core::{Mesh, Shapes, SupportPaint, parallel_map, polygon};
 
 use crate::DEGENERATE_HEIGHT;
 use crate::plate::Placement;
@@ -98,6 +100,106 @@ pub(crate) fn any_of(volumes: &[Vec<SupportVolume>], kind: SupportVolumeKind) ->
     volumes.iter().flatten().any(|volume| volume.kind == kind)
 }
 
+/// Whether a volume or the painting of a triangle enforces supports.
+pub(crate) fn enforcing(volumes: &[Vec<SupportVolume>], objects: &[Mesh]) -> bool {
+    any_of(volumes, SupportVolumeKind::Enforcer)
+        || (objects.iter()).any(|object| object.supports.contains(&SupportPaint::Enforce))
+}
+
+/// The areas the triangles of `mesh`, placed on the bed, are painted for
+/// supports on, per layer of `cut_heights`: blocked and enforced. A layer
+/// reaches halfway to the cut heights next to it; a triangle counts on
+/// every layer it crosses with the part of it inside the layer, seen from
+/// above.
+// ponytail: a painted wall that stands upright covers no area from above
+// and so enforces or blocks nothing; Orca Slicer and Bambu Studio also
+// take the support under overhangs only.
+fn painted(mesh: &Mesh, cut_heights: &[f64]) -> [Vec<Shapes>; 2] {
+    let layers = cut_heights.len();
+    let mut found: [Vec<Shapes>; 2] = [vec![Vec::new(); layers], vec![Vec::new(); layers]];
+    if layers == 0 {
+        return found;
+    }
+    // Where every layer ends at the top.
+    let tops: Vec<f64> = (0..layers)
+        .map(|i| match cut_heights.get(i + 1) {
+            Some(next) => (cut_heights[i] + next) / 2.0,
+            None => cut_heights[i] + (cut_heights[i] - bottom_of(cut_heights, i)),
+        })
+        .collect();
+    for (index, triangle) in mesh.triangles.iter().enumerate() {
+        let slot = match mesh.support(index) {
+            SupportPaint::None => continue,
+            SupportPaint::Block => 0,
+            SupportPaint::Enforce => 1,
+        };
+        let corners = triangle.map(|v| mesh.vertices[v as usize]);
+        let low = corners.iter().map(|c| c[2]).fold(f64::INFINITY, f64::min);
+        let high = corners
+            .iter()
+            .map(|c| c[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let first = tops.partition_point(|&top| top < low);
+        for layer in first..layers {
+            let bottom = if layer == 0 {
+                f64::NEG_INFINITY
+            } else {
+                tops[layer - 1]
+            };
+            if bottom > high {
+                break;
+            }
+            let part = clip_z(&clip_z(&corners, bottom, false), tops[layer], true);
+            let mut contour: Vec<[f64; 2]> = part.iter().map(|p| [p[0], p[1]]).collect();
+            let area = polygon::signed_area(&contour);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            if area < 0.0 {
+                contour.reverse();
+            }
+            found[slot][layer].push(vec![contour]);
+        }
+    }
+    for areas in &mut found {
+        *areas = parallel_map(layers, |layer| match areas[layer].first() {
+            Some(one) => polygon::union(&areas[layer], &vec![one.clone()]),
+            None => Vec::new(),
+        });
+    }
+    found
+}
+
+/// Where layer `index` of `cut_heights` starts at the bottom: halfway to
+/// the cut height below, the first one as far below its cut height as the
+/// next one is above it.
+fn bottom_of(cut_heights: &[f64], index: usize) -> f64 {
+    match index {
+        0 => match cut_heights.get(1) {
+            Some(next) => cut_heights[0] - (next - cut_heights[0]) / 2.0,
+            None => 0.0,
+        },
+        _ => (cut_heights[index - 1] + cut_heights[index]) / 2.0,
+    }
+}
+
+/// The part of the polygon `points` at or above `z` (below for `below`).
+fn clip_z(points: &[[f64; 3]], z: f64, below: bool) -> Vec<[f64; 3]> {
+    let inside = |p: &[f64; 3]| if below { p[2] <= z } else { p[2] >= z };
+    let mut out = Vec::new();
+    for (i, a) in points.iter().enumerate() {
+        let b = &points[(i + 1) % points.len()];
+        if inside(a) {
+            out.push(*a);
+        }
+        if inside(a) != inside(b) {
+            let t = (z - a[2]) / (b[2] - a[2]);
+            out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), z]);
+        }
+    }
+    out
+}
+
 /// How much wider the other objects near a volume are taken out of it, so
 /// that their own overhangs surely lie outside it.
 const OTHER_OBJECT_MARGIN: f64 = 0.05;
@@ -171,7 +273,7 @@ pub(crate) fn masks(
     shift: Option<[f64; 3]>,
     cut_heights: &[f64],
 ) -> Option<SupportMasks> {
-    if volumes.iter().all(Vec::is_empty) {
+    if volumes.iter().all(Vec::is_empty) && !objects.iter().any(Mesh::has_support_paint) {
         return None;
     }
     let layers = cut_heights.len();
@@ -200,17 +302,24 @@ pub(crate) fn masks(
     // Objects without other objects near their volumes go together.
     let mut common = Areas::default();
     let mut own: Vec<(Areas, Vec<usize>)> = Vec::new();
-    for (number, (object, list)) in objects.iter().zip(volumes).enumerate() {
+    for (number, object) in objects.iter().enumerate() {
+        let list = volumes.get(number).map_or(&[][..], Vec::as_slice);
         let object_lift = lift(object);
         let meshes: Vec<(SupportVolumeKind, Mesh)> = list
             .iter()
             .take(MAX_SUPPORT_VOLUMES)
             .map(|volume| (volume.kind, place(volume.mesh.clone(), object_lift)))
             .collect();
-        if meshes.is_empty() {
+        let paint = object.has_support_paint().then(|| {
+            let placed = place(object.clone(), object_lift);
+            (outline(&placed), painted(&placed, cut_heights))
+        });
+        if meshes.is_empty() && paint.is_none() {
             continue;
         }
-        let boxes: Vec<[f64; 4]> = meshes.iter().filter_map(|(_, m)| outline(m)).collect();
+        let boxes: Vec<[f64; 4]> = (meshes.iter().filter_map(|(_, m)| outline(m)))
+            .chain(paint.as_ref().and_then(|(spot, _)| *spot))
+            .collect();
         let near: Vec<usize> = (0..objects.len())
             .filter(|&other| {
                 other != number
@@ -225,6 +334,10 @@ pub(crate) fn masks(
         };
         for (kind, mesh) in &meshes {
             areas.add(*kind, &slice_mesh(mesh, cut_heights), layers);
+        }
+        if let Some((_, [blocked, enforced])) = &paint {
+            areas.add(SupportVolumeKind::Blocker, blocked, layers);
+            areas.add(SupportVolumeKind::Enforcer, enforced, layers);
         }
         if !near.is_empty() {
             own.push((separate, near));

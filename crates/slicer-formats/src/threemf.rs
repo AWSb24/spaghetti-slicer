@@ -16,15 +16,22 @@
 //! object and of each of its parts, which the mesh keeps for their
 //! triangles, and of each modifier ([`PlateObject::modifier_extruders`]).
 //!
-//! Seam painting is read in this slicer's own form, an attribute of the
-//! `<triangle>` in the namespace [`PAINT_NS`]: `seam="enforce"` (the seam
-//! goes there) or `seam="block"` (it must not). Declared like any 3MF
-//! extension (`xmlns:s="urn:spaghetti-slicer:paint:2026"`, then
+//! Seam and support painting is read and written in this slicer's own
+//! form, attributes of the `<triangle>` in the namespace [`PAINT_NS`]:
+//! `seam="enforce"` (the seam goes there) or `seam="block"` (it must not),
+//! and `support="enforce"` or `support="block"` alike. Declared like any
+//! 3MF extension (`xmlns:s="urn:spaghetti-slicer:paint:2026"`, then
 //! `<triangle v1=".." v2=".." v3=".." s:seam="enforce"/>`), but never
-//! required, so other readers skip it. The painting of Orca Slicer and
-//! Bambu Studio (unprefixed attributes like `paint_color` on `<triangle>`,
-//! worked out from the user's saved project files) is reported as
-//! `model.paint_ignored` and not read.
+//! required, so other readers skip it.
+//!
+//! The painting of Orca Slicer, Bambu Studio and PrusaSlicer is read too:
+//! `paint_seam`, `paint_supports` and `paint_color` (PrusaSlicer:
+//! `custom_seam`, `custom_supports` and `mmu_segmentation`), each a code
+//! that splits the triangle into smaller ones with a state each
+//! ([`decode_painting`]). The whole triangle takes the state that covers
+//! most of it, reported as `model.paint_approximated` where others cover
+//! some of it; painting that cannot be read is reported as
+//! `model.paint_ignored`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -70,6 +77,32 @@ const MAX_TEXTURE_PIXELS: u64 = 1 << 24;
 /// [`Materials::resolve`]); the rest of the value is the colour's index.
 /// Extruders a project names stay below it.
 const PENDING: u32 = 1 << 31;
+/// Marks the extruder of a triangle painted with a colour while the
+/// extruders of objects and parts are given, so that they leave it.
+const PAINTED: u32 = 1 << 30;
+
+/// Gives the triangles from `first` on `extruder`, except those painted
+/// with a colour.
+fn give_extruder(mesh: &mut Mesh, first: usize, extruder: u32) {
+    match mesh.extruders.get_mut(first..) {
+        Some(tail) if tail.iter().any(|&e| e & PAINTED != 0 && e < PENDING) => {
+            for e in tail
+                .iter_mut()
+                .filter(|e| **e & PAINTED == 0 || **e >= PENDING)
+            {
+                *e = extruder;
+            }
+        }
+        _ => mesh.set_extruder(first, extruder),
+    }
+}
+
+/// Turns the marks of painted colours into their extruders.
+fn finish_paint(mesh: &mut Mesh) {
+    for e in mesh.extruders.iter_mut().filter(|e| **e < PENDING) {
+        *e &= !PAINTED;
+    }
+}
 /// A triangle property attribute (`pid`, `p1`, `p2`, `p3`) that is not
 /// given.
 const NONE: u32 = u32::MAX;
@@ -287,6 +320,12 @@ pub(crate) struct Object {
     properties: Vec<TriangleProperty>,
     /// The seam painting of every triangle, or empty if none is painted.
     seams: Vec<SeamPaint>,
+    /// The support painting of every triangle, or empty if none is
+    /// painted.
+    supports: Vec<SeamPaint>,
+    /// The extruder (from 1) every triangle is painted for, 0 for none, or
+    /// empty if none is painted.
+    colours: Vec<u32>,
     /// The object's `pid` and `pindex`: the property of triangles that
     /// name none.
     pid: Option<u32>,
@@ -399,6 +438,9 @@ pub(crate) struct Part {
     /// Painting of triangles that is not read, by attribute: how many
     /// triangles carry it.
     unread_paint: BTreeMap<String, usize>,
+    /// How many triangles are painted with several states, of which they
+    /// take the one that covers most of them.
+    approximated_paint: usize,
 }
 
 /// Red, green and blue of a `#RRGGBB` or `#RRGGBBAA` colour of a 3MF file.
@@ -670,10 +712,20 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
                                 object.properties.resize(object.triangles.len(), [NONE; 4]);
                                 object.properties.push(property);
                             }
-                            let seam = paint(&reader, &element, &mut part.unread_paint);
-                            if seam != SeamPaint::None {
-                                object.seams.resize(object.triangles.len(), SeamPaint::None);
-                                object.seams.push(seam);
+                            let found = paint(&reader, &element, &mut part.unread_paint);
+                            part.approximated_paint += found.approximated;
+                            let at = object.triangles.len();
+                            if found.seam != SeamPaint::None {
+                                object.seams.resize(at, SeamPaint::None);
+                                object.seams.push(found.seam);
+                            }
+                            if found.support != SeamPaint::None {
+                                object.supports.resize(at, SeamPaint::None);
+                                object.supports.push(found.support);
+                            }
+                            if found.colour > 0 {
+                                object.colours.resize(at, 0);
+                                object.colours.push(found.colour);
                             }
                             object.triangles.push(triangle);
                         }
@@ -695,47 +747,158 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
     Ok(part)
 }
 
-/// The seam painting of a `<triangle>`: its `seam` attribute in
-/// [`PAINT_NS`]. Counts in `unread` the painting it carries that is not
-/// read: other values of `seam`, and the attributes that other slicers
-/// paint triangles with (by name: `paint_` at the start or `segmentation`
-/// in it; the user's projects of Bambu Studio show `paint_color`, a hex
-/// code per triangle).
-// ponytail: the encoding of the painting of Orca Slicer and Bambu Studio
-// is not read. Their documentation does not describe it, and of the
-// user's project files only one paints, with colours (`paint_color`
-// "4" and "8" on whole triangles), none paints seams, supports or brim
-// ears, so there is nothing to work the encoding of those out from.
+/// The painting of one `<triangle>`.
+#[derive(Default)]
+struct Painting {
+    seam: SeamPaint,
+    support: SeamPaint,
+    /// The extruder painted, from 1; 0 for none.
+    colour: u32,
+    /// 1 if a code of another slicer paints the triangle with several
+    /// states, else 0.
+    approximated: usize,
+}
+
+/// The painting of a `<triangle>`: its `seam` and `support` attributes in
+/// [`PAINT_NS`], and the codes of other slicers ([`decode_painting`]);
+/// this slicer's own attributes come first. Counts in `unread` the painting
+/// it carries that is not read: other values of the own attributes, codes
+/// that cannot be read, and other attributes that slicers paint triangles
+/// with (by name: `paint_` at the start or `segmentation` in it).
 fn paint(
     reader: &NsReader<&[u8]>,
     element: &BytesStart<'_>,
     unread: &mut BTreeMap<String, usize>,
-) -> SeamPaint {
-    let mut seam = SeamPaint::None;
+) -> Painting {
+    let mut found = Painting::default();
+    let mut own = Painting::default();
     for attribute in element.attributes().flatten() {
         let (namespace, local) = reader.resolver().resolve_attribute(attribute.key);
         let local = local.into_inner();
+        let value = attribute
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .unwrap_or_default();
+        let value = value.trim();
         if matches!(namespace, ResolveResult::Bound(Namespace(PAINT_NS))) {
-            let value = attribute
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .unwrap_or_default();
-            seam = match (local, value.trim()) {
-                ("seam", "enforce") => SeamPaint::Enforce,
-                ("seam", "block") => SeamPaint::Block,
-                _ => {
-                    *unread
-                        .entry(format!("{local}=\"{}\"", value.trim()))
-                        .or_default() += 1;
-                    seam
-                }
+            let state = match value {
+                "enforce" => SeamPaint::Enforce,
+                "block" => SeamPaint::Block,
+                _ => SeamPaint::None,
             };
-        } else if matches!(namespace, ResolveResult::Unbound)
-            && (local.starts_with("paint_") || local.contains("segmentation"))
-        {
+            match local {
+                "seam" if state != SeamPaint::None => own.seam = state,
+                "support" if state != SeamPaint::None => own.support = state,
+                _ => *unread.entry(format!("{local}=\"{value}\"")).or_default() += 1,
+            }
+            continue;
+        }
+        let kind = match local {
+            "paint_seam" | "custom_seam" => 0,
+            "paint_supports" | "custom_supports" => 1,
+            "paint_color" | "mmu_segmentation" => 2,
+            _ => {
+                if local.starts_with("paint_") || local.contains("segmentation") {
+                    *unread.entry(local.to_string()).or_default() += 1;
+                }
+                continue;
+            }
+        };
+        let Some((state, mixed)) = decode_painting(value) else {
             *unread.entry(local.to_string()).or_default() += 1;
+            continue;
+        };
+        found.approximated = found.approximated.max(usize::from(mixed));
+        let enforce_block = match state {
+            1 => SeamPaint::Enforce,
+            2 => SeamPaint::Block,
+            _ => SeamPaint::None,
+        };
+        match kind {
+            0 => found.seam = enforce_block,
+            1 => found.support = enforce_block,
+            _ => found.colour = state,
         }
     }
-    seam
+    if own.seam != SeamPaint::None {
+        found.seam = own.seam;
+    }
+    if own.support != SeamPaint::None {
+        found.support = own.support;
+    }
+    found
+}
+
+/// The state that covers most of a triangle in the painting code of Orca
+/// Slicer, Bambu Studio and PrusaSlicer, and whether other states cover
+/// some of it; `None` for a code that cannot be read. For seams and
+/// supports 1 enforces and 2 blocks, for colours a state is the extruder
+/// from 1; 0 is unpainted.
+///
+/// The code is hexadecimal; read from its last digit to its first, each
+/// digit gives four bits, lowest first. Taken four bits at a time, it
+/// lists the triangle and the smaller ones it is split into, depth first:
+/// the lowest two bits are the number of split sides (0 for a triangle
+/// that is not split, which has one more than that many parts), for one
+/// that is not split the upper two bits are its state, where 3 means the
+/// state is 3 more than the next four bits.
+// Taken from PrusaSlicer (src/libslic3r/TriangleSelector.cpp,
+// TriangleSelector::deserialize, and src/libslic3r/Model.cpp,
+// FacetsAnnotation::set_triangle_from_string; AGPL-3.0), whose format Orca
+// Slicer and Bambu Studio keep.
+// ponytail: the parts of a split triangle count alike, while a triangle
+// split on one or two sides has parts of different sizes; the state that
+// covers most is then only nearly right.
+fn decode_painting(code: &str) -> Option<(u32, bool)> {
+    let mut bits = Vec::with_capacity(code.len() * 4);
+    for digit in code.chars().rev() {
+        let digit = digit.to_digit(16)?;
+        bits.extend((0..4).map(|i| (digit >> i) & 1));
+    }
+    let mut at = 0;
+    let mut nibble = || -> Option<u32> {
+        let four = bits.get(at..at + 4)?;
+        at += 4;
+        Some(four.iter().enumerate().map(|(i, b)| b << i).sum())
+    };
+    let mut shares: BTreeMap<u32, f64> = BTreeMap::new();
+    // The parts still to read of every split triangle above, and the
+    // share of each of them.
+    let mut open: Vec<(u32, f64)> = Vec::new();
+    let mut share = 1.0;
+    loop {
+        let node = nibble()?;
+        let sides = node & 0b11;
+        if sides > 0 {
+            if open.len() >= 32 {
+                return None;
+            }
+            open.push((sides + 1, share / f64::from(sides + 1)));
+        } else {
+            let state = match node >> 2 {
+                3 => nibble()? + 3,
+                state => state,
+            };
+            *shares.entry(state).or_default() += share;
+            loop {
+                match open.last_mut() {
+                    None => {
+                        let (&state, _) = shares
+                            .iter()
+                            .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))?;
+                        return Some((state, shares.len() > 1));
+                    }
+                    Some((left, _)) if *left > 1 => {
+                        *left -= 1;
+                        break;
+                    }
+                    Some(_) => {
+                        open.pop();
+                    }
+                }
+            }
+        }
+        share = open.last()?.1;
+    }
 }
 
 /// Finds the root model part through the package relationships.
@@ -978,6 +1141,8 @@ impl<'a> Package<'a> {
         let first = mesh.triangles.len();
         // The last property looked up, as most triangles in a row share one.
         let mut last: Option<(PropertyKey, Option<u32>)> = None;
+        // The triangles painted with a colour and the extruder, from 0.
+        let mut painted: Vec<(usize, u32)> = Vec::new();
         for (index, &[a, b, c]) in object.triangles.iter().enumerate() {
             if a >= count || b >= count || c >= count {
                 return Err(ThreeMfError::InvalidIndex {
@@ -992,6 +1157,12 @@ impl<'a> Package<'a> {
             mesh.triangles.push([a + offset, b + offset, c + offset]);
             if let Some(&seam) = object.seams.get(index) {
                 mesh.set_seam(mesh.triangles.len() - 1, seam);
+            }
+            if let Some(&support) = object.supports.get(index) {
+                mesh.set_support(mesh.triangles.len() - 1, support);
+            }
+            if let Some(&colour) = object.colours.get(index).filter(|&&c| c > 0) {
+                painted.push((mesh.triangles.len() - 1, colour - 1));
             }
             let Some(materials) = top.materials.as_deref_mut() else {
                 continue;
@@ -1024,11 +1195,16 @@ impl<'a> Package<'a> {
                 }
             }
         }
-        if !mesh.extruders.is_empty() {
+        if !mesh.extruders.is_empty() || !painted.is_empty() {
             mesh.extruders.resize(mesh.triangles.len(), 0);
         }
+        // Painted colours outlast the extruders of the object and its
+        // parts, until [`finish_paint`].
+        for (index, extruder) in painted {
+            mesh.extruders[index] = PAINTED | extruder;
+        }
         if let Some(extruder) = top.extruder {
-            mesh.set_extruder(first, extruder);
+            give_extruder(mesh, first, extruder);
         }
 
         // Components are indexed rather than borrowed, because loading the
@@ -1065,7 +1241,7 @@ impl<'a> Package<'a> {
             )?;
             let own = top.parts.iter().find(|(id, _)| *id == component.object);
             if let Some(extruder) = own.map(|(_, extruder)| *extruder).or(top.extruder) {
-                mesh.set_extruder(first, extruder);
+                give_extruder(mesh, first, extruder);
             }
         }
         Ok(())
@@ -1910,6 +2086,7 @@ fn read_plate(
             materials: Some(&mut materials),
         };
         package.emit(&root, &item, &IDENTITY, 0, &mut skipped, &mut mesh, top)?;
+        finish_paint(&mut mesh);
         // The parts left out: modifiers, negative volumes, support blockers
         // and enforcers as meshes of their own, placed like the item, the
         // others only counted.
@@ -1943,6 +2120,7 @@ fn read_plate(
                             &mut volume,
                             Emit::default(),
                         )?;
+                        finish_paint(&mut volume);
                         total += volume.triangles.len();
                         if total > MAX_TRIANGLES {
                             return Err(ThreeMfError::TooLarge);
@@ -1966,6 +2144,7 @@ fn read_plate(
                         &mut volume,
                         Emit::default(),
                     )?;
+                    finish_paint(&mut volume);
                     total += volume.triangles.len();
                     if total > MAX_TRIANGLES {
                         return Err(ThreeMfError::TooLarge);
@@ -2037,6 +2216,18 @@ fn read_plate(
                 ),
             )
             .with("extensions", extensions.join(" ")),
+        );
+    }
+    let approximated: usize = package.parts.values().map(|p| p.approximated_paint).sum();
+    if approximated > 0 {
+        diagnostics.push(
+            Diagnostic::warning(
+                "model.paint_approximated",
+                format!(
+                    "{approximated} triangle(s) are painted only in part; each takes the painting that covers most of it"
+                ),
+            )
+            .with("triangles", approximated),
         );
     }
     let mut unread: BTreeMap<&str, usize> = BTreeMap::new();
@@ -2117,7 +2308,7 @@ pub fn looks_like_3mf(bytes: &[u8]) -> bool {
 pub fn write_3mf(mesh: &Mesh) -> Result<Vec<u8>, ThreeMfError> {
     let mut model = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     model.push_str(&format!(
-        "<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"{CORE_NS}\">\n <resources>\n  <object id=\"1\" type=\"model\">\n"
+        "<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"{CORE_NS}\" xmlns:s=\"{PAINT_NS}\">\n <resources>\n  <object id=\"1\" type=\"model\">\n"
     ));
     push_mesh(&mut model, mesh);
     model.push_str(
@@ -2141,9 +2332,20 @@ pub(crate) fn push_mesh(model: &mut String, mesh: &Mesh) {
         model.push_str(&format!("     <vertex x=\"{x}\" y=\"{y}\" z=\"{z}\"/>\n"));
     }
     model.push_str("    </vertices>\n    <triangles>\n");
-    for [a, b, c] in &mesh.triangles {
+    let word = |paint: SeamPaint| match paint {
+        SeamPaint::None => "",
+        SeamPaint::Enforce => "enforce",
+        SeamPaint::Block => "block",
+    };
+    for (index, [a, b, c]) in mesh.triangles.iter().enumerate() {
+        let mut painting = String::new();
+        for (name, paint) in [("seam", mesh.seam(index)), ("support", mesh.support(index))] {
+            if paint != SeamPaint::None {
+                painting.push_str(&format!(" s:{name}=\"{}\"", word(paint)));
+            }
+        }
         model.push_str(&format!(
-            "     <triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>\n"
+            "     <triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"{painting}/>\n"
         ));
     }
     model.push_str("    </triangles>\n   </mesh>\n");
@@ -2962,6 +3164,62 @@ mod tests {
     }
 
     #[test]
+    fn painting_codes_of_other_slicers_are_decoded() {
+        assert_eq!(decode_painting("4"), Some((1, false)));
+        assert_eq!(decode_painting("8"), Some((2, false)));
+        // State 3 and up: 3 more than the next four bits.
+        assert_eq!(decode_painting("1C"), Some((4, false)));
+        // Split on all three sides into four: three parts enforce, one
+        // blocks.
+        assert_eq!(decode_painting("84443"), Some((1, true)));
+        // The first quarter split again into three enforcing and one
+        // blocking part, the other quarters block.
+        assert_eq!(decode_painting("888844433"), Some((2, true)));
+        for broken in ["", "G", "3", "843"] {
+            assert_eq!(decode_painting(broken), None, "{broken}");
+        }
+    }
+
+    #[test]
+    fn painting_of_other_slicers_is_read() {
+        let body = tetrahedron_with([
+            "paint_supports=\"4\"",
+            "paint_color=\"8\"",
+            "slic3rpe:custom_seam=\"8\"",
+            "paint_supports=\"84443\" paint_fuzzy_skin=\"4\"",
+        ]);
+        let text = model(
+            "xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\"",
+            &format!(
+                "<resources><object id=\"1\">{body}</object></resources><build><item objectid=\"1\"/></build>"
+            ),
+        );
+        let (mesh, diagnostics) = parse(&[("3D/3dmodel.model", &text)]).unwrap();
+        assert_eq!(mesh.support(0), SeamPaint::Enforce);
+        assert_eq!(mesh.extruders, [0, 1, 0, 0]);
+        assert_eq!(mesh.seam(2), SeamPaint::Block);
+        assert_eq!(mesh.support(3), SeamPaint::Enforce);
+        assert_eq!(
+            diagnostics.codes(),
+            ["model.paint_approximated", "model.paint_ignored"]
+        );
+        assert_eq!(
+            diagnostics.as_slice()[1].context["attributes"],
+            "paint_fuzzy_skin"
+        );
+
+        // Written and read again, seams and supports stay.
+        let mut cube = Mesh::cuboid(10.0, 10.0, 10.0);
+        cube.set_seam(2, SeamPaint::Enforce);
+        cube.set_support(5, SeamPaint::Block);
+        let mut warnings = Diagnostics::new();
+        let back = parse_3mf(&write_3mf(&cube).unwrap(), &mut warnings).unwrap();
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        assert_eq!(back.seams, cube.seams);
+        assert_eq!(back.supports, cube.supports);
+    }
+
+    #[test]
     fn seam_painting_is_read_in_its_own_namespace() {
         let body = tetrahedron_with([
             "s:seam=\"enforce\"",
@@ -2986,14 +3244,12 @@ mod tests {
                 SeamPaint::None
             ]
         );
-        // The painting of other slicers and unknown values are reported.
+        // Unknown values are reported; the colour of another slicer is
+        // read.
         assert_eq!(diagnostics.codes(), ["model.paint_ignored"]);
         let context = &diagnostics.as_slice()[0].context;
-        assert_eq!(
-            context["attributes"],
-            "paint_color paint_seam seam=\"maybe\""
-        );
-        assert_eq!(context["triangles"], "3");
+        assert_eq!(context["attributes"], "seam=\"maybe\"");
+        assert_eq!(context["triangles"], "1");
 
         // `seam` in another namespace, or none, is not painting.
         let plain = model(

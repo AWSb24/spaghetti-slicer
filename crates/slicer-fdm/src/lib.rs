@@ -783,6 +783,75 @@ pub fn generate_plate_with_own_settings(
     stop: &AtomicBool,
     progress: &Progress,
 ) -> Result<Toolpaths, FdmError> {
+    generate_plate_or_plan(
+        objects,
+        own,
+        placement,
+        settings,
+        diagnostics,
+        stop,
+        progress,
+        false,
+    )
+}
+
+/// A layer as slicing prints it: the height of its top above the bed and
+/// how thick it is, as in [`Layer`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlannedLayer {
+    /// The height of the top of the layer.
+    pub z: f64,
+    /// How thick the layer is.
+    pub height: f64,
+}
+
+/// The layers [`generate_plate_with_own_settings`] prints the plate with,
+/// raft included, without generating their paths: the same layer heights,
+/// adaptive layers, height ranges and layers of objects of their own, and
+/// the same errors and warnings up to there. Where the objects cannot print
+/// with layers of their own, the plan has the shared layers slicing takes
+/// (and the warning `slicing.object_layer_height_plate`).
+// ponytail: a raft counts whenever `raft_layers` asks for one; slicing
+// leaves it out where nothing at all stands on the first layer.
+pub fn plan_layers(
+    objects: &[Mesh],
+    own: OwnSettings,
+    placement: Placement,
+    settings: &Settings,
+    diagnostics: &mut Diagnostics,
+) -> Result<Vec<PlannedLayer>, FdmError> {
+    let stop = AtomicBool::new(false);
+    let toolpaths = generate_plate_or_plan(
+        objects,
+        own,
+        placement,
+        settings,
+        diagnostics,
+        &stop,
+        &Progress::new(),
+        true,
+    )?;
+    Ok((toolpaths.layers.iter())
+        .map(|layer| PlannedLayer {
+            z: layer.z,
+            height: layer.height,
+        })
+        .collect())
+}
+
+/// [`generate_plate_with_own_settings`]; with `plan` only the layers,
+/// without paths (see [`plan_layers`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_plate_or_plan(
+    objects: &[Mesh],
+    own: OwnSettings,
+    placement: Placement,
+    settings: &Settings,
+    diagnostics: &mut Diagnostics,
+    stop: &AtomicBool,
+    progress: &Progress,
+    plan: bool,
+) -> Result<Toolpaths, FdmError> {
     if settings.sequential_print && objects.len() > 1 {
         return sequential::generate(
             objects,
@@ -792,8 +861,13 @@ pub fn generate_plate_with_own_settings(
             diagnostics,
             stop,
             progress,
+            plan,
         );
     }
+    let mut shared = Shared {
+        plan,
+        ..Shared::default()
+    };
     if settings.spiral_vase {
         // Vase mode leaves the settings of objects out.
         return generate_together(
@@ -804,7 +878,7 @@ pub fn generate_plate_with_own_settings(
             diagnostics,
             stop,
             progress,
-            &mut Shared::default(),
+            &mut shared,
         );
     }
     let stacks = objects::stacks(objects.len(), own.objects, own.ranges, settings);
@@ -821,6 +895,7 @@ pub fn generate_plate_with_own_settings(
                     diagnostics,
                     stop,
                     progress,
+                    plan,
                 );
             }
             obstacle => obstacle,
@@ -868,7 +943,7 @@ pub fn generate_plate_with_own_settings(
         diagnostics,
         stop,
         progress,
-        &mut Shared::default(),
+        &mut shared,
     )
 }
 
@@ -886,6 +961,9 @@ pub(crate) struct Shared {
     /// With `raft_lift`, where the raft would lie under these objects and
     /// the extruders that would print it; `None` if nothing stands on it.
     pub(crate) raft: Option<(Shapes, raft::Tools)>,
+    /// Whether only the layers are wanted, without paths (see
+    /// [`plan_layers`]).
+    pub(crate) plan: bool,
 }
 
 /// [`generate_plate_with_own_settings`] for objects that print together
@@ -968,7 +1046,7 @@ fn generate_together(
         s.seam_position == SeamPosition::Aligned
     });
     // Enforcers make supports where the settings have none.
-    let enforcing = support_volumes::any_of(support_volumes, SupportVolumeKind::Enforcer);
+    let enforcing = support_volumes::enforcing(support_volumes, objects);
     // Turning triangles and shells, removing degenerate and repeated
     // triangles, closing holes, and saying what is left.
     progress.start(Step::Preparing, 1);
@@ -1155,6 +1233,29 @@ fn generate_together(
             .collect();
         (tops, heights)
     };
+    if shared.plan {
+        let mut layers: Vec<Layer> = (tops.iter().zip(&heights))
+            .map(|(&z, &height)| Layer {
+                z,
+                height,
+                paths: Vec::new(),
+                spiral: false,
+            })
+            .collect();
+        // A raft of a plate printed as one goes in here; that under
+        // stacks where they are merged.
+        if shared.raft_lift.is_none() && raft_settings.raft_layers > 0 {
+            for layer in &mut layers {
+                layer.z += lift;
+            }
+            layers.splice(0..0, raft::planned(raft_settings));
+        }
+        return Ok(Toolpaths {
+            layers,
+            object_settings: Vec::new(),
+            range_settings: Vec::new(),
+        });
+    }
     let cut_heights: Vec<f64> = tops
         .iter()
         .zip(&heights)
@@ -2125,6 +2226,7 @@ fn with_extruder(mesh: &Mesh, extruder: u32) -> Mesh {
             .collect(),
         extruders: Vec::new(),
         seams: Vec::new(),
+        supports: Vec::new(),
     }
 }
 
@@ -6574,7 +6676,7 @@ fn push_centred(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
     use super::*;
-    use slicer_core::SeamPaint;
+    use slicer_core::{SeamPaint, SupportPaint};
     use slicer_profiles::SurfacePattern;
 
     fn extruded_length(layer: &Layer, kind: PathKind) -> f64 {
@@ -10152,6 +10254,142 @@ mod tests {
         let all = |index: usize| top(index) + solid(index);
         let column = 10.0 * 10.0 - 4.0 * 10.0;
         assert!(all(last) > 0.5 * column / 0.4, "{}", all(last));
+    }
+
+    #[test]
+    fn layer_plan_equals_sliced_layers() {
+        let (t, _) = tee_models();
+        let mut far = Mesh::cuboid(10.0, 10.0, 6.0);
+        far.translate([80.0, 0.0, 0.0]);
+        let fine = Settings {
+            layer_height: 0.1,
+            ..Settings::default()
+        };
+        let own = [Some(fine), None];
+        let ranges = [
+            vec![HeightRange {
+                from: 4.0,
+                to: 6.0,
+                values: vec![("layer_height".into(), "0.3".into())],
+            }],
+            Vec::new(),
+        ];
+        let cases: Vec<(Settings, bool, bool)> = vec![
+            (Settings::default(), false, false),
+            (
+                Settings {
+                    adaptive_layers: true,
+                    ..Settings::default()
+                },
+                false,
+                false,
+            ),
+            (Settings::default(), false, true),
+            (Settings::default(), true, false),
+            (
+                Settings {
+                    raft_layers: 3,
+                    ..Settings::default()
+                },
+                true,
+                false,
+            ),
+            (
+                Settings {
+                    sequential_print: true,
+                    ..Settings::default()
+                },
+                true,
+                false,
+            ),
+            (
+                Settings {
+                    spiral_vase: true,
+                    ..Settings::default()
+                },
+                false,
+                false,
+            ),
+        ];
+        for (number, (settings, own_layers, ranged)) in cases.into_iter().enumerate() {
+            let own = OwnSettings {
+                objects: if own_layers { &own } else { &[] },
+                ranges: if ranged { &ranges } else { &[] },
+                ..OwnSettings::default()
+            };
+            let objects = [t.clone(), far.clone()];
+            let mut sliced_warnings = Diagnostics::new();
+            let sliced = generate_plate_with_own_settings(
+                &objects,
+                own,
+                Placement::Centre,
+                &settings,
+                &mut sliced_warnings,
+                &AtomicBool::new(false),
+                &Progress::new(),
+            )
+            .unwrap();
+            let mut warnings = Diagnostics::new();
+            let plan = plan_layers(&objects, own, Placement::Centre, &settings, &mut warnings);
+            let layers: Vec<PlannedLayer> = (sliced.layers.iter())
+                .map(|l| PlannedLayer {
+                    z: l.z,
+                    height: l.height,
+                })
+                .collect();
+            assert_eq!(plan.unwrap(), layers, "case {number}");
+            // The warnings of planning are among those of slicing.
+            for code in warnings.codes() {
+                assert!(
+                    sliced_warnings.codes().contains(&code),
+                    "case {number}: {code}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn painted_triangles_say_where_supports_go() {
+        // The T with the underside of its plate (both overhangs) painted.
+        let tee = |paint: SupportPaint, settings: &Settings| {
+            let (mut t, _) = tee_models();
+            for index in 0..t.triangles.len() {
+                let corners = t.triangles[index].map(|v| t.vertices[v as usize]);
+                let normal_down = {
+                    let [a, b, c] = corners;
+                    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0
+                };
+                if normal_down && corners.iter().all(|c| (c[2] - 10.0).abs() < 1e-9) {
+                    t.set_support(index, paint);
+                }
+            }
+            let mut warnings = Diagnostics::new();
+            let toolpaths = generate_plate_with_own_settings(
+                &[t],
+                OwnSettings::default(),
+                Placement::Centre,
+                settings,
+                &mut warnings,
+                &AtomicBool::new(false),
+                &Progress::new(),
+            )
+            .unwrap();
+            (toolpaths, warnings)
+        };
+        let on = Settings {
+            supports: true,
+            ..Settings::default()
+        };
+        let (plain, _) = tee(SupportPaint::None, &on);
+        assert!(!support_layers(&plain).is_empty());
+        // Painted to block, the overhangs get none.
+        let (blocked, _) = tee(SupportPaint::Block, &on);
+        assert!(support_layers(&blocked).is_empty());
+        // Painted to enforce, they get support without `supports` and
+        // without a warning, as with the setting.
+        let (enforced, warnings) = tee(SupportPaint::Enforce, &Settings::default());
+        assert!(warnings.is_empty(), "{:?}", warnings.codes());
+        assert_eq!(support_layers(&enforced), support_layers(&plain));
     }
 
     #[test]

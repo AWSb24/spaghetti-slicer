@@ -430,6 +430,7 @@ mod tests {
             ],
             extruders: Vec::new(),
             seams: Vec::new(),
+            supports: Vec::new(),
         };
         Model::from_mesh(name, mesh).unwrap()
     }

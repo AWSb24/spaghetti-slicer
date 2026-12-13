@@ -20,6 +20,7 @@ const MIN_OVERLAP: f64 = 0.01;
 // ponytail: the prime tower is left out, since every object would start a
 // tower of its own in the same place. Diagnostics come once per object, and
 // the progress starts over with every object.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn generate(
     objects: &[Mesh],
     own: OwnSettings,
@@ -28,6 +29,7 @@ pub(crate) fn generate(
     diagnostics: &mut Diagnostics,
     stop: &AtomicBool,
     progress: &Progress,
+    plan: bool,
 ) -> Result<Toolpaths, FdmError> {
     plate::check(objects, placement, settings, diagnostics)?;
     let Placed {
@@ -57,7 +59,7 @@ pub(crate) fn generate(
             negatives: &negatives_of_one,
             support_volumes: &volumes_of_one,
         };
-        let toolpaths = crate::generate_plate_with_own_settings(
+        let toolpaths = crate::generate_plate_or_plan(
             std::slice::from_ref(&placed[index]),
             one,
             Placement::AsGiven,
@@ -65,6 +67,7 @@ pub(crate) fn generate(
             diagnostics,
             stop,
             progress,
+            plan,
         )?;
         for mut layer in toolpaths.layers {
             for path in &mut layer.paths {

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::mesh::{Mesh, SeamPaint};
 
 /// A triangle of a part with its extruder and seam painting.
-type Piece = ([[f64; 3]; 3], u32, SeamPaint);
+type Piece = ([[f64; 3]; 3], u32, [SeamPaint; 2]);
 
 /// Vertices closer to the plane than this (mm) count as lying on it.
 const ON_PLANE: f64 = 1e-7;
@@ -64,7 +64,7 @@ impl Mesh {
             let p = [p[0], p[1], p[2]];
             let s = p.map(side);
             let extruder = self.extruder(index);
-            let seam = self.seam(index);
+            let seam = [self.seam(index), self.support(index)];
             let below = s.iter().all(|&x| x <= 0);
             let above = s.iter().all(|&x| x >= 0);
             if below && above {
@@ -164,8 +164,8 @@ impl Mesh {
                         } else {
                             (near_a, near_b, far_a, far_b)
                         };
-                        soup.push(([lo_a, hi_b, lo_b], 0, SeamPaint::None));
-                        soup.push(([lo_a, hi_a, hi_b], 0, SeamPaint::None));
+                        soup.push(([lo_a, hi_b, lo_b], 0, [SeamPaint::None; 2]));
+                        soup.push(([lo_a, hi_a, hi_b], 0, [SeamPaint::None; 2]));
                         let middle = [center[0], center[1], far];
                         soup.push((
                             if far < z {
@@ -174,7 +174,7 @@ impl Mesh {
                                 [middle, far_b, far_a]
                             },
                             0,
-                            SeamPaint::None,
+                            [SeamPaint::None; 2],
                         ));
                     }
                 }
@@ -188,8 +188,8 @@ impl Mesh {
         upper_soup.extend(upper_holes);
         for [a, b, c] in cover {
             let at = |p: [f64; 2]| [p[0], p[1], z];
-            lower_soup.push(([at(a), at(b), at(c)], 0, SeamPaint::None));
-            upper_soup.push(([at(a), at(c), at(b)], 0, SeamPaint::None));
+            lower_soup.push(([at(a), at(b), at(c)], 0, [SeamPaint::None; 2]));
+            upper_soup.push(([at(a), at(c), at(b)], 0, [SeamPaint::None; 2]));
         }
         let parts = [lower_soup, upper_soup].map(|soup| {
             // Without the triangles the soup would drop, so that the
@@ -209,8 +209,11 @@ impl Mesh {
             if soup.iter().any(|&(_, e, _)| e != 0) {
                 mesh.extruders = soup.iter().map(|&(_, e, _)| e).collect();
             }
-            if soup.iter().any(|&(_, _, s)| s != SeamPaint::None) {
-                mesh.seams = soup.iter().map(|&(_, _, s)| s).collect();
+            if soup.iter().any(|&(_, _, s)| s[0] != SeamPaint::None) {
+                mesh.seams = soup.iter().map(|&(_, _, s)| s[0]).collect();
+            }
+            if soup.iter().any(|&(_, _, s)| s[1] != SeamPaint::None) {
+                mesh.supports = soup.iter().map(|&(_, _, s)| s[1]).collect();
             }
             mesh
         });
