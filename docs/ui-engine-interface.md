@@ -131,8 +131,9 @@ types. The engine does not know about a window.
 | Profiles | `slicer_profiles::catalog` and the profile files | Printer, material and process profiles are shared with the CLI. |
 | Device | `slicer_send::{Target, upload, status}` | Separate service; not part of the slicing contract. |
 
-This table is still accurate on 13 December 2026: the UI calls none of the
-entry points added for Phase 1 (see section 9.3).
+This table shows the state before Phase 2. Since U1 and U2 (section 9.3,
+13 December 2026) the slice job also uses `write_gcode_mapped` and
+`GcodeMap`; the other entry points added for Phase 1 are not called yet.
 
 The UI-facing project types live in `slicer-fdm`, not in the UI. That is the
 right direction for the project file, but it also means a change there is an
@@ -155,9 +156,9 @@ what the UI needs, and **missing** for no engine call. Status as of
 | 4 | Build and validate settings | `load_settings`, `build_edited`, `Settings::validate`, `check_values` | implemented | The error code and context name the file, key, object, range or volume; the UI never invents a limit. |
 | 5 | Resolve per-object settings | `slicer_fdm::project::own_settings` | implemented | Every object index matches `SliceRequest::objects`; invalid values fail before a background job starts. |
 | 6 | Slice a plate | `slicer_fdm::generate_plate_with_own_settings` | implemented | Warn about off-bed paths, unsupported overhangs and missing extruders; return `Toolpaths` with per-object settings where relevant. |
-| 7 | Report progress and cancel | `Progress`, `Step`, `AtomicBool`; `slicer_gcode::write_gcode_cancellable` | available (thumbnails not cancellable) | Cancel works in every phase, including G-code and thumbnails; progress is monotonic and survives the thread/worker boundary. |
+| 7 | Report progress and cancel | `Progress`, `Step`, `AtomicBool`; `slicer_gcode::write_gcode_mapped` with the job's stop flag | implemented (U1; thumbnails not cancellable) | Cancel works in every phase, including G-code and thumbnails; progress is monotonic and survives the thread/worker boundary. |
 | 8 | Preview toolpaths | `Toolpaths`; `slicer_gcode::write_gcode_mapped` / `preview_gcode` with `GcodeMap` and `PathPreview` | available (values per path) | The UI can colour by exact speed, flow, temperature, fan and acceleration without reimplementing writer rules; it can highlight the matching G-code line. |
-| 9 | Show G-code | `GcodeMap::find`, `GcodeMap::shift` | available | The engine or a supported indexing function maps a path/segment to the exact final G-code line. |
+| 9 | Show G-code | `GcodeMap::find`, `GcodeMap::shift`; `slicer_ui::view::mapped_line` | implemented (U2) | The engine or a supported indexing function maps a path/segment to the exact final G-code line. |
 | 10 | Export G-code | `write_gcode_with_progress`, `encode_output`, `write_gcode_3mf`; `write_gcode_to` (sink) | implemented | Plain G-code and `.gcode.3mf` use the same output and statistics; no second thumbnail render with different colours. |
 | 11 | Save and open a project | `slicer_fdm::project::{write_project, read_project}` | implemented | Unknown fields are ignored, newer versions warn, and a round trip preserves placements, parts, volumes, ranges and object settings. |
 | 12 | Calibration | `slicer_gcode::calibration` | implemented | Test models and G-code post-processing remain the engine's responsibility; the UI only collects the range. |
@@ -219,8 +220,9 @@ settings, stop: &AtomicBool, progress) -> Result<Output, GcodeError>` returns
 `GcodeError::Cancelled` with code `slicing.cancelled`; the writer checks the
 flag before every path, so latency is at most one path. The old
 `write_gcode_with_progress` is unchanged. **Remaining:** `add_thumbnails` and
-`render_thumbnails` take no stop flag (follow-up F1). The desktop/Worker
-equivalence needs the UI wiring (U1).
+`render_thumbnails` take no stop flag (follow-up F1). The slice job passes
+its flag to the writer since U1 (`82f4378`); in the browser, Cancel still
+ends the Worker at once.
 
 ### UI-G02 (P0): exact preview-to-G-code mapping
 
@@ -271,8 +273,9 @@ Vec<PathRecord> }` has one record per printing path in `Toolpaths` order;
 lines from the first to the last move along the path. `GcodeMap::find(layer,
 path)` looks a path up; `GcodeMap::shift(lines)` follows lines inserted above
 the paths, such as thumbnails. The G-code bytes are identical to the unmapped
-writer. **Remaining:** none on the engine side; the UI still uses
-`GcodeIndex::line_at` (U2).
+writer. **Remaining:** none. The G-code view uses the map since U2
+(`fb05e0e`); `GcodeIndex::line_at` is only the fallback for slices without
+one.
 
 ### UI-G03 (P0): preview values that match the writer
 
@@ -749,19 +752,23 @@ the only volume scope for settings is `modifier`.
 
 ### 9.3 UI wiring (Phase 2)
 
-| ID | Priority | Task | Uses |
-|---|---|---|---|
-| U1 | P0 | `job.rs`: replace `write_gcode_with_progress` by `write_gcode_mapped` with the `SliceJob` stop flag; call `GcodeMap::shift` after `add_thumbnails`; carry the map in `SliceResult` and `wire.rs`. | UI-G01, G02 |
-| U2 | P0 | `view.rs`: highlight lines with `GcodeMap::find`; keep `GcodeIndex::line_at` only as a fallback. | UI-G02 |
-| U3 | P0 | Preview modes for flow, temperature, fan and acceleration; speed from `PathPreview::speed_mm_s` instead of `print_speed`. | UI-G03 |
-| U4 | P0 | Prepare tab: run `check_plate`, show `mesh.*` warnings, disable Slice on errors. | UI-G07 |
-| U5 | P1 | Paint tools for seam, support and colour on top of `scene::pick`. | UI-G04 |
-| U6 | P1 | Draw `plan_layers` as a layer-height view; editing waits for F5. | UI-G05 |
-| U7 | P1 | Boolean, split and measure tools. | UI-G06 |
-| U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 |
-| U9 | P2 | Legend: time and filament per layer and per object. | UI-G09 |
-| U10 | P2 | `settings_ui.rs`: build the object, range and modifier lists from `setting_entries` instead of `OBJECT_SETTINGS` / `RANGE_SETTINGS`. | UI-G10 |
-| U11 | P2 | File dialog: add `obj`, `amf` and `svg`. | UI-G11 |
+| ID | Priority | Task | Uses | Status |
+|---|---|---|---|---|
+| U1 | P0 | `job.rs`: replace `write_gcode_with_progress` by `write_gcode_mapped` with the `SliceJob` stop flag; call `GcodeMap::shift` after `add_thumbnails`; carry the map in `SliceResult` and `wire.rs`. | UI-G01, G02 | **done** (`82f4378`): a calibration result carries no map, because the calibration puts lines in |
+| U2 | P0 | `view.rs`: highlight lines with `GcodeMap::find`; keep `GcodeIndex::line_at` only as a fallback. | UI-G02 | **done** (`fb05e0e`): `scene::segment_owner` and `view::mapped_line`; on arcs and wipes the mark is near the move, not exactly on it |
+| U3 | P0 | Preview modes for flow, temperature, fan and acceleration; speed from `PathPreview::speed_mm_s` instead of `print_speed`. | UI-G03 | open |
+| U4 | P0 | Prepare tab: run `check_plate`, show `mesh.*` warnings, disable Slice on errors. | UI-G07 | open |
+| U5 | P1 | Paint tools for seam, support and colour on top of `scene::pick`. | UI-G04 | open |
+| U6 | P1 | Draw `plan_layers` as a layer-height view; editing waits for F5. | UI-G05 | open |
+| U7 | P1 | Boolean, split and measure tools. | UI-G06 | open |
+| U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 | open |
+| U9 | P2 | Legend: time and filament per layer and per object. | UI-G09 | open |
+| U10 | P2 | `settings_ui.rs`: build the object, range and modifier lists from `setting_entries` instead of `OBJECT_SETTINGS` / `RANGE_SETTINGS`. | UI-G10 | open |
+| U11 | P2 | File dialog: add `obj`, `amf` and `svg`. | UI-G11 | open |
+
+U1 and U2 were checked with `cargo test -p slicer-ui` (104 passed), `cargo fmt
+--check` and `cargo clippy -D warnings` for the desktop and the
+`wasm32-unknown-unknown` build; the window was not started.
 
 The rules of section 2 and the "keep stable" list in section 7 still apply to
 every task.
