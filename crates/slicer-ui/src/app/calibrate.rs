@@ -152,6 +152,8 @@ impl App {
     pub(super) fn finish_calibration(&mut self, mut result: SliceResult) -> SliceResult {
         if let Some(finish) = self.calibrate.finish.take() {
             finish.apply(&mut result.output);
+            // The calibration puts lines in, so the lines of the map are off.
+            result.map = None;
         }
         result
     }

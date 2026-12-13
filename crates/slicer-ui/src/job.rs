@@ -12,7 +12,7 @@ use web_time::Instant;
 
 use slicer_core::{Diagnose, Diagnostic, Diagnostics, Mesh};
 use slicer_fdm::{Progress, Step, Toolpaths};
-use slicer_gcode::Output;
+use slicer_gcode::{GcodeMap, Output};
 use slicer_profiles::Settings;
 
 use crate::plate::{PlateOwnSettings, toolpath_bounds};
@@ -37,6 +37,10 @@ pub struct SliceResult {
     pub toolpaths: Toolpaths,
     /// The G-code and its statistics.
     pub output: Output,
+    /// Where every path of `toolpaths` is in `output.gcode`, and the values
+    /// it prints with. `None` once the G-code was changed after writing (by
+    /// a calibration), so that the lines no longer match.
+    pub map: Option<GcodeMap>,
     /// Warnings about the mesh and the print.
     pub warnings: Vec<Diagnostic>,
 }
@@ -74,8 +78,33 @@ pub fn slice(
     if stop.load(Ordering::Relaxed) {
         return Err(slicer_fdm::FdmError::Cancelled.diagnostic());
     }
-    let mut output = slicer_gcode::write_gcode_with_progress(&toolpaths, settings, progress)
-        .map_err(|e| e.diagnostic())?;
+    let (output, map) = write(&toolpaths, request, stop, progress)?;
+    Ok(SliceResult {
+        toolpaths,
+        output,
+        map: Some(map),
+        warnings,
+    })
+}
+
+/// Writes the G-code of `toolpaths` with the pictures of the plate, and
+/// where every path is in it. The writer gives up with `slicing.cancelled`
+/// once `stop` is set; the pictures cannot be stopped, so they are left out
+/// when it is set by then.
+fn write(
+    toolpaths: &Toolpaths,
+    request: &SliceRequest,
+    stop: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Output, GcodeMap), Diagnostic> {
+    let settings = &request.settings;
+    let (mut output, mut map) =
+        slicer_gcode::write_gcode_mapped(toolpaths, settings, stop, progress)
+            .map_err(|e| e.diagnostic())?;
+    if stop.load(Ordering::Relaxed) {
+        return Err(slicer_fdm::FdmError::Cancelled.diagnostic());
+    }
+    let lines = line_count(&output.gcode);
     slicer_gcode::thumbnails::add_thumbnails(
         &mut output.gcode,
         &request.objects,
@@ -83,11 +112,14 @@ pub fn slice(
         settings,
     )
     .map_err(|e| Diagnostic::error("thumbnail.encode", e.to_string()))?;
-    Ok(SliceResult {
-        toolpaths,
-        output,
-        warnings,
-    })
+    // The pictures go in above the paths.
+    map.shift(line_count(&output.gcode).saturating_sub(lines));
+    Ok((output, map))
+}
+
+/// The number of lines of `text`.
+fn line_count(text: &str) -> usize {
+    text.lines().count()
 }
 
 /// A slice running in the background: in a thread on the desktop, in a
@@ -335,6 +367,60 @@ mod tests {
             assert_eq!(after.line(gcode, first), ";LAYER_CHANGE");
         }
         assert!(after.layer(10).is_empty());
+    }
+
+    #[test]
+    fn the_map_points_at_the_moves_of_the_final_gcode() {
+        let mut pictured = request();
+        pictured.settings.thumbnails = "32x32".into();
+        let result = SliceJob::start(pictured, || {}).wait().unwrap();
+        let gcode = &result.output.gcode;
+        assert!(gcode.contains("\n; thumbnail begin 32x32 "));
+        let map = result.map.unwrap();
+        let printing =
+            |layer: &slicer_fdm::Layer| layer.paths.iter().filter(|p| !p.points.is_empty()).count();
+        assert!(!map.paths.is_empty());
+        assert!(map.paths.len() <= result.toolpaths.layers.iter().map(printing).sum());
+        let lines: Vec<&str> = gcode.lines().collect();
+        let is_move = |number: usize| {
+            let line = lines[number - 1];
+            ["G1 ", "G2 ", "G3 "].iter().any(|g| line.starts_with(g))
+        };
+        for record in &map.paths {
+            assert!(record.first_line <= record.last_line);
+            assert!(
+                is_move(record.first_line) && is_move(record.last_line),
+                "layer {} path {}: lines {} and {} after the pictures",
+                record.layer,
+                record.path,
+                record.first_line,
+                record.last_line
+            );
+            // The lines lie in the layer of the path.
+            let layer_start = lines[..record.first_line]
+                .iter()
+                .filter(|line| **line == ";LAYER_CHANGE")
+                .count();
+            assert_eq!(layer_start, record.layer + 1);
+        }
+    }
+
+    #[test]
+    fn writing_stops_with_the_flag_of_the_job() {
+        let request = request();
+        let toolpaths = slicer_fdm::generate_plate_with_own_settings(
+            &request.objects,
+            request.own.borrowed(),
+            slicer_fdm::Placement::AsGiven,
+            &request.settings,
+            &mut Diagnostics::new(),
+            &AtomicBool::new(false),
+            &Progress::new(),
+        )
+        .unwrap();
+        let stop = AtomicBool::new(true);
+        let error = write(&toolpaths, &request, &stop, &Progress::new()).unwrap_err();
+        assert_eq!(error.code, "slicing.cancelled");
     }
 
     #[test]

@@ -15,7 +15,9 @@ use std::sync::{Mutex, PoisonError};
 
 use slicer_core::{Diagnose, Diagnostic, Mesh, SeamPaint, Severity};
 use slicer_fdm::{Layer, ObjectRange, Path, PathKind, Step, SupportVolumeKind, Toolpaths};
-use slicer_gcode::{ExtruderStats, ObjectUsage, Output, Stats, Usage};
+use slicer_gcode::{
+    ExtruderStats, GcodeMap, ObjectUsage, Output, PathPreview, PathRecord, Stats, Usage,
+};
 use slicer_profiles::Settings;
 
 use crate::job::{SliceRequest, SliceResult};
@@ -79,6 +81,7 @@ pub fn encode_outcome(outcome: &Result<SliceResult, Diagnostic>) -> Vec<u8> {
             let SliceResult {
                 toolpaths,
                 output,
+                map,
                 warnings,
             } = result;
             out.u8(0);
@@ -86,6 +89,10 @@ pub fn encode_outcome(outcome: &Result<SliceResult, Diagnostic>) -> Vec<u8> {
             let Output { gcode, stats } = output;
             out.text(gcode);
             write_stats(&mut out, stats);
+            out.bool(map.is_some());
+            if let Some(map) = map {
+                write_map(&mut out, map);
+            }
             out.len(warnings.len());
             for warning in warnings {
                 write_diagnostic(&mut out, warning);
@@ -114,12 +121,82 @@ fn read_outcome(input: &mut Reader) -> Result<Result<SliceResult, Diagnostic>, M
     let toolpaths = read_toolpaths(input)?;
     let gcode = input.text()?;
     let stats = read_stats(input)?;
+    let map = if input.bool()? {
+        Some(read_map(input)?)
+    } else {
+        None
+    };
     let warnings = input.list(read_diagnostic)?;
     Ok(Ok(SliceResult {
         toolpaths,
         output: Output { gcode, stats },
+        map,
         warnings,
     }))
+}
+
+fn write_map(out: &mut Writer, map: &GcodeMap) {
+    let GcodeMap { paths } = map;
+    out.len(paths.len());
+    for record in paths {
+        let PathRecord {
+            layer,
+            path,
+            first_line,
+            last_line,
+            preview,
+        } = record;
+        let PathPreview {
+            speed_mm_s,
+            flow_mm3_s,
+            temperature_c,
+            fan_percent,
+            acceleration_mm_s2,
+            extruder,
+        } = preview;
+        out.len(*layer);
+        out.len(*path);
+        out.len(*first_line);
+        out.len(*last_line);
+        out.f64(*speed_mm_s);
+        out.f64(*flow_mm3_s);
+        out.f64(*temperature_c);
+        out.f64(*fan_percent);
+        out.bool(acceleration_mm_s2.is_some());
+        out.f64(acceleration_mm_s2.unwrap_or(0.0));
+        out.u32(*extruder);
+    }
+}
+
+fn read_map(input: &mut Reader) -> Result<GcodeMap, Malformed> {
+    let paths = input.list(|input| {
+        let layer = input.len()?;
+        let path = input.len()?;
+        let first_line = input.len()?;
+        let last_line = input.len()?;
+        let speed_mm_s = input.f64()?;
+        let flow_mm3_s = input.f64()?;
+        let temperature_c = input.f64()?;
+        let fan_percent = input.f64()?;
+        let has_acceleration = input.bool()?;
+        let acceleration = input.f64()?;
+        let extruder = input.u32()?;
+        Ok(PathRecord {
+            layer,
+            path,
+            first_line,
+            last_line,
+            preview: PathPreview {
+                speed_mm_s,
+                flow_mm3_s,
+                temperature_c,
+                fan_percent,
+                acceleration_mm_s2: has_acceleration.then_some(acceleration),
+                extruder,
+            },
+        })
+    })?;
+    Ok(GcodeMap { paths })
 }
 
 /// The number that stands for `step` in progress messages.
@@ -888,7 +965,18 @@ mod tests {
         let back = decode_outcome(&bytes).unwrap();
         assert_eq!(back.toolpaths, result.toolpaths);
         assert_eq!(back.output, result.output);
+        assert!(result.map.as_ref().is_some_and(|map| !map.paths.is_empty()));
+        assert_eq!(back.map, result.map);
         assert_eq!(back.warnings, result.warnings);
+        // A calibration takes the map away; that travels too.
+        let unmapped = Ok(SliceResult {
+            map: None,
+            ..result.clone()
+        });
+        assert_eq!(
+            decode_outcome(&encode_outcome(&unmapped)).unwrap().map,
+            None
+        );
 
         let error = Diagnostic::error("slicing.cancelled", "slicing was cancelled");
         let back = decode_outcome(&encode_outcome(&Err(error.clone())));
