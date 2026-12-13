@@ -3252,17 +3252,14 @@ pub fn write_gcode_mapped(
 }
 
 /// Like [`write_gcode_mapped`], writing the G-code to `sink` instead of
-/// returning it: the same bytes, without a second copy of the whole file
-/// in memory.
+/// returning it: the same bytes, with only one layer of it in memory at a
+/// time. The header, which needs the statistics of all layers, comes
+/// first, so the layers wait in a temporary file until it is written.
 ///
 /// # Errors
 ///
 /// Those of [`write_gcode_mapped`], and [`GcodeError::Write`]
-/// (`gcode.write_failed`) when `sink` fails.
-// ponytail: the moves of the layers are still kept as text until the
-// header, which needs the statistics of all of them, is written; the
-// sink saves the copy that joins header and moves. Streaming the layers
-// as they come needs a header written after them or room left for it.
+/// (`gcode.write_failed`) when the temporary file or `sink` fails.
 pub fn write_gcode_to(
     toolpaths: &Toolpaths,
     settings: &Settings,
@@ -3270,15 +3267,102 @@ pub fn write_gcode_to(
     progress: &Progress,
     sink: &mut dyn std::io::Write,
 ) -> Result<(Stats, GcodeMap), GcodeError> {
-    let (parts, map) = write_parts(toolpaths, settings, progress, Some(stop))?;
-    let failed = |e: std::io::Error| GcodeError::Write {
-        message: e.to_string(),
-    };
-    for part in [&parts.head, &parts.body, &parts.tail] {
+    let spill = Spill::to_file()?;
+    let (mut parts, map) = write_parts(toolpaths, settings, progress, Some(stop), Some(spill))?;
+    sink.write_all(parts.head.as_bytes()).map_err(failed)?;
+    if let Some(spill) = &mut parts.spilled {
+        spill.copy_to(sink)?;
+    }
+    for part in [&parts.body, &parts.tail] {
         sink.write_all(part.as_bytes()).map_err(failed)?;
     }
     sink.flush().map_err(failed)?;
     Ok((parts.stats, map))
+}
+
+/// The error of a failed write.
+fn failed(e: std::io::Error) -> GcodeError {
+    GcodeError::Write {
+        message: e.to_string(),
+    }
+}
+
+/// Where the writer puts every finished layer of G-code, so that only the
+/// layer being written is kept: a temporary file, removed when this is
+/// dropped, or nowhere for a preview.
+struct Spill {
+    file: Option<(std::io::BufWriter<std::fs::File>, std::path::PathBuf)>,
+    /// Lines given away so far.
+    lines: usize,
+    /// The paths of those lines, counted from the first line given away
+    /// as line 1.
+    records: Vec<PathRecord>,
+}
+
+impl Spill {
+    fn to_file() -> Result<Spill, GcodeError> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "spaghetti-slicer-{}-{number}.gcode.part",
+            std::process::id()
+        ));
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(failed)?;
+        Ok(Spill {
+            file: Some((std::io::BufWriter::new(file), path)),
+            lines: 0,
+            records: Vec::new(),
+        })
+    }
+
+    fn discard() -> Spill {
+        Spill {
+            file: None,
+            lines: 0,
+            records: Vec::new(),
+        }
+    }
+
+    /// Takes the G-code `out` written so far and its `paths`.
+    fn take(
+        &mut self,
+        out: &mut String,
+        paths: &mut Vec<(usize, usize, usize, usize, PathPreview)>,
+    ) -> Result<(), GcodeError> {
+        self.records.extend(lines_of(paths, out, 1 + self.lines));
+        self.lines += out.matches('\n').count();
+        if let Some((file, _)) = &mut self.file {
+            std::io::Write::write_all(file, out.as_bytes()).map_err(failed)?;
+        }
+        out.clear();
+        paths.clear();
+        Ok(())
+    }
+
+    /// Writes what was given away to `sink`.
+    fn copy_to(&mut self, sink: &mut dyn std::io::Write) -> Result<(), GcodeError> {
+        use std::io::Seek;
+        if let Some((file, _)) = &mut self.file {
+            std::io::Write::flush(file).map_err(failed)?;
+            let file = file.get_mut();
+            file.seek(std::io::SeekFrom::Start(0)).map_err(failed)?;
+            std::io::copy(file, sink).map_err(failed)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Spill {
+    fn drop(&mut self) {
+        if let Some((_, path)) = self.file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Like [`write_gcode_mapped`] for a preview: the statistics and where
@@ -3294,13 +3378,17 @@ pub fn preview_gcode(
     stop: &AtomicBool,
     progress: &Progress,
 ) -> Result<(Stats, GcodeMap), GcodeError> {
-    write_parts(toolpaths, settings, progress, Some(stop)).map(|(parts, map)| (parts.stats, map))
+    let spill = Some(Spill::discard());
+    write_parts(toolpaths, settings, progress, Some(stop), spill)
+        .map(|(parts, map)| (parts.stats, map))
 }
 
-/// A G-code file in three parts: the header with the statistics, the moves
-/// and the list of settings at the end.
+/// A G-code file in parts: the header with the statistics, the moves (the
+/// layers given to a [`Spill`], if there was one, then the rest) and the
+/// list of settings at the end.
 struct Parts {
     head: String,
+    spilled: Option<Spill>,
     body: String,
     tail: String,
     stats: Stats,
@@ -3312,12 +3400,13 @@ fn write(
     progress: &Progress,
     stop: Option<&AtomicBool>,
 ) -> Result<(Output, GcodeMap), GcodeError> {
-    let (parts, map) = write_parts(toolpaths, settings, progress, stop)?;
+    let (parts, map) = write_parts(toolpaths, settings, progress, stop, None)?;
     let Parts {
         mut head,
         body,
         tail,
         stats,
+        ..
     } = parts;
     head.reserve(body.len() + tail.len());
     head.push_str(&body);
@@ -3331,6 +3420,7 @@ fn write_parts(
     settings: &Settings,
     progress: &Progress,
     stop: Option<&AtomicBool>,
+    mut spill: Option<Spill>,
 ) -> Result<(Parts, GcodeMap), GcodeError> {
     // One part per layer and one for the time estimate.
     progress.start(Step::Gcode, toolpaths.layers.len() + 1);
@@ -3463,6 +3553,9 @@ fn write_parts(
         let before: f64 = w.filament.iter().sum();
         let (slow, time) = slowdown(&w, carry, layer, index, &context)?;
         write_layer(&mut w, &mut carry, layer, index, &context, (slow, time))?;
+        if let Some(spill) = &mut spill {
+            spill.take(&mut w.out, &mut w.paths)?;
+        }
         layer_filament.push(w.filament.iter().sum::<f64>() - before);
         progress.advance();
         index += 1;
@@ -3663,8 +3756,18 @@ fn write_parts(
             e.extruder, e.filament_length_mm, e.filament_weight_g, e.print_time_s
         );
     }
-    let map = GcodeMap {
-        paths: lines_of(&w.paths, &w.out, 1 + gcode.matches('\n').count()),
+    let head_lines = gcode.matches('\n').count();
+    let map = match &mut spill {
+        None => GcodeMap {
+            paths: lines_of(&w.paths, &w.out, 1 + head_lines),
+        },
+        Some(spill) => {
+            let mut paths = std::mem::take(&mut spill.records);
+            paths.extend(lines_of(&w.paths, &w.out, 1 + spill.lines));
+            let mut map = GcodeMap { paths };
+            map.shift(head_lines);
+            map
+        }
     };
     let mut tail = String::from("; settings\n");
     for (key, value) in settings.placeholder_values() {
@@ -3673,6 +3776,7 @@ fn write_parts(
     progress.finish();
     let parts = Parts {
         head: gcode,
+        spilled: spill,
         body: w.out,
         tail,
         stats,
@@ -3745,6 +3849,20 @@ mod tests {
         let error = error.unwrap_err();
         assert_eq!(slicer_core::Diagnose::code(&error), "gcode.write_failed");
         assert!(error.to_string().contains("disk full"));
+        // The layers went through a temporary file, which is gone again.
+        assert!(stats_layers_written(&output.gcode) > 2);
+        let prefix = format!("spaghetti-slicer-{}-", std::process::id());
+        let left = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .count();
+        assert_eq!(left, 0);
+    }
+
+    /// The number of layer changes in `gcode`.
+    fn stats_layers_written(gcode: &str) -> usize {
+        gcode.matches(";LAYER_CHANGE").count()
     }
 
     #[test]
