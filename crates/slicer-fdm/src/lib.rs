@@ -24,8 +24,9 @@ pub use arrange::{Spot, arrange_footprints, arrange_outlines, arranges_outlines}
 pub use negatives::MAX_NEGATIVES;
 pub use objects::{
     HeightRange, MAX_MODIFIERS, MODIFIER_EXTRUDER, MODIFIER_SETTINGS, Modifier, OBJECT_SETTINGS,
-    RANGE_SETTINGS, apply_modifier_orca, apply_modifier_toml, apply_object_orca, apply_object_toml,
-    apply_range_orca, apply_range_toml, modifier_settings, object_settings, range_settings,
+    RANGE_SETTINGS, Scopes, SettingEntry, apply_modifier_orca, apply_modifier_toml,
+    apply_object_orca, apply_object_toml, apply_range_orca, apply_range_toml, modifier_settings,
+    object_settings, range_settings, scopes, setting_entries,
 };
 pub use plate::{ARRANGE_GAP, Placement, arrange, arrange_objects, footprint, top_view};
 pub use support_volumes::{MAX_SUPPORT_VOLUMES, SupportVolume, SupportVolumeKind};

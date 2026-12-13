@@ -1206,6 +1206,59 @@ pub(crate) fn split<'a>(
     regions
 }
 
+/// Where a setting may be set: for the whole plate, for an object, for a
+/// height range of an object, inside a modifier (the one kind of volume
+/// with settings, see [`crate::project::VolumeKind::settings`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Scopes {
+    /// In the settings of the plate (every setting).
+    pub plate: bool,
+    /// In the settings of an object ([`OBJECT_SETTINGS`]).
+    pub object: bool,
+    /// In a height range ([`RANGE_SETTINGS`]).
+    pub range: bool,
+    /// In a modifier ([`MODIFIER_SETTINGS`]).
+    pub modifier: bool,
+}
+
+/// Where setting `key` may be set; nowhere for an unknown key.
+pub fn scopes(key: &str) -> Scopes {
+    Scopes {
+        plate: slicer_profiles::setting_info(key).is_some(),
+        object: OBJECT_SETTINGS.contains(&key),
+        range: RANGE_SETTINGS.contains(&key),
+        modifier: MODIFIER_SETTINGS.contains(&key),
+    }
+}
+
+/// One setting as a settings list shows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SettingEntry {
+    /// What it is: key, group, kind, choices, unit and description.
+    pub info: &'static slicer_profiles::SettingInfo,
+    /// Where it may be set.
+    pub scopes: Scopes,
+    /// The smallest and largest value allowed, for numbers; some depend on
+    /// other settings, so they are those of the settings asked with.
+    pub limits: Option<(f64, f64)>,
+}
+
+/// Every setting in the order of [`Settings`], with where it may be set
+/// and its limits under `settings`: one table for the settings lists of
+/// plate, object, height range and modifier.
+pub fn setting_entries(settings: &Settings) -> Vec<SettingEntry> {
+    let limits = settings.limits();
+    (slicer_profiles::SETTINGS_INFO.iter())
+        .map(|info| SettingEntry {
+            info,
+            scopes: scopes(info.key),
+            limits: (limits.iter())
+                .find(|(key, ..)| *key == info.key)
+                .map(|&(_, _, low, high)| (low, high)),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1214,6 +1267,48 @@ mod tests {
 
     use slicer_core::Diagnostics;
     use slicer_profiles::{InfillPattern, SeamPosition, SeamSlopeType, WallOrder};
+
+    #[test]
+    fn every_setting_has_its_scopes_and_limits() {
+        let base = Settings::default();
+        let values = base.values();
+        let entries = setting_entries(&base);
+        assert_eq!(entries.len(), values.len());
+        for entry in &entries {
+            let key = entry.info.key;
+            assert!(entry.scopes.plate, "{key}");
+            assert_eq!(entry.scopes, scopes(key));
+            // Numbers have limits that hold their default.
+            if let Some((low, high)) = entry.limits {
+                let value: f64 = values[key].parse().unwrap();
+                assert!(low <= value && value <= high, "{key}");
+            }
+        }
+        // A setting of an object, height range or modifier is a setting,
+        // and set there it is taken.
+        for key in OBJECT_SETTINGS
+            .iter()
+            .chain(RANGE_SETTINGS)
+            .chain(MODIFIER_SETTINGS)
+        {
+            assert!(scopes(key).plate, "{key}");
+            assert!(values.contains_key(*key), "{key}");
+        }
+        for &key in RANGE_SETTINGS {
+            let range = HeightRange {
+                from: 0.0,
+                to: 1.0,
+                values: vec![(key.to_string(), values[key].clone())],
+            };
+            assert_eq!(
+                range_settings(&base, &range).values()[key],
+                values[key],
+                "{key}"
+            );
+        }
+        assert_eq!(scopes("no_such_setting"), Scopes::default());
+        assert!(scopes("wall_loops").object && !scopes("first_layer_height").object);
+    }
 
     use super::*;
     use crate::{
