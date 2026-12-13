@@ -158,6 +158,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Export G-code" => "G-Code exportieren",
         "Export G-code…" => "G-Code exportieren…",
         "Factor on every purge volume" => "Faktor auf jede Spülmenge",
+        "Fan" => "Lüfter",
         "Filament" => "Filament",
         "Filament for the whole object; parts can differ" => {
             "Filament für das ganze Objekt; Teile können abweichen"
@@ -170,6 +171,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Filaments…" => "Filamente…",
         "File" => "Datei",
         "Finish" => "Fertig",
+        "Flow" => "Fluss",
         "Flush volumes" => "Spülmengen",
         "For example CC BY 4.0" => "Zum Beispiel CC BY 4.0",
         "From" => "Von",

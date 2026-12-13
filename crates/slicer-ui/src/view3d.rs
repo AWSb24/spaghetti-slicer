@@ -248,7 +248,7 @@ impl View3d {
         toolpaths: &Toolpaths,
         line_width: f64,
         hidden: &[PathKind],
-        color: impl Fn(&Path, usize, &Layer) -> [u8; 3],
+        color: impl Fn(&Path, usize, &Layer, usize) -> [u8; 3],
     ) -> Vec<usize> {
         let strands = toolpath_strands(toolpaths, line_width, hidden, color);
         let segments = strands.segments_per_layer();

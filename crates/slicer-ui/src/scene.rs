@@ -336,22 +336,24 @@ pub fn bed_grid(bed: [f64; 2], grid: [u8; 4], border: [u8; 4]) -> Lines {
 
 /// Every extrusion of every layer as a strand, leaving out the kinds in
 /// `hidden`; `color` gives each path's colour from the path, the number of
-/// its layer and the layer. Lines are `line_width` wide unless the path has
-/// its own width, and as high as their layer. The loops of a layer of vase
-/// mode that rises ([`Layer::rises`]) climb from the height of the layer
-/// below to their own as they go round, like the nozzle.
+/// its layer, the layer and the number of the path in [`Layer::paths`].
+/// Lines are `line_width` wide unless the path has its own width, and as
+/// high as their layer. The loops of a layer of vase mode that rises
+/// ([`Layer::rises`]) climb from the height of the layer below to their own
+/// as they go round, like the nozzle.
 pub fn toolpath_strands(
     toolpaths: &Toolpaths,
     line_width: f64,
     hidden: &[PathKind],
-    color: impl Fn(&Path, usize, &Layer) -> [u8; 3],
+    color: impl Fn(&Path, usize, &Layer, usize) -> [u8; 3],
 ) -> Strands {
     let mut strands = Strands::default();
     for (index, layer) in toolpaths.layers.iter().enumerate() {
         let z = layer.z - layer.height / 2.0;
         let rises = layer.rises();
-        for path in layer.paths.iter().filter(|p| !hidden.contains(&p.kind)) {
-            let [r, g, b] = color(path, index, layer);
+        let shown = (layer.paths.iter().enumerate()).filter(|(_, p)| !hidden.contains(&p.kind));
+        for (number, path) in shown {
+            let [r, g, b] = color(path, index, layer, number);
             let size = [path.width.unwrap_or(line_width), layer.height];
             let climb = if rises {
                 climb(&path.points, z - layer.height, layer.height)
@@ -497,7 +499,7 @@ mod tests {
             layers: vec![layer.clone()],
             ..Default::default()
         };
-        let strands = toolpath_strands(&toolpaths, 0.4, &hidden, |_, _, _| [0, 0, 0]);
+        let strands = toolpath_strands(&toolpaths, 0.4, &hidden, |_, _, _, _| [0, 0, 0]);
         let visible: usize = (layer.paths.iter())
             .filter(|path| !hidden.contains(&path.kind))
             .map(path_segments)
@@ -673,7 +675,7 @@ mod tests {
             object_settings: Vec::new(),
             range_settings: Vec::new(),
         };
-        let by_kind = |path: &Path, _: usize, _: &Layer| path_color(path.kind);
+        let by_kind = |path: &Path, _: usize, _: &Layer, _: usize| path_color(path.kind);
         let strands = toolpath_strands(&toolpaths, 0.4, &[], by_kind);
         let n = INDICES_PER_SEGMENT;
         // Closed square: 4 segments; open: 3; a single point: none; thin: 1.
@@ -739,7 +741,7 @@ mod tests {
             // The second corner of each end lies on top of the strand.
             strands.positions[segment * 8 + end * 4 + 1][2] - 0.1
         };
-        let strands = toolpath_strands(&toolpaths(&layer), 0.4, &[], |_, _, _| [0; 3]);
+        let strands = toolpath_strands(&toolpaths(&layer), 0.4, &[], |_, _, _, _| [0; 3]);
         for island in 0..2 {
             for side in 0..4 {
                 let segment = island * 4 + side;
@@ -755,7 +757,7 @@ mod tests {
         }
         // A layer that does not rise stays flat.
         layer.paths[1].closed = false;
-        let flat = toolpath_strands(&toolpaths(&layer), 0.4, &[], |_, _, _| [0; 3]);
+        let flat = toolpath_strands(&toolpaths(&layer), 0.4, &[], |_, _, _, _| [0; 3]);
         assert!((centre(&flat, 0, 0) - 0.9).abs() < 1e-5);
     }
 
@@ -763,7 +765,8 @@ mod tests {
     fn sliced_cube_draws_every_layer() {
         let mesh = Mesh::cuboid(10.0, 10.0, 2.0);
         let toolpaths = slicer_fdm::generate(&mesh, &Settings::default()).unwrap();
-        let strands = toolpath_strands(&toolpaths, 0.45, &[], |path, _, _| path_color(path.kind));
+        let strands =
+            toolpath_strands(&toolpaths, 0.45, &[], |path, _, _, _| path_color(path.kind));
         assert_eq!(strands.layer_ends.len(), toolpaths.layers.len());
         assert!(strands.layer_ends.windows(2).all(|w| w[0] < w[1]));
         // The top of the strands is the top of the last layer.

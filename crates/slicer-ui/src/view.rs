@@ -1,8 +1,13 @@
 //! Colours, names and lengths of the line types in the preview.
 
 use slicer_fdm::{Layer, Path, PathKind, Toolpaths};
-use slicer_gcode::GcodeMap;
+use slicer_gcode::{GcodeMap, PathPreview};
 use slicer_profiles::Settings;
+
+/// The colour of a path without a value in the chosen mode: one the G-code
+/// sets no acceleration for, or any path of a slice without the values of
+/// the writer, such as a calibration.
+pub const NO_VALUE: [u8; 3] = [0x80, 0x80, 0x80];
 
 /// What the colours of the preview show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,15 +20,27 @@ pub enum ColorBy {
     LayerHeight,
     /// The width of the line.
     Width,
+    /// The volume of plastic per second.
+    Flow,
+    /// The temperature of the nozzle.
+    Temperature,
+    /// The part cooling fan.
+    Fan,
+    /// The acceleration the G-code sets.
+    Acceleration,
 }
 
 impl ColorBy {
     /// Every mode with its name for the legend.
-    pub const ALL: [(ColorBy, &'static str); 4] = [
+    pub const ALL: [(ColorBy, &'static str); 8] = [
         (ColorBy::LineType, "Line type"),
         (ColorBy::Speed, "Speed"),
         (ColorBy::LayerHeight, "Layer height"),
         (ColorBy::Width, "Line width"),
+        (ColorBy::Flow, "Flow"),
+        (ColorBy::Temperature, "Temperature"),
+        (ColorBy::Fan, "Fan"),
+        (ColorBy::Acceleration, "Acceleration"),
     ];
 
     /// The unit of the values shown.
@@ -32,35 +49,67 @@ impl ColorBy {
             ColorBy::LineType => "",
             ColorBy::Speed => "mm/s",
             ColorBy::LayerHeight | ColorBy::Width => "mm",
+            ColorBy::Flow => "mm³/s",
+            ColorBy::Temperature => "°C",
+            ColorBy::Fan => "%",
+            ColorBy::Acceleration => "mm/s²",
         }
     }
 
-    /// The value of a path on layer `index` for this mode; `None` for line
-    /// types.
+    /// Whether the mode shows values only the G-code writer knows, so that
+    /// it needs the map of a slice ([`crate::job::SliceResult::map`]).
+    pub fn needs_map(self) -> bool {
+        matches!(
+            self,
+            ColorBy::Flow | ColorBy::Temperature | ColorBy::Fan | ColorBy::Acceleration
+        )
+    }
+
+    /// The value of a path on layer `index` for this mode, from `preview`,
+    /// the values the writer prints it with, where the mode needs them.
+    /// Without them the speed is the one before the slowdown for
+    /// `min_layer_time`. `None` for line types, and for a mode without a
+    /// value for the path.
     pub fn value(
         self,
         path: &Path,
         index: usize,
         layer: &Layer,
         settings: &Settings,
+        preview: Option<&PathPreview>,
     ) -> Option<f64> {
         match self {
             ColorBy::LineType => None,
-            ColorBy::Speed => Some(slicer_gcode::print_speed(settings, path, layer, index)),
+            ColorBy::Speed => Some(preview.map_or_else(
+                || slicer_gcode::print_speed(settings, path, layer, index),
+                |p| p.speed_mm_s,
+            )),
             ColorBy::LayerHeight => Some(layer.height),
             ColorBy::Width => Some(path.width.unwrap_or(settings.line_width)),
+            ColorBy::Flow => preview.map(|p| p.flow_mm3_s),
+            ColorBy::Temperature => preview.map(|p| p.temperature_c),
+            ColorBy::Fan => preview.map(|p| p.fan_percent),
+            ColorBy::Acceleration => preview.and_then(|p| p.acceleration_mm_s2),
         }
     }
 
     /// Smallest and largest value over all paths, every path with the
-    /// settings of its object and layer ([`Toolpaths::settings_on`]); `None` for line
-    /// types or without paths.
-    pub fn range(self, toolpaths: &Toolpaths, settings: &Settings) -> Option<(f64, f64)> {
+    /// settings of its object and layer ([`Toolpaths::settings_on`]) and
+    /// its values in `map`; `None` for line types or without values.
+    pub fn range(
+        self,
+        toolpaths: &Toolpaths,
+        settings: &Settings,
+        map: Option<&GcodeMap>,
+    ) -> Option<(f64, f64)> {
         let mut range: Option<(f64, f64)> = None;
         for (index, layer) in toolpaths.layers.iter().enumerate() {
-            for path in &layer.paths {
+            for (path_index, path) in layer.paths.iter().enumerate() {
                 let own = toolpaths.settings_on(path, layer, settings);
-                if let Some(v) = self.value(path, index, layer, own) {
+                let preview = map
+                    .and_then(|m| m.find(index, path_index))
+                    .map(|record| &record.preview);
+                if let Some(v) = self.value(path, index, layer, own, preview) {
                     range = Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
                 }
             }
@@ -68,19 +117,22 @@ impl ColorBy {
         range
     }
 
-    /// The colour of a path in this mode, with values spread over `range`.
+    /// The colour of a path in this mode, with values spread over `range`;
+    /// [`NO_VALUE`] for a path without a value.
     pub fn color(
         self,
         path: &Path,
         index: usize,
         layer: &Layer,
         settings: &Settings,
+        preview: Option<&PathPreview>,
         range: Option<(f64, f64)>,
     ) -> [u8; 3] {
-        match (self.value(path, index, layer, settings), range) {
+        match (self.value(path, index, layer, settings, preview), range) {
             (Some(v), Some((lo, hi))) if hi > lo => gradient((v - lo) / (hi - lo)),
             (Some(_), _) => gradient(0.5),
-            (None, _) => path_color(path.kind),
+            (None, _) if self == ColorBy::LineType => path_color(path.kind),
+            (None, _) => NO_VALUE,
         }
     }
 }
@@ -310,22 +362,22 @@ mod tests {
         let settings = Settings::default();
         let mesh = slicer_core::Mesh::cuboid(10.0, 10.0, 1.0);
         let toolpaths = slicer_fdm::generate(&mesh, &settings).unwrap();
-        assert_eq!(ColorBy::LineType.range(&toolpaths, &settings), None);
+        assert_eq!(ColorBy::LineType.range(&toolpaths, &settings, None), None);
         // Layer 0 prints at the first layer speed, the others faster.
-        let (lo, hi) = ColorBy::Speed.range(&toolpaths, &settings).unwrap();
+        let (lo, hi) = ColorBy::Speed.range(&toolpaths, &settings, None).unwrap();
         assert_eq!(lo, settings.first_layer_speed);
         assert!(hi > lo);
-        let (lo, hi) = ColorBy::Width.range(&toolpaths, &settings).unwrap();
+        let (lo, hi) = ColorBy::Width.range(&toolpaths, &settings, None).unwrap();
         assert!(lo <= settings.line_width && hi >= settings.line_width);
         let layer = &toolpaths.layers[0];
         let path = &layer.paths[0];
-        let range = ColorBy::Speed.range(&toolpaths, &settings);
+        let range = ColorBy::Speed.range(&toolpaths, &settings, None);
         assert_eq!(
-            ColorBy::Speed.color(path, 0, layer, &settings, range),
+            ColorBy::Speed.color(path, 0, layer, &settings, None, range),
             gradient(0.0)
         );
         assert_eq!(
-            ColorBy::LineType.color(path, 0, layer, &settings, None),
+            ColorBy::LineType.color(path, 0, layer, &settings, None, None),
             path_color(path.kind)
         );
         assert_eq!(gradient(0.0), [43, 131, 186]);
@@ -333,6 +385,52 @@ mod tests {
         assert_eq!(gradient(0.5), [255, 255, 191]);
         assert_eq!(gradient(f64::NAN), gradient(0.0));
         assert_eq!(gradient(7.0), gradient(1.0));
+    }
+
+    #[test]
+    fn writer_values_colour_the_preview() {
+        let settings = Settings {
+            nozzle_temp_first_layer: 215.0,
+            nozzle_temp: 205.0,
+            ..Settings::default()
+        };
+        let mesh = slicer_core::Mesh::cuboid(10.0, 10.0, 1.0);
+        let toolpaths = slicer_fdm::generate(&mesh, &settings).unwrap();
+        let (_, map) = slicer_gcode::write_gcode_mapped(
+            &toolpaths,
+            &settings,
+            &std::sync::atomic::AtomicBool::new(false),
+            &slicer_fdm::Progress::new(),
+        )
+        .unwrap();
+        let temperatures = ColorBy::Temperature.range(&toolpaths, &settings, Some(&map));
+        assert_eq!(temperatures, Some((205.0, 215.0)));
+        // Without the values of the writer there is nothing to show.
+        assert_eq!(
+            ColorBy::Temperature.range(&toolpaths, &settings, None),
+            None
+        );
+        let flow = ColorBy::Flow.range(&toolpaths, &settings, Some(&map));
+        assert!(matches!(flow, Some((lo, _)) if lo > 0.0), "flow {flow:?}");
+        // The speed is the writer's, slowdowns included.
+        for r in &map.paths {
+            let layer = &toolpaths.layers[r.layer];
+            let path = &layer.paths[r.path];
+            let speed = ColorBy::Speed.value(path, r.layer, layer, &settings, Some(&r.preview));
+            assert_eq!(speed, Some(r.preview.speed_mm_s));
+        }
+        let layer = &toolpaths.layers[0];
+        let fan = ColorBy::Fan.color(
+            &layer.paths[0],
+            0,
+            layer,
+            &settings,
+            None,
+            Some((0.0, 100.0)),
+        );
+        assert_eq!(fan, NO_VALUE);
+        assert!(ColorBy::Temperature.needs_map() && !ColorBy::Speed.needs_map());
+        assert_eq!(ColorBy::ALL.len(), 8);
     }
 
     #[test]

@@ -2671,14 +2671,18 @@ impl App {
         };
         let (by, settings) = (self.color_by, &sliced.settings);
         let toolpaths = &sliced.result.toolpaths;
-        let range = by.range(toolpaths, settings);
+        let map = sliced.result.map.as_ref();
+        let range = by.range(toolpaths, settings, map);
         self.segments = self.view3d.set_toolpaths(
             toolpaths,
             settings.line_width,
             &self.hidden,
-            |path, index, layer| {
+            |path, index, layer, number| {
                 let own = toolpaths.settings_on(path, layer, settings);
-                by.color(path, index, layer, own, range)
+                let preview = map
+                    .and_then(|m| m.find(index, number))
+                    .map(|record| &record.preview);
+                by.color(path, index, layer, own, preview, range)
             },
         );
     }
@@ -2692,6 +2696,9 @@ impl App {
         let Some(sliced) = &self.sliced else {
             return;
         };
+        // Modes with the values of the writer need its map, which a
+        // calibration does not keep.
+        let has_map = sliced.result.map.is_some();
         let stats = &sliced.result.output.stats;
         let total_time = stats.print_time_s.max(1e-9);
         let time_of = |kind: Option<PathKind>| {
@@ -2708,9 +2715,11 @@ impl App {
             .get(self.layer)
             .map(kinds_in)
             .unwrap_or_default();
-        let range = self
-            .color_by
-            .range(&sliced.result.toolpaths, &sliced.settings);
+        let range = self.color_by.range(
+            &sliced.result.toolpaths,
+            &sliced.settings,
+            sliced.result.map.as_ref(),
+        );
         let current = self.slice_is_current();
         let mut toggled = None;
         let mut color_by = self.color_by;
@@ -2731,7 +2740,9 @@ impl App {
                             .selected_text(name)
                             .show_ui(ui, |ui| {
                                 for (by, name) in ColorBy::ALL {
-                                    ui.selectable_value(&mut color_by, by, name);
+                                    if has_map || !by.needs_map() {
+                                        ui.selectable_value(&mut color_by, by, name);
+                                    }
                                 }
                             });
                         ui.add_space(4.0);
@@ -2818,6 +2829,9 @@ impl App {
                         }
                     });
             });
+        if color_by.needs_map() && !has_map {
+            color_by = ColorBy::LineType;
+        }
         let mut changed = color_by != self.color_by;
         self.color_by = color_by;
         if let Some(kind) = toggled {
