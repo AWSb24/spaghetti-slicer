@@ -499,10 +499,12 @@ slice report identical codes and contexts for the same input.
 placement, settings, diagnostics) -> Result<(), FdmError>` runs `plan_layers`:
 the same `mesh.*` repair warnings and the same errors for empty models, models
 too large for the printer and object settings that cannot print, without
-paths. **Remaining:** (a) a plate whose negative volumes remove everything
-(`slicing.nothing_to_print`) passes the check; it shows only after the layers
-are cut (F6). (b) No prepared meshes are returned, so slicing repairs the
-meshes a second time (F7).
+paths. Since commit `c73efac` (F6) a plate with nothing to print, too flat
+for one layer or cut away whole by its negative volumes, gives
+`slicing.nothing_to_print` in the check too; the layers are cut only when
+there are negative volumes. **Remaining:** (a) an XY compensation that
+shrinks every layer to nothing still passes the check. (b) No prepared meshes
+are returned, so slicing repairs the meshes a second time (F7).
 
 ### UI-G08 (P2): streaming and memory for large results
 
@@ -744,7 +746,7 @@ the first layer. `cargo fmt --all --check` and `cargo clippy --workspace
 | F3 | UI-G04 | Unit test: paint before and after transform, mirror and lay-flat. | P1 |
 | F4 | UI-G05 | `plan_layers` must leave out the raft where slicing does, so plan and `Toolpaths::layers` agree. | P1 |
 | F5 | UI-G05 | Per-object layer profile as input (decide `(z, height)` points or a curve), round-tripped through the project file. | P1, before the layer editor |
-| F6 | UI-G07 | `check_plate` reports `slicing.nothing_to_print` for plates emptied by negative volumes. | P1 |
+| F6 | UI-G07 | `check_plate` reports `slicing.nothing_to_print` for plates emptied by negative volumes. | P1, **done** (`c73efac`): also for plates too flat for one layer; a compensation that removes everything still passes |
 | F7 | UI-G07 | Prepared meshes from `check_plate`, so slicing does not repair twice. | P2 |
 | F8 | UI-G08 | Browser memory benchmark for a large model. | P2 |
 
@@ -759,7 +761,7 @@ the only volume scope for settings is `modifier`.
 | U1 | P0 | `job.rs`: replace `write_gcode_with_progress` by `write_gcode_mapped` with the `SliceJob` stop flag; call `GcodeMap::shift` after `add_thumbnails`; carry the map in `SliceResult` and `wire.rs`. | UI-G01, G02 | **done** (`82f4378`): a calibration result carries no map, because the calibration puts lines in |
 | U2 | P0 | `view.rs`: highlight lines with `GcodeMap::find`; keep `GcodeIndex::line_at` only as a fallback. | UI-G02 | **done** (`fb05e0e`): `scene::segment_owner` and `view::mapped_line`; on arcs and wipes the mark is near the move, not exactly on it |
 | U3 | P0 | Preview modes for flow, temperature, fan and acceleration; speed from `PathPreview::speed_mm_s` instead of `print_speed`. | UI-G03 | **done** (`efa5058`): paths without a value are grey; a slice without a map (calibration) offers only the old modes |
-| U4 | P0 | Prepare tab: run `check_plate`, show `mesh.*` warnings, disable Slice on errors. | UI-G07 | open |
+| U4 | P0 | Prepare tab: run `check_plate`, show `mesh.*` warnings, disable Slice on errors. | UI-G07 | **done** (`c4c0f4a`): the check runs in a thread once plate and settings have stayed unchanged for 0.5 s; the warnings show next to the Slice button. The browser has no threads and skips it; there the slice reports the problems |
 | U5 | P1 | Paint tools for seam, support and colour on top of `scene::pick`. | UI-G04 | open |
 | U6 | P1 | Draw `plan_layers` as a layer-height view; editing waits for F5. | UI-G05 | open |
 | U7 | P1 | Boolean, split and measure tools. | UI-G06 | open |
@@ -768,9 +770,11 @@ the only volume scope for settings is `modifier`.
 | U10 | P2 | `settings_ui.rs`: build the object, range and modifier lists from `setting_entries` instead of `OBJECT_SETTINGS` / `RANGE_SETTINGS`. | UI-G10 | open |
 | U11 | P2 | File dialog: add `obj`, `amf` and `svg`. | UI-G11 | open |
 
-U1 to U3 were checked with `cargo test -p slicer-ui` (105 passed after U3),
-`cargo fmt --check` and `cargo clippy -D warnings` for the desktop and the
-`wasm32-unknown-unknown` build; the window was not started.
+U1 to U4 were checked with `cargo test -p slicer-ui` (105 passed after U3,
+107 after U4), `cargo fmt --check` and `cargo clippy -D warnings` for the
+desktop and the `wasm32-unknown-unknown` build; the window was not started.
+After U4 and F6 `cargo test --workspace` gave 732 passed, 0 failed,
+6 ignored, and workspace clippy was clean.
 
 The rules of section 2 and the "keep stable" list in section 7 still apply to
 every task.
