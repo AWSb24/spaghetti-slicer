@@ -369,7 +369,7 @@ triangles are reported as `model.paint_approximated`. **Remaining:** because
 no operation drops paint, `mesh.paint_lost` was not added. Paint types that are
 not supported still produce `model.paint_ignored` (accepted). There is no
 dedicated unit test for paint across transform and mirror (F3). The paint tools
-are UI work (U5).
+are UI work (U5, done, see section 9.3).
 
 ### UI-G05 (P1): a public layer plan for variable layer height
 
@@ -413,12 +413,10 @@ placement, settings, diagnostics) -> Result<Vec<PlannedLayer>, FdmError>` runs
 the slicing code path up to the layer plan without generating paths, raft
 included. Where objects cannot print with their own layers, the plan has the
 shared layers and the warning `slicing.object_layer_height_plate`.
-**Remaining:** (a) the plan counts a raft whenever `raft_layers` asks for one,
-while slicing leaves it out when nothing stands on the first layer, so the
-plan and `Toolpaths::layers` differ in that case (F4). (b) There is no
-per-object `(z, height)` profile; a layer editor can only work through
-adaptive layers and height ranges until it exists (F5, open decision "Layer
-profile").
+Since `1ab0c92` the plan leaves the raft out where slicing does (F4).
+**Remaining:** there is no per-object `(z, height)` profile; a layer editor can
+only work through adaptive layers and height ranges until it exists (F5, open
+decision "Layer profile").
 
 ### UI-G06 (P1): boolean, split and measure operations
 
@@ -744,7 +742,7 @@ the first layer. `cargo fmt --all --check` and `cargo clippy --workspace
 | F1 | UI-G01 | Stop flag for `add_thumbnails` / `render_thumbnails`. | P2 |
 | F2 | UI-G03 | Per-move preview values for scarf-joint ends and flow ramps, if the UI needs them. | P2 (accepted limit) |
 | F3 | UI-G04 | Unit test: paint before and after transform, mirror and lay-flat. | P1 |
-| F4 | UI-G05 | `plan_layers` must leave out the raft where slicing does, so plan and `Toolpaths::layers` agree. | P1 |
+| F4 | UI-G05 | `plan_layers` must leave out the raft where slicing does, so plan and `Toolpaths::layers` agree. | P1, **done** (`1ab0c92`): with supports on or enforcers the plan assumes they reach the bed; an XY compensation that empties the first layer is not seen |
 | F5 | UI-G05 | Per-object layer profile as input (decide `(z, height)` points or a curve), round-tripped through the project file. | P1, before the layer editor |
 | F6 | UI-G07 | `check_plate` reports `slicing.nothing_to_print` for plates emptied by negative volumes. | P1, **done** (`c73efac`): also for plates too flat for one layer; a compensation that removes everything still passes |
 | F7 | UI-G07 | Prepared meshes from `check_plate`, so slicing does not repair twice. | P2 |
@@ -762,7 +760,7 @@ the only volume scope for settings is `modifier`.
 | U2 | P0 | `view.rs`: highlight lines with `GcodeMap::find`; keep `GcodeIndex::line_at` only as a fallback. | UI-G02 | **done** (`fb05e0e`): `scene::segment_owner` and `view::mapped_line`; on arcs and wipes the mark is near the move, not exactly on it |
 | U3 | P0 | Preview modes for flow, temperature, fan and acceleration; speed from `PathPreview::speed_mm_s` instead of `print_speed`. | UI-G03 | **done** (`efa5058`): paths without a value are grey; a slice without a map (calibration) offers only the old modes |
 | U4 | P0 | Prepare tab: run `check_plate`, show `mesh.*` warnings, disable Slice on errors. | UI-G07 | **done** (`c4c0f4a`): the check runs in a thread once plate and settings have stayed unchanged for 0.5 s; the warnings show next to the Slice button. The browser has no threads and skips it; there the slice reports the problems |
-| U5 | P1 | Paint tools for seam, support and colour on top of `scene::pick`. | UI-G04 | open |
+| U5 | P1 | Paint tools for seam, support and colour on top of `scene::pick`. | UI-G04 | **done** (`68405b8`): limits below |
 | U6 | P1 | Draw `plan_layers` as a layer-height view; editing waits for F5. | UI-G05 | open |
 | U7 | P1 | Boolean, split and measure tools. | UI-G06 | open |
 | U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 | open |
@@ -773,6 +771,15 @@ the only volume scope for settings is `modifier`.
 U1 to U4 were checked with `cargo test -p slicer-ui` (105 passed after U3,
 107 after U4), `cargo fmt --check` and `cargo clippy -D warnings` for the
 desktop and the `wasm32-unknown-unknown` build; the window was not started.
+
+U5 and F4 passed `cargo test --workspace` (742 passed, 6 corpus tests
+ignored), `cargo fmt --check` and both clippy builds; the window was not
+started. Limits of U5: every dab re-uploads all meshes, which may lag on large
+models (not measured); a part with its own filament locks colour painting for
+the whole object; the brush does not cross edges of 90 degrees or more and has
+no preview; if the triangle counts of an object's parts do not add up to the
+object's, paint goes to the object only and is lost when it is rebuilt from
+its parts.
 After U4 and F6 `cargo test --workspace` gave 732 passed, 0 failed,
 6 ignored, and workspace clippy was clean.
 
