@@ -1,8 +1,7 @@
 # UI-Vergleich mit OrcaSlicer und Bambu Studio
 
-Stand 13.12.2026, Spaghetti Slicer auf `main` (Commit `e3e0f89`) plus die noch
-nicht committeten UI-Änderungen für Ctrl+A und die sechs Kameraansichten
-(P1-1, P1-2). Geprüft wurde `crates/slicer-ui` (rund 17.600 Zeilen) am Code;
+Stand 13.12.2026, Spaghetti Slicer auf `main` (Kern bei Commit `e3e0f89`, dazu
+Ctrl+A und die sechs Kameraansichten mit Commit `fd7993e`). Geprüft wurde `crates/slicer-ui` (rund 17.600 Zeilen) am Code;
 `cargo test --workspace`, `cargo fmt --check` und `cargo clippy -D warnings`
 liefen am 13.12. grün. Die Fenster und der Web-Build wurden nicht gestartet.
 Die erste Fassung vom 12.12. bezog sich auf Commit `714f360`.
@@ -77,8 +76,8 @@ sind der Einstiegspunkt, keine vollständige Zeilenangabe.
 | Objektbaum | Objekte, Teile, Modifikatoren, Negativvolumen, Stützblocker/-erzwinge, Höhenbereiche; Auswahl und Umbenennen | `app.rs` (`side_panel`), `plate.rs` |
 | Platzieren und Transformieren | Verschieben, Drehen, Skalieren, Kippen mit Ringen, Zentrieren, Duplizieren, Löschen, Rückgängig/Wiederholen | `app.rs` (`toolbar`), `view3d.rs` |
 | Geometrie-Werkzeuge | Auf Fläche legen, automatisch ausrichten, Spiegeln, Anordnen, Schneiden mit Neigung und Dübelbohrungen | `app.rs` (`object_menu`, `cut_window`), `plate.rs` |
-| 3D-Navigation | Orbit, Pan, Zoom, ganzes Bett; sechs Ansichten über Ansicht-Menü, 3D-Schaltflächen und Tasten 1–6 (noch nicht committet) | `camera.rs` (`CameraView`), `view3d.rs`, `app.rs` (`shortcuts`) |
-| Auswahl | Einzel- und Mehrfachauswahl mit Ctrl/Shift; Ctrl+A für alle Modelle (noch nicht committet) | `plate.rs` (`select_all`), `app.rs` (`shortcuts`) |
+| 3D-Navigation | Orbit, Pan, Zoom, ganzes Bett; sechs Ansichten über Ansicht-Menü, 3D-Schaltflächen und Tasten 1–6 | `camera.rs` (`CameraView`), `view3d.rs`, `app.rs` (`shortcuts`) |
+| Auswahl | Einzel- und Mehrfachauswahl mit Ctrl/Shift; Ctrl+A für alle Modelle | `plate.rs` (`select_all`), `app.rs` (`shortcuts`) |
 | Projektdatei | Eigenes 3MF mit Modellen, Platzierungen, Objektwerten, Volumen und Bereichen; Lesen und Schreiben. Naht- und Stützmalerei speichert der Kern im eigenen Namensraum mit | `project.rs`, `app.rs`, `slicer-formats/src/threemf.rs` |
 | Orca-/Bambu-Import | Einstellungen, Objekte, Höhenbereiche, Modifikatoren und Volumen. Naht-, Stütz- und Farbmalerei von Orca, Bambu und PrusaSlicer liest der Kern mit (teilweise bemalte Dreiecke als `model.paint_approximated`); in der Oberfläche ist sie weder sichtbar noch bearbeitbar | `project.rs` (`parse_3mf_plate_parts`), `orca.rs` |
 | Slicen | Start, Fortschritt, Abbrechen, mehrere Platten nacheinander; im Browser im Web Worker | `app.rs`, `job.rs`, `worker.rs` |
@@ -117,7 +116,7 @@ Arbeitsablauf fehlt oder ist nur über Umwege erreichbar.
 | Kalibrierung | Fluss, Temperatur, Retraktion, Maximalfluss, Pressure Advance, Input Shaping, mehrere Modelle | ähnlich, Bambu-Drucke | Kalibrierfenster und G-code-Erzeugung | **teilweise**: weniger Verfahren und keine geführte Auswertung |
 | Gerät/Drucken | Orca-Netzwerk, PrusaLink, Klipper, OctoPrint, Kamera, Firmware | Bambu-Netzwerk, Cloud, Kamera, AMS, Firmware | Moonraker/OctoPrint, Status und Upload | **Lücke**: kein Bambu-Netzwerk (proprietäres Plugin), keine Kamera/Firmware |
 | Dateiformate | STL, 3MF, STEP, OBJ, AMF, SVG, G-code, Projekt | STL, 3MF, STEP, OBJ, AMF, SVG, G-code, Projekt | STL, 3MF, Orca-/Bambu-Projekt, G-code, `.gcode.3mf`; der Kern liest zusätzlich OBJ, AMF und SVG (extrudiert), STEP lehnt er mit `model.unsupported_format` ab | **nah** im Kern, **Lücke** in der Oberfläche: der Dateidialog bietet nur STL/3MF (U11); STEP bewusst offen |
-| Ansicht und Tastatur | Orbit/Pan/Zoom, orthografisch, viele Ansichten, Kamera-Menü, Shortcut-Übersicht, Mausbelegung | ähnlich | Orbit/Pan/Zoom, Fit, sechs Ansichten (1–6, noch nicht committet), Ctrl+A (noch nicht committet), Undo/Redo, Duplizieren, Löschen, Pfeiltasten | **nah**: Orthografie, Shortcut-Übersicht und Mausbelegung fehlen |
+| Ansicht und Tastatur | Orbit/Pan/Zoom, orthografisch, viele Ansichten, Kamera-Menü, Shortcut-Übersicht, Mausbelegung | ähnlich | Orbit/Pan/Zoom, Fit, sechs Ansichten (1–6), Ctrl+A, Undo/Redo, Duplizieren, Löschen, Pfeiltasten | **nah**: Orthografie, Shortcut-Übersicht und Mausbelegung fehlen |
 | Erscheinungsbild/Sprache | Mehrere Themes, viele Sprachen, Skalierung | mehrere Themes und Sprachen | dunkles Theme, Deutsch/Englisch, Systemsprache beim Start | **Lücke**: helles Theme, weitere Sprachen, UI-Skalierung |
 | Projektmetadaten | Titel, Designer, Beschreibung, Lizenz, Notizen | ähnlich | Titel, Designer, Lizenz, Notizen, Modellliste | **gleich** für den vorgesehenen Umfang |
 | Undo/Redo | Für die meisten Bearbeitungen | für die meisten Bearbeitungen | Plattenzustand inklusive Objekte, Volumen, Bereiche | **nah**: Malerei und Einstellungsdialoge sind nicht vollständig abgedeckt |
@@ -170,15 +169,14 @@ vorhanden ist (heute gibt es keinen `egui_kittest`- oder Browser-UI-Test).
 ### Phase 1: Fensterhülle und schnelle Bediengewinne
 
 - [ ] **P1-1** Ctrl+A wählt auf Prepare alle Modelle aus; in Textfeldern hat es
-  keine Wirkung. `Plate::select_all` hat einen Test. *Umgesetzt im
-  Arbeitsverzeichnis, noch nicht committet; der Test
-  `select_all_takes_every_model` lief am 13.12. grün. Offen: Commit und ein
-  Blick ins Fenster und in den Web-Build.*
+  keine Wirkung. `Plate::select_all` hat einen Test. *Umgesetzt mit
+  Commit `fd7993e`; der Test `select_all_takes_every_model` läuft grün. Offen:
+  ein Blick ins Fenster und in den Web-Build.*
 - [ ] **P1-2** Sechs Kameraansichten (oben, unten, vorne, hinten, links, rechts)
   sind über das Ansicht-Menü, die 3D-Schaltflächen und die Tasten 1–6 erreichbar;
-  `CameraView` hat einen Test für alle Richtungen. *Umgesetzt im
-  Arbeitsverzeichnis, noch nicht committet; der Test
-  `every_view_looks_from_its_side` lief am 13.12. grün. Offen wie bei P1-1.*
+  `CameraView` hat einen Test für alle Richtungen. *Umgesetzt mit
+  Commit `fd7993e`; der Test `every_view_looks_from_its_side` läuft grün.
+  Offen wie bei P1-1.*
 - [ ] **P1-3** Datei-Menü enthält Neu, Öffnen, Zuletzt geöffnet, Speichern,
   Speichern unter und Beenden. „Neu“ fragt bei ungespeicherten Änderungen nach
   und setzt Platte, Auswahl, Historie und Vorschau zurück; die letzten zehn
@@ -290,12 +288,11 @@ vorhanden ist (heute gibt es keinen `egui_kittest`- oder Browser-UI-Test).
 
 ## Risiken und offene Annahmen
 
-- **UI-Änderungen noch nicht committet.** Die Änderungen an `camera.rs`,
-  `view3d.rs`, `plate.rs`, `app.rs` und `i18n.rs` (P1-1, P1-2) liegen nur im
-  Arbeitsverzeichnis. Am 13.12. liefen mit ihnen `cargo fmt --check`, Clippy
+- **Nur automatisch geprüft.** Mit Ctrl+A und den Kameraansichten
+  (P1-1, P1-2, Commit `fd7993e`) liefen am 13.12. `cargo fmt --check`, Clippy
   mit `-D warnings` und die Workspace-Tests grün (724 bestanden, 6
   Korpus-Tests übersprungen). Das Fenster und der Web-Build wurden nicht
-  gestartet.
+  gestartet; deshalb sind P1-1 und P1-2 noch nicht abgehakt.
 - **Kern weiter als Oberfläche.** Die neuen Kernfunktionen sind getestet, aber
   noch an keiner Stelle der Oberfläche angebunden. Bis dahin sieht der
   Nutzer davon nichts. Eine Ausnahme dürfte importierte Malerei sein: Sie
