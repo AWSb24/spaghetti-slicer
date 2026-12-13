@@ -839,6 +839,24 @@ pub fn plan_layers(
         .collect())
 }
 
+/// Checks a plate before it is sliced, as [`generate_plate_with_own_settings`]
+/// would: the same repair warnings (`mesh.*`) in `diagnostics` and the same
+/// errors (an empty model, one too large for the printer, settings of
+/// objects that cannot print) with the same codes and context, without
+/// generating paths. It plans the layers ([`plan_layers`]).
+// ponytail: a plate whose negative volumes take everything away
+// (`slicing.nothing_to_print`) passes; that shows only after cutting the
+// layers. The meshes are repaired again when the plate is sliced.
+pub fn check_plate(
+    objects: &[Mesh],
+    own: OwnSettings,
+    placement: Placement,
+    settings: &Settings,
+    diagnostics: &mut Diagnostics,
+) -> Result<(), FdmError> {
+    plan_layers(objects, own, placement, settings, diagnostics).map(|_| ())
+}
+
 /// [`generate_plate_with_own_settings`]; with `plan` only the layers,
 /// without paths (see [`plan_layers`]).
 #[allow(clippy::too_many_arguments)]
@@ -10254,6 +10272,55 @@ mod tests {
         let all = |index: usize| top(index) + solid(index);
         let column = 10.0 * 10.0 - 4.0 * 10.0;
         assert!(all(last) > 0.5 * column / 0.4, "{}", all(last));
+    }
+
+    #[test]
+    fn checking_a_plate_reports_what_slicing_does() {
+        let slice = |objects: &[Mesh], settings: &Settings| {
+            let mut warnings = Diagnostics::new();
+            let result = generate_plate_with_own_settings(
+                objects,
+                OwnSettings::default(),
+                Placement::Centre,
+                settings,
+                &mut warnings,
+                &AtomicBool::new(false),
+                &Progress::new(),
+            );
+            (result.err().map(|e| e.to_string()), warnings)
+        };
+        let check = |objects: &[Mesh], settings: &Settings| {
+            let mut warnings = Diagnostics::new();
+            let result = check_plate(
+                objects,
+                OwnSettings::default(),
+                Placement::Centre,
+                settings,
+                &mut warnings,
+            );
+            (result.err().map(|e| e.to_string()), warnings)
+        };
+        // A cube with a hole, one too large and an empty model.
+        let mut holed = Mesh::cuboid(10.0, 10.0, 10.0);
+        holed.triangles.remove(0);
+        let small = Settings {
+            bed_size_x: 5.0,
+            ..Settings::default()
+        };
+        let cases = [
+            (vec![holed], Settings::default()),
+            (vec![Mesh::cuboid(10.0, 10.0, 10.0)], small),
+            (vec![Mesh::default()], Settings::default()),
+        ];
+        for (number, (objects, settings)) in cases.iter().enumerate() {
+            let (checked, early) = check(objects, settings);
+            let (sliced, late) = slice(objects, settings);
+            assert_eq!(checked, sliced, "case {number}");
+            assert_eq!(early, late, "case {number}");
+        }
+        assert!(!check(&cases[0].0, &cases[0].1).1.is_empty());
+        assert!(check(&cases[1].0, &cases[1].1).0.is_some());
+        assert!(check(&cases[2].0, &cases[2].1).0.is_some());
     }
 
     #[test]
