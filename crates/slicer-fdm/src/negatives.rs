@@ -152,7 +152,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        FdmError, OwnSettings, PathKind, Progress, Toolpaths, generate_plate_with_own_settings,
+        FdmError, OwnSettings, PathKind, Progress, Toolpaths, check_plate,
+        generate_plate_with_own_settings,
     };
 
     /// Slices `objects` placed as `placement`, object `i` with the negative
@@ -445,6 +446,30 @@ mod tests {
         let all = block([30.0, 30.0, 30.0], [-5.0, -5.0, -5.0]);
         let error = slice(objects, &[vec![all]], Placement::Centre, &settings).unwrap_err();
         assert!(matches!(error, FdmError::NothingToPrint), "{error:?}");
+    }
+
+    #[test]
+    fn checking_finds_plates_cut_away_whole() {
+        let settings = Settings::default();
+        let cube = block([20.0, 20.0, 20.0], [0.0; 3]);
+        let objects = std::slice::from_ref(&cube);
+        let check = |negatives: &[Vec<Mesh>]| {
+            let own = OwnSettings {
+                negatives,
+                ..OwnSettings::default()
+            };
+            check_plate(
+                objects,
+                own,
+                Placement::Centre,
+                &settings,
+                &mut Diagnostics::new(),
+            )
+        };
+        let top = block([30.0, 30.0, 10.0], [-5.0, -5.0, 12.0]);
+        assert_eq!(check(&[vec![top]]), Ok(()));
+        let all = block([30.0, 30.0, 30.0], [-5.0, -5.0, -5.0]);
+        assert_eq!(check(&[vec![all]]), Err(FdmError::NothingToPrint));
     }
 
     #[test]

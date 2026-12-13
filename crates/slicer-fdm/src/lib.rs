@@ -842,10 +842,12 @@ pub fn plan_layers(
 /// would: the same repair warnings (`mesh.*`) in `diagnostics` and the same
 /// errors (an empty model, one too large for the printer, settings of
 /// objects that cannot print) with the same codes and context, without
-/// generating paths. It plans the layers ([`plan_layers`]).
-// ponytail: a plate whose negative volumes take everything away
-// (`slicing.nothing_to_print`) passes; that shows only after cutting the
-// layers. The meshes are repaired again when the plate is sliced.
+/// generating paths. It plans the layers ([`plan_layers`]). A plate with
+/// nothing left to print, too flat for one layer or cut away by its
+/// negative volumes, gives `slicing.nothing_to_print`; only for negative
+/// volumes are the layers cut.
+// ponytail: an XY compensation that shrinks every layer to nothing passes;
+// the meshes are repaired again when the plate is sliced.
 pub fn check_plate(
     objects: &[Mesh],
     own: OwnSettings,
@@ -1251,6 +1253,22 @@ fn generate_together(
         (tops, heights)
     };
     if shared.plan {
+        // Nothing to print shows as slicing would: no layer at all, or
+        // negative volumes that take every layer away. Only then are the
+        // layers cut, without the cost of the rest.
+        if tops.is_empty() {
+            return Err(FdmError::NothingToPrint);
+        }
+        if negative_list.iter().any(|list| !list.is_empty()) {
+            let cut_heights: Vec<f64> = (tops.iter().zip(&heights))
+                .map(|(top, h)| top - h / 2.0)
+                .collect();
+            let slices = slice_mesh_counting(&mesh, &cut_heights, &mut Diagnostics::new(), &|| {});
+            let cuts = negatives::cuts(objects, negative_list, placement, shift, &cut_heights);
+            if negatives::apply(slices, &cuts).iter().all(Vec::is_empty) {
+                return Err(FdmError::NothingToPrint);
+            }
+        }
         let mut layers: Vec<Layer> = (tops.iter().zip(&heights))
             .map(|(&z, &height)| Layer {
                 z,
@@ -10298,6 +10316,7 @@ mod tests {
             (vec![holed], Settings::default()),
             (vec![Mesh::cuboid(10.0, 10.0, 10.0)], small),
             (vec![Mesh::default()], Settings::default()),
+            (vec![Mesh::cuboid(10.0, 10.0, 0.1)], Settings::default()),
         ];
         for (number, (objects, settings)) in cases.iter().enumerate() {
             let (checked, early) = check(objects, settings);
@@ -10308,6 +10327,7 @@ mod tests {
         assert!(!check(&cases[0].0, &cases[0].1).1.is_empty());
         assert!(check(&cases[1].0, &cases[1].1).0.is_some());
         assert!(check(&cases[2].0, &cases[2].1).0.is_some());
+        assert!(check(&cases[3].0, &cases[3].1).0.is_some());
     }
 
     #[test]
