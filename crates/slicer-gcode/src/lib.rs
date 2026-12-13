@@ -10,6 +10,7 @@ pub mod thumbnails;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fmt::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use slicer_core::Point;
@@ -168,9 +169,82 @@ pub struct Output {
     pub stats: Stats,
 }
 
+/// Where every path of the toolpaths is in the G-code and the values it
+/// is printed with, from [`write_gcode_mapped`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GcodeMap {
+    /// One record per path that prints something, in the order of
+    /// [`Toolpaths::layers`] and their paths.
+    pub paths: Vec<PathRecord>,
+}
+
+impl GcodeMap {
+    /// The record of path `path` of layer `layer` (both counted from 0 in
+    /// [`Toolpaths`]); `None` for a path that prints nothing.
+    pub fn find(&self, layer: usize, path: usize) -> Option<&PathRecord> {
+        self.paths
+            .binary_search_by_key(&(layer, path), |r| (r.layer, r.path))
+            .ok()
+            .map(|i| &self.paths[i])
+    }
+
+    /// Moves every line down by `lines`, for lines put in above the paths
+    /// afterwards: [`thumbnails::add_thumbnails`] adds as many lines as
+    /// the G-code has more after it than before.
+    pub fn shift(&mut self, lines: usize) {
+        for record in &mut self.paths {
+            record.first_line += lines;
+            record.last_line += lines;
+        }
+    }
+}
+
+/// One path of a [`GcodeMap`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathRecord {
+    /// The layer, counted from 0 in [`Toolpaths::layers`].
+    pub layer: usize,
+    /// The path, counted from 0 in the paths of its layer.
+    pub path: usize,
+    /// First line of the G-code that prints the path, counted from 1 as
+    /// editors show it: its first move along the path, after the travel
+    /// to it and the fan, type and acceleration lines before it.
+    pub first_line: usize,
+    /// Last line of the G-code that prints the path: its last move along
+    /// it, before the wipe or travel after it.
+    pub last_line: usize,
+    /// The values the path is printed with.
+    pub preview: PathPreview,
+}
+
+/// What the G-code prints a path with, as the writer worked it out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathPreview {
+    /// Speed in mm/s, after the volumetric limit and the slowdown for
+    /// `min_layer_time`.
+    // ponytail: the speed of the path as a whole; the ends of a scarf
+    // joint and flow ramps (`max_volumetric_extrusion_rate_slope`) change
+    // it along the path, which per-move values would show.
+    pub speed_mm_s: f64,
+    /// Volume of plastic in mm³/s at that speed.
+    pub flow_mm3_s: f64,
+    /// Temperature of the nozzle in °C.
+    pub temperature_c: f64,
+    /// Part cooling fan in percent.
+    pub fan_percent: f64,
+    /// Acceleration in mm/s² as the G-code sets it; `None` where it sets
+    /// none and the printer's own applies.
+    pub acceleration_mm_s2: Option<f64>,
+    /// The extruder, counted from 0.
+    pub extruder: u32,
+}
+
 /// Why G-code could not be generated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GcodeError {
+    /// The stop flag of [`write_gcode_cancellable`] or
+    /// [`write_gcode_mapped`] was set.
+    Cancelled,
     /// Custom G-code refers to a setting that does not exist.
     UnknownPlaceholder {
         /// Setting that contains the placeholder (`start_gcode`, `end_gcode`
@@ -206,6 +280,7 @@ impl fmt::Display for GcodeError {
             Self::UnclosedPlaceholder { setting, line } => {
                 write!(f, "{setting}, line {line}: '{{' without matching '}}'")
             }
+            Self::Cancelled => write!(f, "slicing was cancelled"),
         }
     }
 }
@@ -217,6 +292,7 @@ impl slicer_core::Diagnose for GcodeError {
         match self {
             Self::UnknownPlaceholder { .. } => "gcode.unknown_placeholder",
             Self::UnclosedPlaceholder { .. } => "gcode.unclosed_placeholder",
+            Self::Cancelled => "slicing.cancelled",
         }
     }
 
@@ -235,6 +311,7 @@ impl slicer_core::Diagnose for GcodeError {
                 ("setting", (*setting).to_owned()),
                 ("line", line.to_string()),
             ],
+            Self::Cancelled => Vec::new(),
         }
     }
 }
@@ -935,6 +1012,9 @@ struct Writer<'a> {
     /// Tool change G-code set the acceleration after the writer last did:
     /// the moves take that of `machine` until the writer sets one again.
     custom_accel: bool,
+    /// The paths written: layer and path number, where their G-code
+    /// starts and ends in `out` and what they print with.
+    paths: Vec<(usize, usize, usize, usize, PathPreview)>,
 }
 
 /// G-code the writer writes between its moves that the estimate reads.
@@ -1045,6 +1125,18 @@ struct Context<'a> {
     pauses: Vec<f64>,
     /// The heights of `colour_change_heights`, lowest first.
     colour_changes: Vec<f64>,
+    /// Set to give up with [`GcodeError::Cancelled`].
+    stop: Option<&'a AtomicBool>,
+}
+
+impl Context<'_> {
+    /// [`GcodeError::Cancelled`] once the stop flag is set.
+    fn check(&self) -> Result<(), GcodeError> {
+        match self.stop {
+            Some(stop) if stop.load(Ordering::Relaxed) => Err(GcodeError::Cancelled),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl<'a> Writer<'a> {
@@ -1074,6 +1166,7 @@ impl<'a> Writer<'a> {
             machine: self.machine,
             machines: Vec::new(),
             custom_accel: self.custom_accel,
+            paths: Vec::new(),
         }
     }
 
@@ -2137,6 +2230,7 @@ fn write_layer(
         let Some(&first) = path.points.first() else {
             continue;
         };
+        context.check()?;
         if context.several && carry.selected != Some(path.extruder) {
             let next = path.extruder;
             if let Some(previous) = carry.selected {
@@ -2247,6 +2341,19 @@ fn write_layer(
         );
         let accel = path_acceleration(own, path.kind, index);
         w.set_accel(w.accelerations.then_some(accel));
+        let begin = w.out.len();
+        let preview = PathPreview {
+            speed_mm_s: speed,
+            flow_mm3_s: filament_per_mm * context.filament_area * speed,
+            temperature_c: if index == 0 && !carry.later {
+                settings.nozzle_temp_first_layer
+            } else {
+                settings.nozzle_temp
+            },
+            fan_percent: carry.fan,
+            acceleration_mm_s2: w.writer_accel(),
+            extruder: path.extruder,
+        };
         if let Some(from) = rise_from {
             // Z climbs in proportion to the length gone round.
             let mut corners: Vec<Point> = path.points.clone();
@@ -2259,9 +2366,7 @@ fn write_layer(
                 w.extrude_rising(pair[1], z, filament_per_mm, speed, path.kind);
             }
             w.z = layer.z;
-            continue;
-        }
-        if let Some(scarf) = scarf {
+        } else if let Some(scarf) = scarf {
             let ramp = match own.scarf_joint_speed {
                 limit if limit > 0.0 => {
                     slowed(speed_of(own, path, index).min(limit), slow, settings)
@@ -2276,14 +2381,29 @@ fn write_layer(
                 [speed, ramp],
                 path.kind,
             );
-            continue;
+        } else {
+            let points = path_points(path, own.seam_gap);
+            match ramps.get(number).copied().flatten() {
+                Some(ramp) => w.extrude_ramped(&points, filament_per_mm, speed, path.kind, &ramp),
+                None => w.extrude_all(&points, filament_per_mm, speed, path.kind),
+            }
         }
-        let points = path_points(path, own.seam_gap);
-        match ramps.get(number).copied().flatten() {
-            Some(ramp) => w.extrude_ramped(&points, filament_per_mm, speed, path.kind, &ramp),
-            None => w.extrude_all(&points, filament_per_mm, speed, path.kind),
+        // The path starts with its first move in X or Y: the filament is
+        // pushed forward (and a scarf joint goes down) right before it.
+        let end = w.out.len();
+        let mut begin = begin;
+        while let Some(n) = w.out[begin..end].find('\n') {
+            if w.out[begin..begin + n].contains(['X', 'Y']) {
+                break;
+            }
+            begin += n + 1;
         }
-        if own.wipe_on_loops
+        if begin < end {
+            w.paths.push((carry.number, number, begin, end, preview));
+        }
+        if rise_from.is_none()
+            && scarf.is_none()
+            && own.wipe_on_loops
             && let Some(inside) = inward(path, own.nozzle_diameter)
         {
             w.go(inside);
@@ -3036,6 +3156,40 @@ pub fn write_gcode_with_progress(
     settings: &Settings,
     progress: &Progress,
 ) -> Result<Output, GcodeError> {
+    write(toolpaths, settings, progress, None).map(|(output, _)| output)
+}
+
+/// Like [`write_gcode_with_progress`], and gives up with
+/// [`GcodeError::Cancelled`] (`slicing.cancelled`) once `stop` is set:
+/// it looks at the flag before every path, so no later than one path
+/// after it is set.
+pub fn write_gcode_cancellable(
+    toolpaths: &Toolpaths,
+    settings: &Settings,
+    stop: &AtomicBool,
+    progress: &Progress,
+) -> Result<Output, GcodeError> {
+    write(toolpaths, settings, progress, Some(stop)).map(|(output, _)| output)
+}
+
+/// Like [`write_gcode_cancellable`], and also says where every path is in
+/// the G-code and what it prints with. The G-code is the same as from
+/// [`write_gcode`].
+pub fn write_gcode_mapped(
+    toolpaths: &Toolpaths,
+    settings: &Settings,
+    stop: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Output, GcodeMap), GcodeError> {
+    write(toolpaths, settings, progress, Some(stop))
+}
+
+fn write(
+    toolpaths: &Toolpaths,
+    settings: &Settings,
+    progress: &Progress,
+    stop: Option<&AtomicBool>,
+) -> Result<(Output, GcodeMap), GcodeError> {
     // One part per layer and one for the time estimate.
     progress.start(Step::Gcode, toolpaths.layers.len() + 1);
     let values = settings.placeholder_values();
@@ -3086,6 +3240,7 @@ pub fn write_gcode_with_progress(
         machine,
         machines: Vec::new(),
         custom_accel: false,
+        paths: Vec::new(),
     };
     if settings.emit_machine_limits {
         w.out.push_str(&machine_limits(settings));
@@ -3143,6 +3298,7 @@ pub fn write_gcode_with_progress(
         // Settings are checked when they are read.
         pauses: settings.pause_height_list().unwrap_or_default(),
         colour_changes: settings.colour_change_height_list().unwrap_or_default(),
+        stop,
     };
     let mut carry = Carry::default();
     // Layers are counted within their object: a layer no higher than the
@@ -3156,11 +3312,13 @@ pub fn write_gcode_with_progress(
         }
         below = layer.z;
         carry.number = number;
+        context.check()?;
         let (slow, time) = slowdown(&w, carry, layer, index, &context)?;
         write_layer(&mut w, &mut carry, layer, index, &context, (slow, time))?;
         progress.advance();
         index += 1;
     }
+    context.check()?;
     let last = carry.selected.unwrap_or(initial);
     filament_gcode(&mut w, "filament_end_gcode", last, &values)?;
     w.retract();
@@ -3312,13 +3470,44 @@ pub fn write_gcode_with_progress(
             e.extruder, e.filament_length_mm, e.filament_weight_g, e.print_time_s
         );
     }
+    let map = GcodeMap {
+        paths: lines_of(&w.paths, &w.out, 1 + gcode.matches('\n').count()),
+    };
     gcode.push_str(&w.out);
     gcode.push_str("; settings\n");
     for (key, value) in settings.placeholder_values() {
         let _ = writeln!(gcode, "; {key} = {value}");
     }
     progress.finish();
-    Ok(Output { gcode, stats })
+    Ok((Output { gcode, stats }, map))
+}
+
+/// The paths the writer recorded with their lines: where `out` starts at
+/// line `first` of the file. One pass over `out`, as the paths come in the
+/// order they were written.
+fn lines_of(
+    paths: &[(usize, usize, usize, usize, PathPreview)],
+    out: &str,
+    first: usize,
+) -> Vec<PathRecord> {
+    let bytes = out.as_bytes();
+    let (mut at, mut line) = (0, first);
+    let mut line_at = |offset: usize| {
+        line += bytes[at..offset].iter().filter(|&&b| b == b'\n').count();
+        at = offset;
+        line
+    };
+    paths
+        .iter()
+        .map(|&(layer, path, begin, end, preview)| PathRecord {
+            layer,
+            path,
+            first_line: line_at(begin),
+            // The last byte is the line break of its last line.
+            last_line: line_at(end - 1),
+            preview,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3326,6 +3515,117 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
     use super::*;
     use slicer_core::Mesh;
+
+    #[test]
+    fn writing_gives_up_once_the_stop_flag_is_set() {
+        let settings = Settings::default();
+        let toolpaths = slicer_fdm::generate(&Mesh::cuboid(20.0, 20.0, 2.0), &settings).unwrap();
+        let stop = AtomicBool::new(true);
+        let error = write_gcode_cancellable(&toolpaths, &settings, &stop, &Progress::new());
+        assert_eq!(error, Err(GcodeError::Cancelled));
+        let code = slicer_core::Diagnose::code(&GcodeError::Cancelled);
+        assert_eq!(code, "slicing.cancelled");
+        // Not set: the same G-code as without a flag.
+        stop.store(false, Ordering::Relaxed);
+        let plain = write_gcode(&toolpaths, &settings).unwrap();
+        let progress = Progress::new();
+        let (mapped, _) = write_gcode_mapped(&toolpaths, &settings, &stop, &progress).unwrap();
+        assert_eq!(mapped, plain);
+        let cancellable = write_gcode_cancellable(&toolpaths, &settings, &stop, &progress);
+        assert_eq!(cancellable.unwrap(), plain);
+    }
+
+    #[test]
+    fn the_map_finds_every_path_with_its_lines_and_values() {
+        let settings = Settings {
+            min_layer_time: 30.0,
+            fan_off_layers: 1,
+            fan_speed: 80.0,
+            nozzle_temp_first_layer: 215.0,
+            nozzle_temp: 205.0,
+            ..Settings::default()
+        };
+        let toolpaths = slicer_fdm::generate(&Mesh::cuboid(10.0, 10.0, 2.0), &settings).unwrap();
+        let stop = AtomicBool::new(false);
+        let (output, map) =
+            write_gcode_mapped(&toolpaths, &settings, &stop, &Progress::new()).unwrap();
+        let lines: Vec<&str> = output.gcode.lines().collect();
+        let printed = (toolpaths.layers.iter().flat_map(|l| &l.paths))
+            .filter(|p| !p.points.is_empty())
+            .count();
+        assert_eq!(map.paths.len(), printed);
+        let extrudes = |line: &str| {
+            ["G1 X", "G2 X", "G3 X"].iter().any(|g| line.starts_with(g)) && line.contains(" E")
+        };
+        let mut slowed = 0;
+        for record in &map.paths {
+            assert_eq!(map.find(record.layer, record.path), Some(record));
+            assert!(record.first_line <= record.last_line, "{record:?}");
+            let range = &lines[record.first_line - 1..record.last_line];
+            assert!(extrudes(range[0]), "{record:?}: {}", range[0]);
+            assert!(extrudes(range[range.len() - 1]), "{record:?}");
+            let preview = record.preview;
+            // Every feed rate set along the path is the path's speed.
+            for line in range.iter().filter(|line| line.contains(['X', 'Y'])) {
+                if let Some(feed) = line.split_whitespace().find_map(|w| w.strip_prefix('F')) {
+                    let feed: f64 = feed.parse().unwrap();
+                    assert!(
+                        (feed / 60.0 - preview.speed_mm_s).abs() < 0.05,
+                        "{line} {preview:?}"
+                    );
+                }
+            }
+            let layer = &toolpaths.layers[record.layer];
+            let full = print_speed(&settings, &layer.paths[record.path], layer, record.layer);
+            assert!(preview.speed_mm_s <= full + 1e-9, "{preview:?} {full}");
+            if preview.speed_mm_s < full * 0.99 {
+                slowed += 1;
+            }
+            assert!(preview.flow_mm3_s > 0.0);
+            let (temperature, fan) = match record.layer {
+                0 => (215.0, 0.0),
+                _ => (205.0, preview.fan_percent.max(80.0)),
+            };
+            assert_eq!(
+                (preview.temperature_c, preview.fan_percent),
+                (temperature, fan)
+            );
+        }
+        // The small layers are slowed down for `min_layer_time`.
+        assert!(slowed > 0);
+        // Arcs, vase mode and scarf joints: the lines still begin and end
+        // with moves along the path.
+        for variant in [
+            Settings {
+                arc_fitting: true,
+                ..settings.clone()
+            },
+            Settings {
+                spiral_vase: true,
+                ..settings.clone()
+            },
+            Settings {
+                seam_slope_type: SeamSlopeType::All,
+                ..settings.clone()
+            },
+        ] {
+            let mesh = slicer_core::primitives::cylinder(8.0, 4.0, 48);
+            let toolpaths = slicer_fdm::generate(&mesh, &variant).unwrap();
+            let (output, map) =
+                write_gcode_mapped(&toolpaths, &variant, &stop, &Progress::new()).unwrap();
+            assert_eq!(output, write_gcode(&toolpaths, &variant).unwrap());
+            let lines: Vec<&str> = output.gcode.lines().collect();
+            assert!(!map.paths.is_empty());
+            for record in &map.paths {
+                assert!(extrudes(lines[record.first_line - 1]), "{record:?}");
+                assert!(extrudes(lines[record.last_line - 1]), "{record:?}");
+            }
+        }
+        let mut shifted = map.clone();
+        shifted.shift(3);
+        assert_eq!(shifted.paths[0].first_line, map.paths[0].first_line + 3);
+        assert_eq!(shifted.paths[0].last_line, map.paths[0].last_line + 3);
+    }
 
     #[test]
     fn the_fan_rises_up_to_its_full_layer() {
