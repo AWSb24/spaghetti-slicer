@@ -167,7 +167,7 @@ pub(crate) fn generate(
     }
     // The raft goes under all stacks, which move up onto it.
     let raft = match plan {
-        true => rafted.then(|| raft::planned(settings)),
+        true => raft_under.map(|_| raft::planned(settings)),
         false => raft_under.and_then(|(footprint, tools)| {
             raft::build(&footprint, &[], settings, tools, &[], None)
         }),

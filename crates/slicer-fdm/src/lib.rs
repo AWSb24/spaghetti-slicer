@@ -810,8 +810,9 @@ pub struct PlannedLayer {
 /// the same errors and warnings up to there. Where the objects cannot print
 /// with layers of their own, the plan has the shared layers slicing takes
 /// (and the warning `slicing.object_layer_height_plate`).
-// ponytail: a raft counts whenever `raft_layers` asks for one; slicing
-// leaves it out where nothing at all stands on the first layer.
+// ponytail: like slicing, the plan has no raft where nothing stands on the
+// first layer; with supports on or enforced it takes them to reach down,
+// and it does not see an XY compensation that empties the first layer.
 pub fn plan_layers(
     objects: &[Mesh],
     own: OwnSettings,
@@ -1254,21 +1255,32 @@ fn generate_together(
     };
     if shared.plan {
         // Nothing to print shows as slicing would: no layer at all, or
-        // negative volumes that take every layer away. Only then are the
-        // layers cut, without the cost of the rest.
+        // negative volumes that take every layer away. Only then, and to
+        // see whether a raft has something to carry, are layers cut,
+        // without the cost of the rest.
         if tops.is_empty() {
             return Err(FdmError::NothingToPrint);
         }
-        if negative_list.iter().any(|list| !list.is_empty()) {
+        let negated = negative_list.iter().any(|list| !list.is_empty());
+        let rafted = raft_settings.raft_layers > 0;
+        // Whether something stands on the first layer.
+        let mut standing = true;
+        if negated || rafted {
+            let count = if negated { tops.len() } else { 1 };
             let cut_heights: Vec<f64> = (tops.iter().zip(&heights))
+                .take(count)
                 .map(|(top, h)| top - h / 2.0)
                 .collect();
             let slices = slice_mesh_counting(&mesh, &cut_heights, &mut Diagnostics::new(), &|| {});
             let cuts = negatives::cuts(objects, negative_list, placement, shift, &cut_heights);
-            if negatives::apply(slices, &cuts).iter().all(Vec::is_empty) {
+            let slices = negatives::apply(slices, &cuts);
+            if negated && slices.iter().all(Vec::is_empty) {
                 return Err(FdmError::NothingToPrint);
             }
+            standing =
+                slices.first().is_some_and(|first| !first.is_empty()) || any_supports || enforcing;
         }
+        let raft = rafted && standing;
         let mut layers: Vec<Layer> = (tops.iter().zip(&heights))
             .map(|(&z, &height)| Layer {
                 z,
@@ -1278,8 +1290,17 @@ fn generate_together(
             })
             .collect();
         // A raft of a plate printed as one goes in here; that under
-        // stacks where they are merged.
-        if shared.raft_lift.is_none() && raft_settings.raft_layers > 0 {
+        // stacks, which only need to know of it, where they are merged.
+        if shared.raft_lift.is_some() {
+            shared.raft = raft.then(|| {
+                let tools = raft::Tools {
+                    skirt: extruder,
+                    base: support_tool,
+                    top: interface_tool,
+                };
+                (Shapes::new(), tools)
+            });
+        } else if raft {
             for layer in &mut layers {
                 layer.z += lift;
             }
@@ -10328,6 +10349,109 @@ mod tests {
         assert!(check(&cases[1].0, &cases[1].1).0.is_some());
         assert!(check(&cases[2].0, &cases[2].1).0.is_some());
         assert!(check(&cases[3].0, &cases[3].1).0.is_some());
+    }
+
+    #[test]
+    fn layer_plan_leaves_the_raft_out_where_slicing_does() {
+        let cube = Mesh::cuboid(20.0, 20.0, 10.0);
+        let mut far = cube.clone();
+        far.translate([60.0, 0.0, 0.0]);
+        // Cuts the lowest millimetre of the first cube away.
+        let mut below = Mesh::cuboid(30.0, 30.0, 6.0);
+        below.translate([-5.0, -5.0, -5.0]);
+        let negatives = [vec![below], Vec::new()];
+        let rafted = Settings {
+            raft_layers: 3,
+            ..Settings::default()
+        };
+        let supported = Settings {
+            supports: true,
+            ..rafted.clone()
+        };
+        // The second cube with layers of its own makes a stack of its own.
+        let fine = Settings {
+            layer_height: 0.1,
+            ..rafted.clone()
+        };
+        let layered = [None, Some(fine)];
+        let one = std::slice::from_ref(&cube);
+        let two = [cube.clone(), far];
+        // Objects, the settings of their own and those of the plate.
+        type Case<'a> = (&'a [Mesh], &'a [Option<Settings>], &'a Settings);
+        let cases: [Case; 4] = [
+            (one, &[], &rafted),
+            (one, &[], &supported),
+            (&two, &[], &rafted),
+            (&two, &layered, &rafted),
+        ];
+        let mut bottoms = Vec::new();
+        for (number, (objects, own, settings)) in cases.iter().enumerate() {
+            let own = OwnSettings {
+                objects: own,
+                negatives: &negatives,
+                ..OwnSettings::default()
+            };
+            let planned = plan_layers(
+                objects,
+                own,
+                Placement::AsGiven,
+                settings,
+                &mut Diagnostics::new(),
+            )
+            .unwrap();
+            let sliced = generate_plate_with_own_settings(
+                objects,
+                own,
+                Placement::AsGiven,
+                settings,
+                &mut Diagnostics::new(),
+                &AtomicBool::new(false),
+                &Progress::new(),
+            )
+            .unwrap();
+            let sliced: Vec<(f64, f64)> = sliced.layers.iter().map(|l| (l.z, l.height)).collect();
+            let planned: Vec<(f64, f64)> = planned.iter().map(|l| (l.z, l.height)).collect();
+            assert_eq!(planned, sliced, "case {number}");
+            bottoms.push(planned.len());
+        }
+        // Alone and cut off the bed the cube gets no raft; supports down to
+        // the bed, or a second cube standing there, bring it back.
+        assert_eq!(bottoms[1], bottoms[0] + 3, "{bottoms:?}");
+        assert_eq!(bottoms[2], bottoms[1], "{bottoms:?}");
+
+        // Two stacks, both cut off the bed: no raft under either.
+        let mut under = Mesh::cuboid(30.0, 30.0, 6.0);
+        under.translate([55.0, -5.0, -5.0]);
+        let negatives = [negatives[0].clone(), vec![under]];
+        let own = OwnSettings {
+            objects: &layered,
+            negatives: &negatives,
+            ..OwnSettings::default()
+        };
+        let planned = plan_layers(
+            &two,
+            own,
+            Placement::AsGiven,
+            &rafted,
+            &mut Diagnostics::new(),
+        )
+        .unwrap();
+        let sliced = generate_plate_with_own_settings(
+            &two,
+            own,
+            Placement::AsGiven,
+            &rafted,
+            &mut Diagnostics::new(),
+            &AtomicBool::new(false),
+            &Progress::new(),
+        )
+        .unwrap();
+        assert!((sliced.layers[0].height - rafted.first_layer_height).abs() < 1e-9);
+        assert!((sliced.layers[0].z - rafted.first_layer_height).abs() < 1e-9);
+        let sliced: Vec<(f64, f64)> = sliced.layers.iter().map(|l| (l.z, l.height)).collect();
+        let planned: Vec<(f64, f64)> = planned.iter().map(|l| (l.z, l.height)).collect();
+        assert_eq!(planned, sliced);
+        assert!(!sliced.iter().any(|&(z, _)| z > 10.0 + 1e-9), "{sliced:?}");
     }
 
     #[test]
