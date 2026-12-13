@@ -507,6 +507,54 @@ impl Mesh {
         removed
     }
 
+    /// Where the ray from `origin` along `direction` first meets the
+    /// surface, from either side: the triangle and how far along the ray,
+    /// in lengths of `direction`; `None` if it misses.
+    pub fn ray_hit(&self, origin: [f64; 3], direction: [f64; 3]) -> Option<(usize, f64)> {
+        // Möller and Trumbore, "Fast, minimum storage ray-triangle
+        // intersection", 1997.
+        let mut best: Option<(usize, f64)> = None;
+        for (index, t) in self.triangles.iter().enumerate() {
+            let [a, b, c] = t.map(|v| self.vertices[v as usize]);
+            let (e1, e2) = (sub(b, a), sub(c, a));
+            let p = cross(direction, e2);
+            let det = dot(e1, p);
+            if det == 0.0 {
+                continue;
+            }
+            let s = sub(origin, a);
+            let u = dot(s, p) / det;
+            let q = cross(s, e1);
+            let v = dot(direction, q) / det;
+            let along = dot(e2, q) / det;
+            if u >= 0.0
+                && v >= 0.0
+                && u + v <= 1.0
+                && along > 0.0
+                && best.is_none_or(|(_, d)| along < d)
+            {
+                best = Some((index, along));
+            }
+        }
+        best
+    }
+
+    /// The point of the surface closest to `point` and its triangle;
+    /// `None` for a mesh without triangles.
+    pub fn closest_point(&self, point: [f64; 3]) -> Option<(usize, [f64; 3])> {
+        let mut best: Option<(usize, [f64; 3], f64)> = None;
+        for (index, t) in self.triangles.iter().enumerate() {
+            let [a, b, c] = t.map(|v| self.vertices[v as usize]);
+            let near = closest_on_triangle(point, a, b, c);
+            let d = sub(near, point);
+            let d = dot(d, d);
+            if best.is_none_or(|(_, _, e)| d < e) {
+                best = Some((index, near, d));
+            }
+        }
+        best.map(|(index, near, _)| (index, near))
+    }
+
     /// Number of triangle edges without a matching neighbour. Zero for a
     /// closed, consistently oriented mesh.
     pub fn open_edge_count(&self) -> usize {
@@ -532,6 +580,47 @@ impl Mesh {
         let shared = uses.values().filter(|[f, b]| f + b > 2).count();
         (open, shared)
     }
+}
+
+/// The point of triangle `a`, `b`, `c` closest to `p` (Ericson,
+/// *Real-Time Collision Detection*, 5.1.5: by the region of the triangle
+/// `p` projects into).
+fn closest_on_triangle(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
+    let along =
+        |from: [f64; 3], to: [f64; 3], t: f64| [0, 1, 2].map(|i| from[i] + t * (to[i] - from[i]));
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return along(a, b, d1 / (d1 - d3));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return along(a, c, d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return along(b, c, (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let total = va + vb + vc;
+    if total == 0.0 {
+        return a;
+    }
+    let (v, w) = (vb / total, vc / total);
+    [0, 1, 2].map(|i| a[i] + ab[i] * v + ac[i] * w)
 }
 
 pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -762,6 +851,28 @@ mod tests {
         flat.set_seam(5, SeamPaint::Block);
         assert_eq!(flat.remove_degenerate(1e-6), 1);
         assert_eq!(flat.seam(4), SeamPaint::Block);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn rays_and_closest_points_find_the_surface() {
+        let cube = Mesh::cuboid(10.0, 10.0, 10.0);
+        let (index, along) = cube.ray_hit([5.0, 5.0, 20.0], [0.0, 0.0, -2.0]).unwrap();
+        assert!((along - 5.0).abs() < 1e-12);
+        assert!(
+            cube.triangles[index]
+                .iter()
+                .all(|&v| cube.vertices[v as usize][2] == 10.0)
+        );
+        assert_eq!(cube.ray_hit([5.0, 5.0, 20.0], [0.0, 0.0, 1.0]), None);
+        // From inside, the far wall.
+        let (_, along) = cube.ray_hit([5.0, 5.0, 5.0], [1.0, 0.0, 0.0]).unwrap();
+        assert!((along - 5.0).abs() < 1e-12);
+        let (_, near) = cube.closest_point([12.0, 5.0, 13.0]).unwrap();
+        assert!(sub(near, [10.0, 5.0, 10.0]).iter().all(|d| d.abs() < 1e-12));
+        let (_, near) = cube.closest_point([5.0, 4.0, 1.0]).unwrap();
+        assert!(sub(near, [5.0, 4.0, 0.0]).iter().all(|d| d.abs() < 1e-12));
+        assert_eq!(Mesh::default().closest_point([0.0; 3]), None);
     }
 
     #[test]

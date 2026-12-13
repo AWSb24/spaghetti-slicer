@@ -2,6 +2,7 @@
 //!
 //! All lengths are millimetres.
 
+mod boolean;
 mod cut;
 pub mod diagnostics;
 pub mod medial;
