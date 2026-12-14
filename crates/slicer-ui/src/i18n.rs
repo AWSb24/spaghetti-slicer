@@ -342,6 +342,9 @@ fn german(text: &str) -> Option<&'static str> {
         "Scale" => "Skalierung",
         "Seam" => "Naht",
         "Search all printers" => "Alle Drucker durchsuchen",
+        "Rotate: turn and tip a model with its rings, no scaling (R or Esc to stop)" => {
+            "Drehen: Modell mit den Ringen drehen und kippen, nicht skalieren (R oder Esc beendet)"
+        }
         "Search names and descriptions" => "Namen und Beschreibungen durchsuchen",
         "Segments of this layer shown, in printing order" => {
             "Gezeigte Abschnitte dieser Schicht, in Druckreihenfolge"

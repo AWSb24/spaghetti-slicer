@@ -32,6 +32,8 @@ pub enum Icon {
     Center,
     /// Move only: a cross with arrow heads.
     Move,
+    /// Rotate: two arrows around a dot.
+    Rotate,
     /// Delete: a bin.
     Delete,
     /// Turn left by 90 degrees.
@@ -54,7 +56,7 @@ pub enum Icon {
     Chevron,
     /// Lay the model on a face: a box resting on the bed, arrow down.
     LayOnFace,
-    /// Turn the model for printing: a box in a circling arrow.
+    /// Turn the model for printing: a box on the bed and a sparkle.
     AutoOrient,
     /// Mirror the model: two triangles either side of an axis.
     Mirror,
@@ -156,6 +158,20 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             for (x, y) in [(0.1, 0.1), (0.55, 0.1), (0.1, 0.55), (0.55, 0.55)] {
                 closed(&[(x, y), (x + 0.35, y), (x + 0.35, y + 0.35), (x, y + 0.35)]);
             }
+        }
+        Icon::Rotate => {
+            // One arc over the top and one below, each ending in a head.
+            for (from, to) in [(-0.85 * PI, -0.15 * PI), (0.15 * PI, 0.85 * PI)] {
+                let points = arc(0.5, 0.5, 0.36, from, to);
+                if let Some(&tip) = points.last() {
+                    let along = Vec2::new(-to.sin(), to.cos()) * 0.16 * size;
+                    let across = Vec2::new(-along.y, along.x) * 0.7;
+                    let head = vec![tip - along + across, tip, tip - along - across];
+                    painter.add(Shape::line(head, stroke));
+                }
+                painter.add(Shape::line(points, stroke));
+            }
+            painter.circle_filled(at(0.5, 0.5), 0.08 * size, color);
         }
         Icon::Move => {
             line(&[(0.5, 0.05), (0.5, 0.95)]);
@@ -272,14 +288,17 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.38, 0.19), (0.5, 0.31), (0.62, 0.19)]);
         }
         Icon::AutoOrient => {
-            closed(&[(0.35, 0.35), (0.65, 0.35), (0.65, 0.65), (0.35, 0.65)]);
-            let points = arc(0.5, 0.5, 0.4, -PI * 0.35, PI * 1.35);
-            if let Some(&tip) = points.last() {
-                let a = Vec2::new(0.16 * size, -0.02 * size);
-                let b = Vec2::new(0.02 * size, 0.16 * size);
-                painter.add(Shape::line(vec![tip + a, tip, tip - b], stroke));
-            }
-            painter.add(Shape::line(points, stroke));
+            closed(&[(0.15, 0.45), (0.55, 0.45), (0.55, 0.85), (0.15, 0.85)]);
+            line(&[(0.02, 0.85), (0.98, 0.85)]);
+            // A four-pointed star: it chooses by itself.
+            let star: Vec<(f32, f32)> = (0..8)
+                .map(|i| {
+                    let angle = i as f32 * PI / 4.0;
+                    let r = if i % 2 == 0 { 0.22 } else { 0.06 };
+                    (0.74 + r * angle.cos(), 0.27 + r * angle.sin())
+                })
+                .collect();
+            closed(&star);
         }
         Icon::Cut => {
             closed(&[(0.25, 0.12), (0.75, 0.12), (0.75, 0.88), (0.25, 0.88)]);

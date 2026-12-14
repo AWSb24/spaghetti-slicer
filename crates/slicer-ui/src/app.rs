@@ -50,7 +50,7 @@ use crate::settings_ui::{
     progress_bar, settings_window, slot_button, slot_label, values_editor,
 };
 use crate::theme;
-use crate::view3d::{Event, Scene, View3d};
+use crate::view3d::{Event, Mode, Scene, View3d};
 use crate::wizard::{Wizard, WizardEnd};
 
 mod calibrate;
@@ -308,8 +308,8 @@ pub struct App {
     wizard: Option<Wizard>,
     /// Whether the next click on a model picks the face to lay it on.
     face_mode: bool,
-    /// Whether dragging a model only moves it: no handles to turn or scale.
-    move_only: bool,
+    /// Which handles a selected model shows.
+    mode: Mode,
     /// The paint tool, while it is chosen.
     paint: Option<PaintState>,
     /// The cut dialog, if open.
@@ -387,7 +387,7 @@ impl App {
             filament_drafts: BTreeMap::new(),
             wizard: (!setup.done).then(|| Wizard::new(&setup)),
             face_mode: false,
-            move_only: false,
+            mode: Mode::default(),
             paint: None,
             cut: None,
             gcode_open: true,
@@ -1221,6 +1221,18 @@ impl App {
             let model = item.model.mirrored(axis, item.placement.rotation_deg);
             self.note_shape_change(index);
             self.plate.set_model(index, model);
+        }
+    }
+
+    /// Chooses the handles of the selected model; choosing the current mode
+    /// again shows all of them. A mode other than that puts the other tools
+    /// away, which would take the drag.
+    fn toggle_mode(&mut self, mode: Mode) {
+        self.mode = if self.mode == mode { Mode::All } else { mode };
+        if self.mode != Mode::All {
+            self.face_mode = false;
+            self.paint = None;
+            self.cut = None;
         }
     }
 
@@ -2549,17 +2561,26 @@ impl App {
                                         Icon::Move,
                                         34.0,
                                         "Move only: drag models to move them, never turn or scale (M or Esc to stop)",
-                                        self.move_only,
+                                        self.mode == Mode::Move,
                                     )
                                 })
                                 .inner;
                             if move_only.clicked() {
-                                self.move_only = !self.move_only;
-                                if self.move_only {
-                                    self.face_mode = false;
-                                    self.paint = None;
-                                    self.cut = None;
-                                }
+                                self.toggle_mode(Mode::Move);
+                            }
+                            let rotate = ui
+                                .add_enabled_ui(any, |ui| {
+                                    icons::button(
+                                        ui,
+                                        Icon::Rotate,
+                                        34.0,
+                                        "Rotate: turn and tip a model with its rings, no scaling (R or Esc to stop)",
+                                        self.mode == Mode::Rotate,
+                                    )
+                                })
+                                .inner;
+                            if rotate.clicked() {
+                                self.toggle_mode(Mode::Rotate);
                             }
                             let lay = ui
                                 .add_enabled_ui(any, |ui| {
@@ -3361,8 +3382,8 @@ impl App {
                 self.cut = None;
             } else if self.face_mode {
                 self.face_mode = false;
-            } else if self.move_only {
-                self.move_only = false;
+            } else if self.mode != Mode::All {
+                self.mode = Mode::All;
             } else if self.paint.is_some() {
                 self.paint = None;
             } else {
@@ -3372,12 +3393,10 @@ impl App {
             }
         }
         if !command && pressed(egui::Key::M) && !self.plate.items.is_empty() {
-            self.move_only = !self.move_only;
-            if self.move_only {
-                self.face_mode = false;
-                self.paint = None;
-                self.cut = None;
-            }
+            self.toggle_mode(Mode::Move);
+        }
+        if !command && pressed(egui::Key::R) && !self.plate.items.is_empty() {
+            self.toggle_mode(Mode::Rotate);
         }
         if !command && pressed(egui::Key::A) && !self.plate.items.is_empty() {
             self.plate.arrange(&settings);
@@ -3483,7 +3502,7 @@ impl App {
             layer,
             moves: self.moves,
             face_mode: self.face_mode && self.tab == Tab::Plate,
-            move_only: self.move_only,
+            mode: self.mode,
             handles: self.tab == Tab::Plate && self.cut.is_none() && self.paint.is_none(),
             lift: chosen.and_then(|chosen| owners.iter().position(|&o| o == chosen)),
             cut: self
@@ -3931,6 +3950,24 @@ mod tests {
 
     use super::*;
     use slicer_ui::plate::Model;
+
+    #[test]
+    fn toggle_mode_switches_modes_and_puts_tools_away() {
+        let mut app = App::new(&[], None);
+        let model = Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 2.0)).unwrap();
+        app.plate.add(model, &app.base);
+        app.plate.select_only(0);
+        app.open_cut();
+        assert!(app.cut.is_some());
+
+        app.toggle_mode(Mode::Move);
+        assert_eq!(app.mode, Mode::Move);
+        assert!(app.cut.is_none());
+        app.toggle_mode(Mode::Rotate);
+        assert_eq!(app.mode, Mode::Rotate);
+        app.toggle_mode(Mode::Rotate);
+        assert_eq!(app.mode, Mode::All);
+    }
 
     #[test]
     fn quick_save_writes_to_the_project_it_remembered() {
