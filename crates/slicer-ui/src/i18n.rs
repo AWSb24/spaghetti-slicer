@@ -244,6 +244,9 @@ fn german(text: &str) -> Option<&'static str> {
         "More settings, one key = value per line:" => {
             "Weitere Einstellungen, eine Zeile key = value:"
         }
+        "Move only: drag models to move them, never turn or scale (M or Esc to stop)" => {
+            "Nur verschieben: Ziehen verschiebt Modelle, dreht und skaliert nie (M oder Esc beendet)"
+        }
         "Move to plate" => "Auf Platte verschieben",
         "Move to the middle" => "In die Mitte setzen",
         "Move to the middle of the bed" => "In die Mitte des Betts setzen",

@@ -308,6 +308,8 @@ pub struct App {
     wizard: Option<Wizard>,
     /// Whether the next click on a model picks the face to lay it on.
     face_mode: bool,
+    /// Whether dragging a model only moves it: no handles to turn or scale.
+    move_only: bool,
     /// The paint tool, while it is chosen.
     paint: Option<PaintState>,
     /// The cut dialog, if open.
@@ -385,6 +387,7 @@ impl App {
             filament_drafts: BTreeMap::new(),
             wizard: (!setup.done).then(|| Wizard::new(&setup)),
             face_mode: false,
+            move_only: false,
             paint: None,
             cut: None,
             gcode_open: true,
@@ -2539,6 +2542,25 @@ impl App {
                                 self.plate.add_copy(&item, &settings);
                             }
                             ui.separator();
+                            let move_only = ui
+                                .add_enabled_ui(any, |ui| {
+                                    icons::button(
+                                        ui,
+                                        Icon::Move,
+                                        34.0,
+                                        "Move only: drag models to move them, never turn or scale (M or Esc to stop)",
+                                        self.move_only,
+                                    )
+                                })
+                                .inner;
+                            if move_only.clicked() {
+                                self.move_only = !self.move_only;
+                                if self.move_only {
+                                    self.face_mode = false;
+                                    self.paint = None;
+                                    self.cut = None;
+                                }
+                            }
                             let lay = ui
                                 .add_enabled_ui(any, |ui| {
                                     icons::button(
@@ -3339,12 +3361,22 @@ impl App {
                 self.cut = None;
             } else if self.face_mode {
                 self.face_mode = false;
+            } else if self.move_only {
+                self.move_only = false;
             } else if self.paint.is_some() {
                 self.paint = None;
             } else {
                 self.plate.clear_selection();
                 self.tree = None;
                 self.reset_drafts(None);
+            }
+        }
+        if !command && pressed(egui::Key::M) && !self.plate.items.is_empty() {
+            self.move_only = !self.move_only;
+            if self.move_only {
+                self.face_mode = false;
+                self.paint = None;
+                self.cut = None;
             }
         }
         if !command && pressed(egui::Key::A) && !self.plate.items.is_empty() {
@@ -3451,6 +3483,7 @@ impl App {
             layer,
             moves: self.moves,
             face_mode: self.face_mode && self.tab == Tab::Plate,
+            move_only: self.move_only,
             handles: self.tab == Tab::Plate && self.cut.is_none() && self.paint.is_none(),
             lift: chosen.and_then(|chosen| owners.iter().position(|&o| o == chosen)),
             cut: self

@@ -61,6 +61,8 @@ pub struct Scene<'a> {
     pub face_mode: bool,
     /// Show the handles to turn and scale the selected model.
     pub handles: bool,
+    /// Move only: dragging a model moves it, never turns or scales it.
+    pub move_only: bool,
     /// The volume (an index into `volumes`) to show the arrow for that
     /// moves it up and down.
     pub lift: Option<usize>,
@@ -375,7 +377,7 @@ impl View3d {
             .models
             .iter()
             .position(|m| m.2)
-            .filter(|_| scene.handles && pickable && !scene.face_mode)
+            .filter(|_| scene.handles && pickable && !scene.face_mode && !scene.move_only)
             .map(|index| {
                 let (model, placement, ..) = &scene.models[index];
                 let outline = placed_outline(model, placement);

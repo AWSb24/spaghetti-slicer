@@ -30,6 +30,8 @@ pub enum Icon {
     Arrange,
     /// Move to the middle of the bed: cross hairs.
     Center,
+    /// Move only: a cross with arrow heads.
+    Move,
     /// Delete: a bin.
     Delete,
     /// Turn left by 90 degrees.
@@ -154,6 +156,14 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             for (x, y) in [(0.1, 0.1), (0.55, 0.1), (0.1, 0.55), (0.55, 0.55)] {
                 closed(&[(x, y), (x + 0.35, y), (x + 0.35, y + 0.35), (x, y + 0.35)]);
             }
+        }
+        Icon::Move => {
+            line(&[(0.5, 0.05), (0.5, 0.95)]);
+            line(&[(0.05, 0.5), (0.95, 0.5)]);
+            line(&[(0.35, 0.2), (0.5, 0.05), (0.65, 0.2)]);
+            line(&[(0.35, 0.8), (0.5, 0.95), (0.65, 0.8)]);
+            line(&[(0.2, 0.35), (0.05, 0.5), (0.2, 0.65)]);
+            line(&[(0.8, 0.35), (0.95, 0.5), (0.8, 0.65)]);
         }
         Icon::Center => {
             circle(0.5, 0.5, 0.3);
