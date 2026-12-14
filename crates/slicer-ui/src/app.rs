@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
+use layer_panel::LayerPanel;
 use paint_panel::PaintState;
 use slicer_core::{Diagnostic, Dowels, Mesh, Severity};
 use slicer_fdm::PathKind;
@@ -55,6 +56,7 @@ use crate::wizard::{Wizard, WizardEnd};
 
 mod calibrate;
 mod device;
+mod layer_panel;
 mod paint_panel;
 mod project_page;
 
@@ -310,6 +312,8 @@ pub struct App {
     face_mode: bool,
     /// The paint tool, while it is chosen.
     paint: Option<PaintState>,
+    /// The layer-height panel, while it is open.
+    layers: Option<LayerPanel>,
     /// The cut dialog, if open.
     cut: Option<CutDialog>,
     /// Whether the G-code view of the preview is unfolded.
@@ -386,6 +390,7 @@ impl App {
             wizard: (!setup.done).then(|| Wizard::new(&setup)),
             face_mode: false,
             paint: None,
+            layers: None,
             cut: None,
             gcode_open: true,
             calibrate: Default::default(),
@@ -2570,8 +2575,28 @@ impl App {
                                     Some(_) => None,
                                     None => Some(PaintState::default()),
                                 };
+                                // The two panels share their place.
+                                self.layers = None;
                                 self.face_mode = false;
                                 self.cut = None;
+                            }
+                            let heights = ui
+                                .add_enabled_ui(any, |ui| {
+                                    icons::button(
+                                        ui,
+                                        Icon::Layers,
+                                        34.0,
+                                        "Layer heights",
+                                        self.layers.is_some(),
+                                    )
+                                })
+                                .inner;
+                            if heights.clicked() {
+                                self.layers = match self.layers {
+                                    Some(_) => None,
+                                    None => Some(LayerPanel::default()),
+                                };
+                                self.paint = None;
                             }
                             let orient = ui
                                 .add_enabled_ui(selected, |ui| {
@@ -3868,6 +3893,7 @@ impl eframe::App for App {
                 } else {
                     self.toolbar(&ctx, canvas);
                     self.paint_panel(&ctx, canvas);
+                    self.layer_panel(&ctx, canvas);
                     self.object_info(&ctx, canvas);
                     self.cut_window(&ctx, canvas);
                 }
