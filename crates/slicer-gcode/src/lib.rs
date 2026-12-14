@@ -5,6 +5,7 @@
 
 pub mod calibration;
 mod estimate;
+mod preset;
 pub mod thumbnails;
 
 use std::collections::BTreeMap;
@@ -17,7 +18,9 @@ use slicer_core::Point;
 use slicer_core::polygon::{convex_hull, distance, signed_area, sin_cos_degrees};
 use slicer_core::thumbnail::DEFAULT_COLORS;
 use slicer_fdm::{Layer, NO_OBJECT, Path, PathKind, Progress, Step, Toolpaths};
-use slicer_profiles::{ExtrusionMode, Flavor, SeamSlopeType, Settings, ZHopType};
+use slicer_profiles::{Dialect, ExtrusionMode, Flavor, SeamSlopeType, Settings, ZHopType};
+
+use crate::preset::Preset;
 
 /// Summary of a generated print.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -310,6 +313,22 @@ pub enum GcodeError {
         /// One-based line within the custom G-code.
         line: usize,
     },
+    /// The custom G-code of a printer preset could not be filled in.
+    Template {
+        /// Setting that contains the template.
+        setting: &'static str,
+        /// One-based line within it.
+        line: usize,
+        /// What is wrong.
+        message: String,
+    },
+    /// `printer_preset` names no printer preset that can be used.
+    UnknownPrinter {
+        /// The name.
+        name: String,
+    },
+    /// The print leaves a round bed.
+    OutsideRoundBed,
     /// The G-code could not be written to the sink of
     /// [`write_gcode_to`].
     Write {
@@ -335,6 +354,13 @@ impl fmt::Display for GcodeError {
                 write!(f, "{setting}, line {line}: '{{' without matching '}}'")
             }
             Self::Cancelled => write!(f, "slicing was cancelled"),
+            Self::Template {
+                setting,
+                line,
+                message,
+            } => write!(f, "{setting}, line {line}: {message}"),
+            Self::UnknownPrinter { name } => write!(f, "unknown printer preset '{name}'"),
+            Self::OutsideRoundBed => write!(f, "the print does not fit on the round bed"),
             Self::Write { message } => write!(f, "the G-code could not be written: {message}"),
         }
     }
@@ -347,6 +373,9 @@ impl slicer_core::Diagnose for GcodeError {
         match self {
             Self::UnknownPlaceholder { .. } => "gcode.unknown_placeholder",
             Self::UnclosedPlaceholder { .. } => "gcode.unclosed_placeholder",
+            Self::Template { .. } => "gcode.template",
+            Self::UnknownPrinter { .. } => "gcode.unknown_printer",
+            Self::OutsideRoundBed => "gcode.outside_round_bed",
             Self::Cancelled => "slicing.cancelled",
             Self::Write { .. } => "gcode.write_failed",
         }
@@ -367,7 +396,17 @@ impl slicer_core::Diagnose for GcodeError {
                 ("setting", (*setting).to_owned()),
                 ("line", line.to_string()),
             ],
-            Self::Cancelled => Vec::new(),
+            Self::Template {
+                setting,
+                line,
+                message,
+            } => vec![
+                ("setting", (*setting).to_owned()),
+                ("line", line.to_string()),
+                ("message", message.clone()),
+            ],
+            Self::UnknownPrinter { name } => vec![("name", name.clone())],
+            Self::Cancelled | Self::OutsideRoundBed => Vec::new(),
             Self::Write { message } => vec![("message", message.clone())],
         }
     }
@@ -473,6 +512,86 @@ fn expand(
         out.push('\n');
     }
     Ok(out)
+}
+
+/// `template` filled in: by the printer preset as Orca and Bambu Studio do,
+/// without one by [`expand`].
+fn fill(
+    preset: Option<&Preset>,
+    template: &str,
+    setting: &'static str,
+    values: &BTreeMap<String, String>,
+    extruder: u32,
+) -> Result<String, GcodeError> {
+    match preset {
+        Some(preset) => preset.expand(template, setting, values, extruder),
+        None => expand(template, setting, values),
+    }
+}
+
+/// Puts the first layer temperatures around start G-code that does not set
+/// them itself, as Orca does: of the bed, and of the nozzles of `tools`,
+/// which are named if there are `several`.
+fn with_temperatures(
+    start: String,
+    settings: &Settings,
+    (several, tools): (bool, &[u32]),
+) -> String {
+    let sets = |codes: &[&str]| {
+        start.lines().any(|line| {
+            let code = line.split(';').next().unwrap_or_default();
+            (code.split_whitespace().next()).is_some_and(|word| codes.contains(&word))
+        })
+    };
+    let reprap = settings.dialect == Dialect::RepRapFirmware;
+    let nozzle: &[&str] = if reprap {
+        &["M104", "M109", "G10"]
+    } else {
+        &["M104", "M109"]
+    };
+    let (bed, nozzle) = (sets(&["M140", "M190"]), sets(nozzle));
+    let temperature = settings.nozzle_temp_first_layer;
+    let mut out = String::new();
+    if !bed {
+        let _ = writeln!(out, "M190 S{}", settings.bed_temp_first_layer);
+    }
+    let heat = |out: &mut String, command: &str| {
+        for tool in tools {
+            let _ = match (reprap, several) {
+                (true, _) => writeln!(out, "G10 P{tool} S{temperature}"),
+                (false, true) => writeln!(out, "{command} T{tool} S{temperature}"),
+                (false, false) => writeln!(out, "{command} S{temperature}"),
+            };
+        }
+    };
+    if !nozzle {
+        heat(&mut out, "M104");
+    }
+    out.push_str(&start);
+    if !nozzle {
+        if reprap {
+            out.push_str("M116\n");
+        } else {
+            heat(&mut out, "M109");
+        }
+    }
+    out
+}
+
+/// Refuses a print that leaves a round bed.
+fn check_round_bed(toolpaths: &Toolpaths, settings: &Settings) -> Result<(), GcodeError> {
+    if !settings.bed_round {
+        return Ok(());
+    }
+    let radius = settings.bed_size_x / 2.0;
+    let outside = (toolpaths.layers.iter())
+        .flat_map(|layer| &layer.paths)
+        .flat_map(|path| &path.points)
+        .any(|p| (p[0] - radius).hypot(p[1] - settings.bed_size_y / 2.0) > radius + 0.01);
+    if outside {
+        return Err(GcodeError::OutsideRoundBed);
+    }
+    Ok(())
 }
 
 /// One movement of the printer, as far as its duration is concerned.
@@ -1082,6 +1201,8 @@ struct Writer<'a> {
     object: u32,
     /// Filament pushed through for each object so far, in millimetres.
     object_filament: BTreeMap<u32, f64>,
+    /// Where the nozzle of each extruder sits (`extruder_offsets`).
+    offsets: Vec<(f64, f64)>,
 }
 
 /// G-code the writer writes between its moves that the estimate reads.
@@ -1194,6 +1315,12 @@ struct Context<'a> {
     colour_changes: Vec<f64>,
     /// Set to give up with [`GcodeError::Cancelled`].
     stop: Option<&'a AtomicBool>,
+    /// The printer preset that fills in the custom G-code, if one is named.
+    preset: Option<&'a Preset>,
+    /// The extruder the print starts with.
+    initial: u32,
+    /// Whether the start G-code selects that extruder itself.
+    start_selects: bool,
 }
 
 impl Context<'_> {
@@ -1237,7 +1364,27 @@ impl<'a> Writer<'a> {
             layer: self.layer,
             object: self.object,
             object_filament: BTreeMap::new(),
+            offsets: self.offsets.clone(),
         }
+    }
+
+    /// Where the nozzle is, as the G-code names it.
+    fn gcode_position(&self) -> [f64; 3] {
+        let (x, y) = self.at(self.position.unwrap_or_default());
+        [x, y, self.nozzle_z.unwrap_or(self.z)]
+    }
+
+    /// The point `p` of the bed as the G-code names it for the selected
+    /// extruder.
+    fn at(&self, p: Point) -> (f64, f64) {
+        // Filaments that share a nozzle share where it sits.
+        let offset = (self.offsets.get(self.tool).or_else(|| self.offsets.first()))
+            .copied()
+            .unwrap_or_default();
+        (
+            p[0] + self.settings.bed_origin_x - offset.0,
+            p[1] + self.settings.bed_origin_y - offset.1,
+        )
     }
 
     /// The acceleration in force for the moves as far as the writer knows
@@ -1252,9 +1399,15 @@ impl<'a> Writer<'a> {
         if let Some(a) = accel
             && self.accel != accel
         {
-            let _ = match self.settings.flavor {
-                Flavor::Marlin => writeln!(self.out, "M204 S{a:.0}"),
-                Flavor::Klipper => writeln!(self.out, "SET_VELOCITY_LIMIT ACCEL={a:.0}"),
+            let _ = match (self.settings.flavor, self.settings.dialect) {
+                (Flavor::Klipper, _) => {
+                    writeln!(self.out, "SET_VELOCITY_LIMIT ACCEL={a:.0}")
+                }
+                (_, Dialect::Marlin2 | Dialect::RepRapFirmware) => {
+                    writeln!(self.out, "M204 P{a:.0} T{a:.0}")
+                }
+                (_, Dialect::Repetier) => writeln!(self.out, "M201 X{a:.0} Y{a:.0}"),
+                (Flavor::Marlin, Dialect::Standard) => writeln!(self.out, "M204 S{a:.0}"),
             };
             self.accel = accel;
             self.custom_accel = false;
@@ -1480,7 +1633,8 @@ impl<'a> Writer<'a> {
             .filter(|_| length > 0.0)
             .map(|from| [(to[0] - from[0]) / length, (to[1] - from[1]) / length]);
         let f = self.feed_word(self.settings.travel_speed);
-        let _ = writeln!(self.out, "G0 X{:.3} Y{:.3}{f}", to[0], to[1]);
+        let (x, y) = self.at(to);
+        let _ = writeln!(self.out, "G0 X{x:.3} Y{y:.3}{f}");
         self.trail.clear();
         if let Some([x, y]) = direction {
             self.record([x, y, 0.0, 0.0], length, self.settings.travel_speed, None);
@@ -1523,7 +1677,8 @@ impl<'a> Writer<'a> {
         let e = length * filament_per_mm;
         let f = self.feed_word(speed);
         let word = self.e_word(e);
-        let _ = writeln!(self.out, "G1 X{:.3} Y{:.3} Z{z:.3}{word}{f}", to[0], to[1]);
+        let (x, y) = self.at(to);
+        let _ = writeln!(self.out, "G1 X{x:.3} Y{y:.3} Z{z:.3}{word}{f}");
         self.count(e, kind);
         let rise = self.nozzle_z.map_or(0.0, |below| (z - below) / length);
         let axes = [
@@ -1568,7 +1723,8 @@ impl<'a> Writer<'a> {
                     from[0] + (toward[0] - from[0]) * along / way,
                     from[1] + (toward[1] - from[1]) * along / way,
                 ];
-                let _ = writeln!(self.out, "G1 X{:.3} Y{:.3} Z{z:.3}{f}", to[0], to[1]);
+                let (x, y) = self.at(to);
+                let _ = writeln!(self.out, "G1 X{x:.3} Y{y:.3} Z{z:.3}{f}");
                 let length = (along * along + rise * rise).sqrt();
                 let axes = [
                     (to[0] - from[0]) / length,
@@ -1611,7 +1767,8 @@ impl<'a> Writer<'a> {
             return;
         }
         let f = self.feed_word(self.settings.travel_speed);
-        let _ = writeln!(self.out, "G0 X{:.3} Y{:.3}{f}", to[0], to[1]);
+        let (x, y) = self.at(to);
+        let _ = writeln!(self.out, "G0 X{x:.3} Y{y:.3}{f}");
         self.trail.clear();
         let axes = [
             (to[0] - from[0]) / length,
@@ -1633,7 +1790,8 @@ impl<'a> Writer<'a> {
         let e = length * filament_per_mm;
         let f = self.feed_word(speed);
         let word = self.e_word(e);
-        let _ = writeln!(self.out, "G1 X{:.3} Y{:.3}{word}{f}", to[0], to[1]);
+        let (x, y) = self.at(to);
+        let _ = writeln!(self.out, "G1 X{x:.3} Y{y:.3}{word}{f}");
         self.count(e, kind);
         let axes = [
             (to[0] - from[0]) / length,
@@ -1750,15 +1908,14 @@ impl<'a> Writer<'a> {
             let f = self.feed_word(speed);
             let word = self.e_word(e);
             let (from, to) = (run[i], run[end]);
+            let (x, y) = self.at(to);
             // ponytail: I and J are taken from the exact start, not from the
             // start as rounded in the G-code; the two differ by at most
             // 0.0005 mm.
             let _ = writeln!(
                 self.out,
-                "{} X{:.3} Y{:.3} I{:.3} J{:.3}{word}{f}",
+                "{} X{x:.3} Y{y:.3} I{:.3} J{:.3}{word}{f}",
                 if clockwise { "G2" } else { "G3" },
-                to[0],
-                to[1],
                 centre[0] - from[0],
                 centre[1] - from[1]
             );
@@ -1892,7 +2049,8 @@ impl<'a> Writer<'a> {
                 true => self.e_word(-rest * d / total),
                 false => String::new(),
             };
-            let _ = writeln!(self.out, "G1 X{:.3} Y{:.3}{e}{f}", to[0], to[1]);
+            let (x, y) = self.at(to);
+            let _ = writeln!(self.out, "G1 X{x:.3} Y{y:.3}{e}{f}");
             let axes = [
                 (to[0] - from[0]) / d,
                 (to[1] - from[1]) / d,
@@ -2150,6 +2308,7 @@ fn filament_gcode(
     name: &'static str,
     extruder: u32,
     values: &BTreeMap<String, String>,
+    preset: Option<&Preset>,
 ) -> Result<(), GcodeError> {
     let template = match name {
         "filament_start_gcode" => &w.settings.filament_start_gcode,
@@ -2158,7 +2317,7 @@ fn filament_gcode(
     if !template.is_empty() {
         let mut values = values.clone();
         values.insert("extruder".to_owned(), extruder.to_string());
-        w.command(expand(template, name, &values)?);
+        w.command(fill(preset, template, name, &values, extruder)?);
     }
     Ok(())
 }
@@ -2175,6 +2334,14 @@ fn layer_gcode(
     values.insert("layer_z".to_owned(), format!("{:.3}", layer.z));
     let total = context.toolpaths.layers.len();
     values.insert("total_layer_count".to_owned(), total.to_string());
+    let preset = context.preset;
+    let extruder = carry.selected.unwrap_or(context.initial);
+    if let Some(preset) = preset {
+        let area = context.filament_area;
+        let grams = w.filament.iter().sum::<f64>() * area / 1000.0 * settings.filament_density;
+        preset.set_layer(carry.number, layer.z, grams);
+        preset.set_position(w.gcode_position());
+    }
     for (template, name) in [
         (
             &settings.before_layer_change_gcode,
@@ -2184,7 +2351,7 @@ fn layer_gcode(
         (&settings.timelapse_gcode, "timelapse_gcode"),
     ] {
         if !template.is_empty() {
-            w.command(expand(template, name, &values)?);
+            w.command(fill(preset, template, name, &values, extruder)?);
         }
     }
     let reached = |heights: &[f64], done: &mut usize| {
@@ -2196,7 +2363,16 @@ fn layer_gcode(
     };
     if reached(&context.pauses, &mut carry.paused) {
         let pause = match (settings.pause_gcode.is_empty(), settings.flavor) {
-            (false, _) => expand(&settings.pause_gcode, "pause_gcode", &values)?,
+            (false, _) => fill(
+                preset,
+                &settings.pause_gcode,
+                "pause_gcode",
+                &values,
+                extruder,
+            )?,
+            (true, Flavor::Marlin) if settings.dialect == Dialect::RepRapFirmware => {
+                "M226\n".to_owned()
+            }
             (true, Flavor::Marlin) => "M601\n".to_owned(),
             (true, Flavor::Klipper) => "PAUSE\n".to_owned(),
         };
@@ -2204,10 +2380,12 @@ fn layer_gcode(
     }
     if reached(&context.colour_changes, &mut carry.recoloured) {
         let change = match settings.colour_change_gcode.is_empty() {
-            false => expand(
+            false => fill(
+                preset,
                 &settings.colour_change_gcode,
                 "colour_change_gcode",
                 &values,
+                extruder,
             )?,
             true => "M600\n".to_owned(),
         };
@@ -2280,7 +2458,9 @@ fn write_layer(
             let mut values = context.values.clone();
             values.insert("max_layer_z".to_owned(), format!("{:.3}", carry.top));
             let template = &settings.printing_by_object_gcode;
-            w.command(expand(template, "printing_by_object_gcode", &values)?);
+            let extruder = carry.selected.unwrap_or(context.initial);
+            let name = "printing_by_object_gcode";
+            w.command(fill(context.preset, template, name, &values, extruder)?);
         }
         if let Some(&start) = layer.paths.iter().find_map(|p| p.points.first()) {
             w.travel(&[], start, true);
@@ -2313,7 +2493,16 @@ fn write_layer(
         if context.several && carry.selected != Some(path.extruder) {
             let next = path.extruder;
             if let Some(previous) = carry.selected {
-                filament_gcode(w, "filament_end_gcode", previous, context.values)?;
+                if let Some(preset) = context.preset {
+                    preset.set_position(w.gcode_position());
+                }
+                filament_gcode(
+                    w,
+                    "filament_end_gcode",
+                    previous,
+                    context.values,
+                    context.preset,
+                )?;
                 // Pulled back by the length for a change; pushed forward
                 // by as much when this extruder prints again.
                 let toolchange = settings.retraction_length_toolchange;
@@ -2326,8 +2515,14 @@ fn write_layer(
                     w.retract();
                 }
                 let values = toolchange_values(context.values, previous, next);
-                let mut block = expand(&settings.toolchange_gcode, "toolchange_gcode", &values)?;
-                if !selects_tool(&settings.toolchange_gcode, "next_extruder") {
+                let name = "toolchange_gcode";
+                let template = &settings.toolchange_gcode;
+                let mut block = fill(context.preset, template, name, &values, previous)?;
+                let selected = match context.preset {
+                    Some(_) => Preset::selects(&block, next),
+                    None => selects_tool(template, "next_extruder"),
+                };
+                if !selected {
                     let _ = writeln!(block, "T{next}");
                 }
                 w.toolchange(block);
@@ -2335,9 +2530,15 @@ fn write_layer(
                     w.out.push_str("G92 E0\n");
                     w.e = 0.0;
                 }
-                filament_gcode(w, "filament_start_gcode", next, context.values)?;
+                filament_gcode(
+                    w,
+                    "filament_start_gcode",
+                    next,
+                    context.values,
+                    context.preset,
+                )?;
                 carry.restore_z = true;
-            } else if !selects_tool(&settings.start_gcode, "initial_extruder") {
+            } else if !context.start_selects {
                 w.command(format!("T{next}\n"));
             }
             carry.selected = Some(next);
@@ -2409,7 +2610,9 @@ fn write_layer(
                 let mut values = context.values.clone();
                 values.insert("extrusion_role".to_owned(), label(path.kind).to_owned());
                 let template = &settings.change_extrusion_role_gcode;
-                w.command(expand(template, "change_extrusion_role_gcode", &values)?);
+                let name = "change_extrusion_role_gcode";
+                let extruder = path.extruder;
+                w.command(fill(context.preset, template, name, &values, extruder)?);
             }
         }
         let (filament_per_mm, speed) = path_feed(
@@ -2781,6 +2984,9 @@ fn object_name(object: u32) -> String {
 
 /// Starts the paths of `object` for the firmware to leave out on request.
 fn start_label(out: &mut String, settings: &Settings, object: u32) {
+    if settings.dialect == Dialect::Repetier {
+        return;
+    }
     let _ = match settings.flavor {
         Flavor::Klipper => writeln!(out, "EXCLUDE_OBJECT_START NAME={}", object_name(object)),
         Flavor::Marlin => writeln!(out, "M486 S{object}"),
@@ -2789,6 +2995,9 @@ fn start_label(out: &mut String, settings: &Settings, object: u32) {
 
 /// Ends the paths of `object` started with [`start_label`].
 fn end_label(out: &mut String, settings: &Settings, object: u32) {
+    if settings.dialect == Dialect::Repetier {
+        return;
+    }
     let _ = match settings.flavor {
         Flavor::Klipper => writeln!(out, "EXCLUDE_OBJECT_END NAME={}", object_name(object)),
         Flavor::Marlin => writeln!(out, "M486 S-1"),
@@ -2812,7 +3021,9 @@ fn define_objects(out: &mut String, toolpaths: &Toolpaths, settings: &Settings) 
         }
         first.extend(here);
     }
+    let origin = [settings.bed_origin_x, settings.bed_origin_y];
     match settings.flavor {
+        Flavor::Marlin if settings.dialect == Dialect::Repetier => {}
         Flavor::Marlin => {
             if let Some(&last) = first.keys().next_back() {
                 let _ = writeln!(out, "M486 T{}", u64::from(last) + 1);
@@ -2832,14 +3043,14 @@ fn define_objects(out: &mut String, toolpaths: &Toolpaths, settings: &Settings) 
                 );
                 let polygon: Vec<String> = hull
                     .iter()
-                    .map(|p| format!("[{:.3},{:.3}]", p[0], p[1]))
+                    .map(|p| format!("[{:.3},{:.3}]", p[0] + origin[0], p[1] + origin[1]))
                     .collect();
                 let _ = writeln!(
                     out,
                     "EXCLUDE_OBJECT_DEFINE NAME={} CENTER={:.3},{:.3} POLYGON=[{}]",
                     object_name(object),
-                    (lo[0] + hi[0]) / 2.0,
-                    (lo[1] + hi[1]) / 2.0,
+                    (lo[0] + hi[0]) / 2.0 + origin[0],
+                    (lo[1] + hi[1]) / 2.0 + origin[1],
                     polygon.join(",")
                 );
             }
@@ -2875,8 +3086,15 @@ fn slowdown(
     for tries in 1.. {
         let mut trial = w.fork();
         let mut carry = carry;
+        // What the templates of a preset remember is taken back after the
+        // trial.
+        let remembered = context.preset.map(Preset::remember);
         // The fan takes no time; any layer time will do.
-        write_layer(&mut trial, &mut carry, layer, index, context, (slow, 0.0))?;
+        let tried = write_layer(&mut trial, &mut carry, layer, index, context, (slow, 0.0));
+        if let (Some(preset), Some(remembered)) = (context.preset, remembered) {
+            preset.restore(remembered);
+        }
+        tried?;
         let times = timed(&trial.moves, &w.machine, &trial.machines);
         let total: f64 = times.iter().sum();
         let extruding: f64 = trial
@@ -3445,14 +3663,38 @@ fn write_parts(
         .find(|path| !path.points.is_empty())
         .map_or(0, |path| path.extruder);
     start_values.insert("initial_extruder".to_owned(), initial.to_string());
-    let start = expand(&settings.start_gcode, "start_gcode", &start_values)?;
+    check_round_bed(toolpaths, settings)?;
+    let preset = Preset::new(settings, toolpaths, initial)?;
+    let preset = preset.as_ref();
+    let template = &settings.start_gcode;
+    let mut start = fill(preset, template, "start_gcode", &start_values, initial)?;
+    let start_selects = match preset {
+        Some(_) => Preset::selects(&start, initial),
+        None => selects_tool(template, "initial_extruder"),
+    };
+    // Klipper's start macros heat themselves; Orca adds nothing there.
+    if let Some(preset) = preset
+        && settings.flavor != Flavor::Klipper
+    {
+        // Every nozzle that prints, or the one that all filaments share.
+        let mut tools: Vec<u32> = vec![initial];
+        if preset.nozzles() > 1 {
+            tools.extend(
+                (toolpaths.layers.iter().flat_map(|layer| &layer.paths)).map(|path| path.extruder),
+            );
+            tools.sort_unstable();
+            tools.dedup();
+        }
+        start = with_temperatures(start, settings, (preset.nozzles() > 1, &tools));
+    }
     // The height of the top layer, for end G-code that moves clear of it.
     let mut end_values = values.clone();
     let top = toolpaths.layers.last().map_or(0.0, |layer| layer.z);
     end_values.insert("max_layer_z".to_owned(), top.to_string());
-    let end = expand(&settings.end_gcode, "end_gcode", &end_values)?;
     let several = settings.extruder_count > 1;
-    if several {
+    // The templates of a preset are only filled in where they are used: they
+    // ask for values that the print has there alone.
+    if several && preset.is_none() {
         // Mistakes in the tool change G-code show up even without a change.
         let check = toolchange_values(&values, 0, 1);
         expand(&settings.toolchange_gcode, "toolchange_gcode", &check)?;
@@ -3489,6 +3731,7 @@ fn write_parts(
         layer: 0,
         object: NO_OBJECT,
         object_filament: BTreeMap::new(),
+        offsets: settings.extruder_offset_list().unwrap_or_default(),
     };
     if settings.emit_machine_limits {
         w.out.push_str(&machine_limits(settings));
@@ -3502,13 +3745,12 @@ fn write_parts(
     });
 
     if settings.pressure_advance > 0.0 {
-        let _ = match settings.flavor {
-            Flavor::Marlin => writeln!(w.out, "M900 K{}", settings.pressure_advance),
-            Flavor::Klipper => writeln!(
-                w.out,
-                "SET_PRESSURE_ADVANCE ADVANCE={}",
-                settings.pressure_advance
-            ),
+        let value = settings.pressure_advance;
+        let _ = match (settings.flavor, settings.dialect) {
+            (Flavor::Klipper, _) => writeln!(w.out, "SET_PRESSURE_ADVANCE ADVANCE={value}"),
+            (_, Dialect::RepRapFirmware) => writeln!(w.out, "M572 D0 S{value}"),
+            (_, Dialect::Repetier) => writeln!(w.out, "M233 X{value} Y{value}"),
+            (Flavor::Marlin, _) => writeln!(w.out, "M900 K{value}"),
         };
     }
 
@@ -3532,9 +3774,11 @@ fn write_parts(
             "printing_by_object_gcode",
         ),
     ] {
-        expand(template, name, &check)?;
+        if preset.is_none() {
+            expand(template, name, &check)?;
+        }
     }
-    filament_gcode(&mut w, "filament_start_gcode", initial, &values)?;
+    filament_gcode(&mut w, "filament_start_gcode", initial, &values, preset)?;
 
     let context = Context {
         values: &values,
@@ -3547,6 +3791,9 @@ fn write_parts(
         pauses: settings.pause_height_list().unwrap_or_default(),
         colour_changes: settings.colour_change_height_list().unwrap_or_default(),
         stop,
+        preset,
+        initial,
+        start_selects,
     };
     let mut carry = Carry::default();
     // Layers are counted within their object: a layer no higher than the
@@ -3576,7 +3823,11 @@ fn write_parts(
     context.check()?;
     let after_layers: f64 = w.filament.iter().sum();
     let last = carry.selected.unwrap_or(initial);
-    filament_gcode(&mut w, "filament_end_gcode", last, &values)?;
+    if let Some(preset) = preset {
+        preset.set_position(w.gcode_position());
+    }
+    filament_gcode(&mut w, "filament_end_gcode", last, &values, preset)?;
+    let end = fill(preset, &settings.end_gcode, "end_gcode", &end_values, last)?;
     w.retract();
     w.out.push_str(&end);
 
@@ -3712,9 +3963,12 @@ fn write_parts(
         objects: objects.into_values().collect(),
     };
 
-    let flavor = match settings.flavor {
-        Flavor::Marlin => "marlin",
-        Flavor::Klipper => "klipper",
+    let flavor = match (settings.flavor, settings.dialect) {
+        (Flavor::Klipper, _) => "klipper",
+        (_, Dialect::Marlin2) => "marlin2",
+        (_, Dialect::RepRapFirmware) => "reprapfirmware",
+        (_, Dialect::Repetier) => "repetier",
+        (Flavor::Marlin, Dialect::Standard) => "marlin",
     };
     let mut gcode = String::new();
     if !settings.file_start_gcode.is_empty() {
@@ -3732,7 +3986,13 @@ fn write_parts(
         let used = format!("{:.2}", stats.filament_length_mm);
         values.insert("used_filament_length".to_owned(), used);
         let template = &settings.file_start_gcode;
-        gcode.push_str(&expand(template, "file_start_gcode", &values)?);
+        gcode.push_str(&fill(
+            preset,
+            template,
+            "file_start_gcode",
+            &values,
+            initial,
+        )?);
     }
     let _ = writeln!(
         gcode,

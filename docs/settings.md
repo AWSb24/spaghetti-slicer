@@ -10,17 +10,23 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `bed_size_x` | 220 | mm | 10 to 2000 | Printable bed width (X). |
 | `bed_size_y` | 220 | mm | 10 to 2000 | Printable bed depth (Y). |
 | `max_print_height` | 250 | mm | 1 to 2000 | Maximum print height (Z). |
+| `bed_origin_x` | 0 | mm | -2000 to 2000 | G-code X coordinate of the front left corner of the bed: 0 for printers that count from that corner, negative for those that count from further in, such as delta printers from the middle. |
+| `bed_origin_y` | 0 | mm | -2000 to 2000 | G-code Y coordinate of the front left corner of the bed, see `bed_origin_x`. |
+| `bed_round` | false |  | `true`, `false` | The bed is a circle of the diameter `bed_size_x`, as on delta printers; a print that leaves it is refused. |
 | `nozzle_diameter` | 0.4 | mm | 0.1 to 2 | Nozzle diameter. |
 | `printer_model` |  |  | any text, empty for none | Maker and model of the printer, such as `Bambu Lab X1 Carbon`; empty for none. Only written to the `.gcode.3mf` container, where a Bambu Lab printer checks it. |
+| `printer_preset` |  |  | any text, empty for none | Name of a printer preset of Bambu Studio or Orca Slicer, such as `Voron 2.4 250 0.4 nozzle`; empty for none. The custom G-code is then read in the template language of those programs, with every setting of the preset besides our own. |
 | `nozzle_type` | none |  | `none`, `stainless_steel`, `hardened_steel` | Material of the nozzle. Only written to the `.gcode.3mf` container, where a Bambu Lab printer compares it with its own nozzle. |
 | `bed_type` | none |  | `none`, `cool_plate`, `eng_plate`, `hot_plate`, `textured_plate` | Build plate the print is sliced for. Only written to the `.gcode.3mf` container, where a Bambu Lab printer shows it. |
 | `flavor` | marlin |  | `marlin`, `klipper` | G-code dialect. |
+| `dialect` | standard |  | `standard`, `marlin2`, `reprapfirmware`, `repetier` | Firmware whose commands differ from those of `flavor = marlin`. |
 | `extrusion_mode` | relative |  | `relative`, `absolute` | Whether extrusion amounts in the G-code are relative or absolute. |
 | `arc_fitting` | false |  | `true`, `false` | Whether runs of short extrusion moves that lie on a circle are written as one arc (`G2` clockwise, `G3` counter-clockwise) instead of many straight `G1` lines: smaller files and smoother curves. Klipper needs `[gcode_arcs]` in `printer.cfg` for it. |
 | `arc_tolerance` | 0.01 | mm | 0.001 to 0.5 | With `arc_fitting`: how far any point of the original lines (and the middle of every line) may lie from the arc that replaces them. |
 | `label_objects` | false |  | `true`, `false` | Whether the G-code names the objects on the plate, so that the printer can leave one out while printing (Klipper's `EXCLUDE_OBJECT_DEFINE`/`_START`/`_END`, Marlin's `M486`). The objects are called `object_1`, `object_2` and so on, in the order they were given. |
 | `thumbnails` |  | px | sizes like `48x48,300x300`, empty for none | Pictures of the plate to put into the G-code header, as sizes in pixels separated by commas, such as `48x48,300x300`; empty for none. They are PNG images in the comment blocks (`; thumbnail begin`) that Klipper front-ends (Mainsail, Fluidd), OctoPrint plugins and many printer screens show. |
 | `extruder_count` | 1 |  | 1 to 16 | Number of extruders (tools or filament slots) of the printer. With more than one, every object prints with the extruder it names (Bambu Studio projects) and the G-code changes tools with `T<n>`; with one, everything prints with the lowest extruder the objects name. |
+| `extruder_offsets` |  |  | positions like `0x0,0x25`, one per extruder, empty for none | Where the nozzle of each extruder sits, as `XxY` in mm and joined by commas, such as `0x0,0x25`; it is taken from the coordinates of the moves with that extruder. Empty for none. |
 | `filament_diameter` | 1.75 | mm | 1 to 3.5 | Filament diameter. |
 | `filament_density` | 1.24 | g/cm³ | 0.1 to 20 | Filament density in g/cm³, used for the weight estimate. |
 | `flow_ratio` | 1 |  | 0.5 to 2 | Multiplier on the extruded amount. |

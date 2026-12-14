@@ -2287,6 +2287,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2598,6 +2604,7 @@ dependencies = [
  "slicer-fdm",
  "slicer-formats",
  "slicer-gcode",
+ "slicer-printers",
  "slicer-profiles",
  "slicer-send",
  "slicer-sla",
@@ -2634,6 +2641,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slicer-core",
+ "slicer-printers",
  "zip",
 ]
 
@@ -2642,10 +2650,25 @@ name = "slicer-gcode"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "slicer-core",
  "slicer-fdm",
  "slicer-formats",
+ "slicer-printers",
  "slicer-profiles",
+ "zip",
+]
+
+[[package]]
+name = "slicer-printers"
+version = "0.1.0"
+dependencies = [
+ "regex-lite",
+ "serde",
+ "serde_json",
+ "slicer-core",
+ "slicer-profiles",
+ "zip",
 ]
 
 [[package]]

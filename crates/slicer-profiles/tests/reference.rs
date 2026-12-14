@@ -65,6 +65,8 @@ fn settings_reference_is_current() {
             None => match name.as_str() {
                 "technology" => "`fdm`".to_string(),
                 "flavor" => "`marlin`, `klipper`".to_string(),
+                "dialect" => "`standard`, `marlin2`, `reprapfirmware`, `repetier`".to_string(),
+                "printer_preset" => "any text, empty for none".to_string(),
                 "infill_pattern" => {
                     "`rectilinear`, `grid`, `triangles`, `gyroid`, `honeycomb`, `cubic`, `concentric`, `lightning`, `alignedrectilinear`, `crosshatch`, `trihexagon`, `hilbertcurve`, `3dhoneycomb`"
                         .to_string()
@@ -91,6 +93,7 @@ fn settings_reference_is_current() {
                 "fan_off_layers" => "0 or more".to_string(),
                 "supports"
                 | "adaptive_layers"
+                | "bed_round"
                 | "infill_connect"
                 | "spiral_vase"
                 | "ironing"
@@ -139,6 +142,9 @@ fn settings_reference_is_current() {
                 }
                 "flush_volumes" => {
                     "`extruder_count`² numbers of at least 0 in mm³, empty for none".to_string()
+                }
+                "extruder_offsets" => {
+                    "positions like `0x0,0x25`, one per extruder, empty for none".to_string()
                 }
                 "pause_heights" | "colour_change_heights" => {
                     "heights from 0 to 2000 like `5.2,12`, empty for none".to_string()

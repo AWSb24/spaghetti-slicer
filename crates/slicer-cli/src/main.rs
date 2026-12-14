@@ -51,6 +51,12 @@ enum Command {
         /// Distance between arranged objects in millimetres, plus the brim
         #[arg(long, value_name = "MM", default_value_t = slicer_fdm::ARRANGE_GAP)]
         gap: f64,
+        /// Slice for this printer preset of Bambu Studio or Orca Slicer, such
+        /// as "Prusa MK4 0.4 nozzle" (see the `printers` command): its
+        /// settings with its default process and filament, below the -c
+        /// files and --set overrides
+        #[arg(long = "printer", value_name = "NAME")]
+        preset: Option<String>,
         /// Settings file in TOML format; may be given several times, later
         /// files override earlier ones, missing keys use defaults
         #[arg(short, long)]
@@ -198,6 +204,9 @@ enum Command {
         /// G-code file to write [default: calibration-KIND.gcode]
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Start from this printer preset, see the `printers` command
+        #[arg(long = "printer", value_name = "NAME")]
+        preset: Option<String>,
         /// Settings file in TOML format; may be given several times
         #[arg(short, long)]
         config: Vec<PathBuf>,
@@ -210,6 +219,12 @@ enum Command {
     },
     /// Print all settings with their default values as TOML
     DefaultConfig,
+    /// List the printer presets of Bambu Studio and Orca Slicer that
+    /// --printer takes
+    Printers {
+        /// Only presets with all of these words in their names, in any case
+        words: Vec<String>,
+    },
     /// Turn profiles saved by Orca Slicer (JSON) into a settings file
     ///
     /// Give printer, material and process profile in this order; later files
@@ -277,6 +292,48 @@ fn io_error(code: &'static str, path: &Path, error: &std::io::Error) -> Diagnost
     Diagnostic::error(code, format!("{}: {error}", path.display())).with("path", path.display())
 }
 
+/// The names of the printer presets that hold all of `words`, in any case.
+fn matching_printers(words: &[String]) -> Vec<&'static str> {
+    let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    (slicer_printers::index().printers.iter())
+        .map(|entry| entry.1.as_str())
+        .filter(|name| {
+            let name = name.to_lowercase();
+            words.iter().all(|word| name.contains(word))
+        })
+        .collect()
+}
+
+fn list_printers(words: &[String]) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    for name in matching_printers(words) {
+        // A closed pipe, such as `printers | head`, ends the list.
+        if writeln!(out, "{name}").is_err() {
+            break;
+        }
+    }
+}
+
+/// The settings to start from: those of the printer preset `name`, or the
+/// defaults.
+fn base_settings(name: Option<&str>) -> Result<Settings, Diagnostic> {
+    let Some(name) = name else {
+        return Ok(Settings::default());
+    };
+    let Some(printer) = slicer_printers::printer(name) else {
+        let words: Vec<String> = name.split_whitespace().take(2).map(str::to_owned).collect();
+        let close = matching_printers(&words);
+        let mut message = format!("no printer preset '{name}'; the `printers` command lists them");
+        if !close.is_empty() {
+            let close = &close[..close.len().min(5)];
+            message = format!("{message}, such as '{}'", close.join("', '"));
+        }
+        return Err(Diagnostic::error("printer.unknown", message).with("name", name));
+    };
+    printer.settings().map_err(|e| e.diagnostic())
+}
+
 /// Why a picture of the plate could not be made.
 fn thumbnail_error(error: &std::io::Error) -> Diagnostic {
     Diagnostic::error(
@@ -287,6 +344,10 @@ fn thumbnail_error(error: &std::io::Error) -> Diagnostic {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
+        Command::Printers { words } => {
+            list_printers(&words);
+            ExitCode::SUCCESS
+        }
         Command::DefaultConfig => {
             print!("{}", Settings::default().to_toml());
             ExitCode::SUCCESS
@@ -303,6 +364,7 @@ fn main() -> ExitCode {
             output,
             keep_positions,
             gap,
+            preset,
             config,
             set,
             object,
@@ -328,6 +390,7 @@ fn main() -> ExitCode {
                     .transpose()
                     .and_then(|send| {
                         let stored = SettingsArgs {
+                            preset: preset.as_deref(),
                             config: &config,
                             overrides: &set,
                             objects: &object,
@@ -367,6 +430,7 @@ fn main() -> ExitCode {
             json,
         } => report(slice_sla(input, output, &set), json, print_sla_summary),
         Command::Calibrate {
+            preset,
             kind,
             start,
             end,
@@ -376,7 +440,14 @@ fn main() -> ExitCode {
             set,
             json,
         } => report(
-            calibrate(kind, [start, end, step], output, &config, &set),
+            calibrate(
+                kind,
+                [start, end, step],
+                output,
+                preset.as_deref(),
+                &config,
+                &set,
+            ),
             json,
             print_calibration_summary,
         ),
@@ -396,12 +467,13 @@ fn calibrate(
     kind: slicer_gcode::calibration::Kind,
     range: [Option<f64>; 3],
     output: Option<PathBuf>,
+    preset: Option<&str>,
     config: &[PathBuf],
     overrides: &[String],
 ) -> Result<serde_json::Value, Diagnostic> {
     use slicer_gcode::calibration::Calibration;
 
-    let base = read_settings(Settings::default(), config, overrides)?;
+    let base = read_settings(base_settings(preset)?, config, overrides)?;
     let defaults = kind.default_range(&base);
     let [start, end, step] = [0, 1, 2].map(|i| range[i].unwrap_or(defaults[i]));
     let calibration = Calibration::new(kind, start, end, step).map_err(|e| e.diagnostic())?;
@@ -827,6 +899,8 @@ fn read_settings(
 /// `negatives` arguments, their support blockers and enforcers from the
 /// `blockers` and `enforcers` arguments.
 struct SettingsArgs<'a> {
+    /// The printer preset to start from.
+    preset: Option<&'a str>,
     config: &'a [PathBuf],
     overrides: &'a [String],
     objects: &'a [String],
@@ -865,7 +939,7 @@ fn read_models(
     plate: Option<u32>,
     warnings: &mut Diagnostics,
 ) -> Result<(Settings, load::Objects, slicer_fdm::Placement), Diagnostic> {
-    let mut base = Settings::default();
+    let mut base = base_settings(args.preset)?;
     let mut stored = Vec::new();
     if args.project {
         // The project files come first: their settings are the base.
@@ -956,6 +1030,12 @@ fn slice(
     // its own settings below the -c files and --set overrides.
     let bytes: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
     let (settings, objects, placement) = if load::check_project(&bytes, args.per_object())? {
+        if args.preset.is_some() {
+            return Err(Diagnostic::error(
+                "cli.project_with_printer",
+                "a project of the desktop app keeps its own printer; leave --printer out",
+            ));
+        }
         let plate = load::read_project_plate(
             models[0],
             plate,

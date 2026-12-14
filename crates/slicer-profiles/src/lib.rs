@@ -26,6 +26,21 @@ pub enum Flavor {
     Klipper,
 }
 
+/// Firmware that understands Marlin's commands only in part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dialect {
+    /// The commands of `flavor`.
+    Standard,
+    /// Marlin 2, which sets print and travel acceleration with `M204 P`
+    /// and `T`.
+    Marlin2,
+    /// RepRapFirmware, as on Duet boards.
+    RepRapFirmware,
+    /// Repetier firmware.
+    Repetier,
+}
+
 /// Pattern of sparse infill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -305,12 +320,27 @@ pub struct Settings {
     pub bed_size_y: f64,
     /// Maximum print height (Z).
     pub max_print_height: f64,
+    /// G-code X coordinate of the front left corner of the bed: 0 for
+    /// printers that count from that corner, negative for those that count
+    /// from further in, such as delta printers from the middle.
+    pub bed_origin_x: f64,
+    /// G-code Y coordinate of the front left corner of the bed, see
+    /// `bed_origin_x`.
+    pub bed_origin_y: f64,
+    /// The bed is a circle of the diameter `bed_size_x`, as on delta
+    /// printers; a print that leaves it is refused.
+    pub bed_round: bool,
     /// Nozzle diameter.
     pub nozzle_diameter: f64,
     /// Maker and model of the printer, such as `Bambu Lab X1 Carbon`;
     /// empty for none. Only written to the `.gcode.3mf` container, where a
     /// Bambu Lab printer checks it.
     pub printer_model: String,
+    /// Name of a printer preset of Bambu Studio or Orca Slicer, such as
+    /// `Voron 2.4 250 0.4 nozzle`; empty for none. The custom G-code is then
+    /// read in the template language of those programs, with every setting
+    /// of the preset besides our own.
+    pub printer_preset: String,
     /// Material of the nozzle. Only written to the `.gcode.3mf` container,
     /// where a Bambu Lab printer compares it with its own nozzle.
     pub nozzle_type: NozzleType,
@@ -319,6 +349,8 @@ pub struct Settings {
     pub bed_type: BedType,
     /// G-code dialect.
     pub flavor: Flavor,
+    /// Firmware whose commands differ from those of `flavor = marlin`.
+    pub dialect: Dialect,
     /// Whether extrusion amounts in the G-code are relative or absolute.
     pub extrusion_mode: ExtrusionMode,
     /// Whether runs of short extrusion moves that lie on a circle are
@@ -346,6 +378,10 @@ pub struct Settings {
     /// Studio projects) and the G-code changes tools with `T<n>`; with one,
     /// everything prints with the lowest extruder the objects name.
     pub extruder_count: u32,
+    /// Where the nozzle of each extruder sits, as `XxY` in mm and joined by
+    /// commas, such as `0x0,0x25`; it is taken from the coordinates of the
+    /// moves with that extruder. Empty for none.
+    pub extruder_offsets: String,
 
     // Material
     /// Filament diameter.
@@ -1291,17 +1327,23 @@ impl Default for Settings {
             bed_size_x: 220.0,
             bed_size_y: 220.0,
             max_print_height: 250.0,
+            bed_origin_x: 0.0,
+            bed_origin_y: 0.0,
+            bed_round: false,
             nozzle_diameter: 0.4,
             printer_model: String::new(),
+            printer_preset: String::new(),
             nozzle_type: NozzleType::None,
             bed_type: BedType::None,
             flavor: Flavor::Marlin,
+            dialect: Dialect::Standard,
             extrusion_mode: ExtrusionMode::Relative,
             arc_fitting: false,
             arc_tolerance: 0.01,
             label_objects: false,
             thumbnails: String::new(),
             extruder_count: 1,
+            extruder_offsets: String::new(),
             filament_diameter: 1.75,
             filament_density: 1.24,
             flow_ratio: 1.0,
@@ -1842,9 +1884,33 @@ impl Settings {
         self.colour_change_height_list()?;
         self.extruder_change_list()?;
         self.seam_point_list()?;
+        self.extruder_offset_list()?;
         self.filament_max_external_volumetric_speeds()?;
         self.flush_matrix()?;
         Ok(())
+    }
+
+    /// The nozzle positions of `extruder_offsets`, in the order of the
+    /// extruders.
+    pub fn extruder_offset_list(&self) -> Result<Vec<(f64, f64)>, SettingsError> {
+        let list = self.extruder_offsets.trim();
+        if list.is_empty() {
+            return Ok(Vec::new());
+        }
+        list.split(',')
+            .map(|entry| {
+                let parsed = entry.trim().split_once('x').and_then(|(x, y)| {
+                    let x: f64 = x.parse().ok()?;
+                    let y: f64 = y.parse().ok()?;
+                    (x.is_finite() && y.is_finite()).then_some((x, y))
+                });
+                parsed.ok_or_else(|| {
+                    SettingsError::Parse(format!(
+                        "extruder_offsets: '{entry}' is not a position like 0x25"
+                    ))
+                })
+            })
+            .collect()
     }
 
     /// The colours of `filament_colours` as red, green and blue, in the
@@ -2215,6 +2281,8 @@ impl Settings {
             ("bed_size_x", self.bed_size_x, 10.0, 2000.0),
             ("bed_size_y", self.bed_size_y, 10.0, 2000.0),
             ("max_print_height", self.max_print_height, 1.0, 2000.0),
+            ("bed_origin_x", self.bed_origin_x, -2000.0, 2000.0),
+            ("bed_origin_y", self.bed_origin_y, -2000.0, 2000.0),
             ("nozzle_diameter", self.nozzle_diameter, 0.1, 2.0),
             ("extruder_count", f64::from(self.extruder_count), 1.0, 16.0),
             ("filament_diameter", self.filament_diameter, 1.0, 3.5),

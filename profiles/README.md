@@ -17,4 +17,4 @@ Each file only sets the keys that belong to its role; everything else keeps its 
 
 Besides these files, the program has a catalog of printers, materials and processes built in (`crates/slicer-profiles/src/catalog.rs`), from which the setup assistant of the desktop and browser app picks. Build volumes, nozzle sizes and firmware are the makers' published data; speeds, retraction, temperatures and the highest volumetric speed of each material are general starting values per kind of machine and material. None of these printers has run a print from this program yet.
 
-All values were chosen for this project from manufacturers' public specifications and general practice. Nothing was copied from the profiles of other slicers.
+All values in these files and in the built-in catalog were chosen for this project from manufacturers' public specifications and general practice. The presets of Orca Slicer and Bambu Studio that `--printer` takes are a separate, copied set; see [docs/printers.md](../docs/printers.md).

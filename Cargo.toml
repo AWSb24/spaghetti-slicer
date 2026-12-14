@@ -11,6 +11,7 @@ repository = "https://github.com/AWSb24/spaghetti-slicer"
 
 [workspace.dependencies]
 slicer-core = { path = "crates/slicer-core" }
+slicer-printers = { path = "crates/slicer-printers" }
 slicer-fdm = { path = "crates/slicer-fdm" }
 slicer-gcode = { path = "crates/slicer-gcode" }
 slicer-formats = { path = "crates/slicer-formats" }

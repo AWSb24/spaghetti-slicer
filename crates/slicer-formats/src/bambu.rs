@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use slicer_printers::Printer;
 
 use crate::threemf::{ThreeMfError, write_binary_package};
 
@@ -100,34 +101,26 @@ pub struct Slot {
 }
 
 impl Machine {
-    /// The short identifier of the model, as the printers report it about
-    /// themselves; `None` for models not known here.
-    fn model_id(&self) -> Option<&'static str> {
-        Some(match self.model.as_str() {
-            "Bambu Lab X1 Carbon" => "BL-P001",
-            "Bambu Lab X1" => "BL-P002",
-            "Bambu Lab X1E" => "C13",
-            "Bambu Lab P1P" => "C11",
-            "Bambu Lab P1S" => "C12",
-            "Bambu Lab A1 mini" => "N1",
-            "Bambu Lab A1" => "N2S",
-            _ => return None,
-        })
+    /// The Bambu Lab printer preset of the model with a nozzle of
+    /// `diameter` millimetres; `None` for other printers.
+    fn preset(&self, diameter: f64) -> Option<Printer> {
+        let entry = slicer_printers::find(&self.model, diameter)
+            // A nozzle Bambu Studio has no preset for.
+            .or_else(|| slicer_printers::find(&self.model, 0.4))?;
+        (entry.0 == "BBL").then(|| slicer_printers::printer(&entry.1))?
     }
 
-    /// The printer part of Bambu Studio's profile names, such as `X1C` in
-    /// `Generic PLA @BBL X1C`; `None` for models not known here.
-    // ponytail: taken from the profile names of Bambu Studio's
-    // resources/profiles/BBL (AGPL-3.0); newer models need their own entry.
-    fn profile_suffix(&self) -> Option<&'static str> {
-        Some(match self.model.as_str() {
-            "Bambu Lab X1 Carbon" | "Bambu Lab X1" | "Bambu Lab P1S" => "X1C",
-            "Bambu Lab X1E" => "X1E",
-            "Bambu Lab P1P" => "P1P",
-            "Bambu Lab A1 mini" => "A1M",
-            "Bambu Lab A1" => "A1",
-            _ => return None,
-        })
+    /// The extruder the filaments print with, counted from 1: the main one
+    /// of a printer with two nozzles.
+    // ponytail: all on one nozzle; binding filaments to nozzles needs the
+    // writer to know about them.
+    fn main_extruder(&self, diameter: f64) -> String {
+        (self.preset(diameter))
+            .filter(|preset| {
+                matches!(preset.config.get("nozzle_diameter"), Some(Value::Array(v)) if v.len() > 1)
+            })
+            .and_then(|preset| preset.text("master_extruder_id").map(str::to_owned))
+            .unwrap_or_else(|| "1".to_owned())
     }
 
     /// The name of the plate in the settings file, such as `Textured PEI
@@ -342,7 +335,8 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
     // Every filament up to the highest one prints with the one nozzle,
     // none bound to it.
     let count = filament_columns(info)[0].len();
-    let filament_maps = vec!["1"; count].join(" ");
+    let main = info.machine.main_extruder(info.nozzle_diameter);
+    let filament_maps = vec![main.as_str(); count].join(" ");
     let limit_maps = vec!["0"; count].join(" ");
     let model_settings = format!(
         "{XML}<config>\n  <plate>\n    <metadata key=\"plater_id\" value=\"1\"/>\n    <metadata key=\"plater_name\" value=\"\"/>\n    <metadata key=\"locked\" value=\"false\"/>\n    <metadata key=\"filament_map_mode\" value=\"Auto For Flush\"/>\n    <metadata key=\"filament_maps\" value=\"{filament_maps}\"/>\n    <metadata key=\"filament_volume_maps\" value=\"{limit_maps}\"/>\n    <metadata key=\"gcode_file\" value=\"Metadata/plate_1.gcode\"/>\n{thumbnail_file}  </plate>\n</config>\n"
@@ -389,14 +383,20 @@ pub fn write_gcode_3mf(gcode: &str, info: &PrintInfo) -> Result<Vec<u8>, ThreeMf
         .collect();
     let model_id = info
         .machine
-        .model_id()
-        .map(|id| format!("    <metadata key=\"printer_model_id\" value=\"{id}\"/>\n"))
+        .preset(info.nozzle_diameter)
+        .filter(|preset| !preset.model_id.is_empty())
+        .map(|preset| {
+            format!(
+                "    <metadata key=\"printer_model_id\" value=\"{}\"/>\n",
+                preset.model_id
+            )
+        })
         .unwrap_or_default();
     // As Bambu Studio writes them: one direct drive extruder (type 0) with a
     // standard nozzle (volume type 0), no timelapse and no pauses. Objects
     // are not listed and not labelled, so the printer cannot skip one.
     let slice_info = format!(
-        "{XML}<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n    <header_item key=\"X-BBL-Client-Version\" value=\"{BAMBU_STUDIO_VERSION}\"/>\n  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>\n    <metadata key=\"extruder_type\" value=\"0\"/>\n    <metadata key=\"nozzle_volume_type\" value=\"0\"/>\n{model_id}    <metadata key=\"nozzle_diameters\" value=\"{}\"/>\n    <metadata key=\"timelapse_type\" value=\"0\"/>\n    <metadata key=\"prediction\" value=\"{:.0}\"/>\n    <metadata key=\"weight\" value=\"{:.2}\"/>\n    <metadata key=\"pause_count\" value=\"0\"/>\n    <metadata key=\"outside\" value=\"false\"/>\n    <metadata key=\"support_used\" value=\"false\"/>\n    <metadata key=\"label_object_enabled\" value=\"false\"/>\n    <metadata key=\"support_material_on_wipe_tower\" value=\"false\"/>\n    <metadata key=\"enable_filament_dynamic_map\" value=\"false\"/>\n    <metadata key=\"has_filament_switcher\" value=\"false\"/>\n    <metadata key=\"multi_nozzle_diameter_mode\" value=\"0\"/>\n    <metadata key=\"filament_maps\" value=\"{filament_maps}\"/>\n    <metadata key=\"limit_filament_maps\" value=\"{limit_maps}\"/>\n{filaments}    <nozzle id=\"0\" extruder_id=\"1\" nozzle_diameter=\"{}\" volume_type=\"Standard\"/>\n    <layer_filament_lists>\n{layer_lists}    </layer_filament_lists>\n  </plate>\n</config>\n",
+        "{XML}<config>\n  <header>\n    <header_item key=\"X-BBL-Client-Type\" value=\"slicer\"/>\n    <header_item key=\"X-BBL-Client-Version\" value=\"{BAMBU_STUDIO_VERSION}\"/>\n  </header>\n  <plate>\n    <metadata key=\"index\" value=\"1\"/>\n    <metadata key=\"extruder_type\" value=\"0\"/>\n    <metadata key=\"nozzle_volume_type\" value=\"0\"/>\n{model_id}    <metadata key=\"nozzle_diameters\" value=\"{}\"/>\n    <metadata key=\"timelapse_type\" value=\"0\"/>\n    <metadata key=\"prediction\" value=\"{:.0}\"/>\n    <metadata key=\"weight\" value=\"{:.2}\"/>\n    <metadata key=\"pause_count\" value=\"0\"/>\n    <metadata key=\"outside\" value=\"false\"/>\n    <metadata key=\"support_used\" value=\"false\"/>\n    <metadata key=\"label_object_enabled\" value=\"false\"/>\n    <metadata key=\"support_material_on_wipe_tower\" value=\"false\"/>\n    <metadata key=\"enable_filament_dynamic_map\" value=\"false\"/>\n    <metadata key=\"has_filament_switcher\" value=\"false\"/>\n    <metadata key=\"multi_nozzle_diameter_mode\" value=\"0\"/>\n    <metadata key=\"filament_maps\" value=\"{filament_maps}\"/>\n    <metadata key=\"limit_filament_maps\" value=\"{limit_maps}\"/>\n{filaments}    <nozzle id=\"0\" extruder_id=\"{main}\" nozzle_diameter=\"{}\" volume_type=\"Standard\"/>\n    <layer_filament_lists>\n{layer_lists}    </layer_filament_lists>\n  </plate>\n</config>\n",
         info.nozzle_diameter, info.seconds, info.weight_g, info.nozzle_diameter,
     );
     let project_settings =
@@ -500,6 +500,9 @@ fn filament_columns(info: &PrintInfo) -> [Vec<String>; 3] {
 // the printer reads is not narrowed down.
 const X1C_SETTINGS: &str = include_str!("bambu_x1c_settings.json");
 
+/// The preset [`X1C_SETTINGS`] was saved from, which gets it as it is.
+const TEMPLATE_PRESET: &str = "Bambu Lab X1 Carbon 0.4 nozzle";
+
 /// The content of [`X1C_SETTINGS`].
 #[derive(Deserialize)]
 struct Template {
@@ -507,12 +510,62 @@ struct Template {
     settings: BTreeMap<String, Value>,
 }
 
-/// All settings of [`X1C_SETTINGS`] for a print with `n` filaments.
-fn x1c_settings(n: usize) -> Result<BTreeMap<String, Value>, serde_json::Error> {
+/// All settings Bambu Studio writes into a project, for a print with `n`
+/// filaments on `preset`. An X1 Carbon with a 0.4 mm nozzle gets
+/// [`X1C_SETTINGS`] as they are. Every other printer gets its preset over
+/// them: what no preset sets is a default of the program, the same for all.
+fn full_settings(preset: &Printer, n: usize) -> Result<BTreeMap<String, Value>, serde_json::Error> {
     let template: Template = serde_json::from_str(X1C_SETTINGS)?;
     let mut settings = template.settings;
-    for (key, value) in template.per_filament {
+    let mut per_filament = template.per_filament;
+    if preset.name != TEMPLATE_PRESET {
+        for (key, value) in &preset.config {
+            if let Some(filament) = per_filament.get_mut(key) {
+                // Of the values for the kinds of extruder the first one.
+                let first = match value {
+                    Value::Array(values) => values.first(),
+                    value => Some(value),
+                };
+                if let Some(text) = first.and_then(Value::as_str) {
+                    *filament = written(key, text);
+                }
+                continue;
+            }
+            let list = settings.get(key).map_or_else(
+                || slicer_printers::option_type(key).is_some_and(|t| t.ends_with('s')),
+                Value::is_array,
+            );
+            let texts = |value: &Value| value.as_str().map(|text| written(key, text));
+            let value = match value {
+                Value::Array(values) if list => {
+                    json!(values.iter().filter_map(texts).collect::<Vec<_>>())
+                }
+                Value::Array(values) => json!(values.first().and_then(texts).unwrap_or_default()),
+                value if list => json!([texts(value).unwrap_or_default()]),
+                value => json!(texts(value).unwrap_or_default()),
+            };
+            settings.insert(key.clone(), value);
+        }
+        settings.insert("print_settings_id".to_owned(), json!(preset.process));
+        settings.insert("printer_settings_id".to_owned(), json!(preset.name));
+        settings.insert("default_print_profile".to_owned(), json!(preset.process));
+    }
+    for (key, value) in per_filament {
         settings.insert(key, json!(vec![value; n]));
+    }
+    // The other settings of filaments that come one for each kind of
+    // extruder: one for each filament, as the variants given say. Those the
+    // device keeps about drying are of a fixed length.
+    if preset.name != TEMPLATE_PRESET {
+        for (key, value) in &mut settings {
+            if key.starts_with("filament_")
+                && !key.starts_with("filament_dev_")
+                && let Value::Array(values) = value
+                && let Some(first) = values.first().cloned()
+            {
+                *values = vec![first; n];
+            }
+        }
     }
     // From every filament to every other one, row by row.
     let flush: Vec<&str> = (0..n * n)
@@ -527,22 +580,53 @@ fn x1c_settings(n: usize) -> Result<BTreeMap<String, Value>, serde_json::Error> 
     Ok(settings)
 }
 
+/// A value as Bambu Studio writes a setting of its type into a project; the
+/// presets are less strict.
+fn written(key: &str, text: &str) -> String {
+    let kind = slicer_printers::option_type(key).unwrap_or_default();
+    match kind {
+        "coPoint" => text.replace('x', ","),
+        "coPercent" | "coPercents" if !text.ends_with('%') && text != "nil" => {
+            format!("{}%", trimmed(text))
+        }
+        "coFloat" | "coFloats" => trimmed(text).to_owned(),
+        _ => text.to_owned(),
+    }
+}
+
+/// A number without zeros behind its decimal point, such as `1` for `1.0`.
+fn trimmed(text: &str) -> &str {
+    if text.contains('.') && text.parse::<f64>().is_ok() {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        text
+    }
+}
+
 /// `Metadata/project_settings.config`: the settings the printer reads, as
 /// JSON in the names and form of the files a user saved, every value
-/// text, those of the nozzle and the filaments as lists. For an X1 Carbon
-/// they go over all of Bambu Studio's ([`X1C_SETTINGS`]).
+/// text, those of the nozzle and the filaments as lists. For a Bambu Lab
+/// printer they go over all the settings of its preset ([`full_settings`]).
 fn project_settings(info: &PrintInfo) -> Result<String, serde_json::Error> {
     let [kinds, colours, ids] = filament_columns(info);
     let machine = &info.machine;
     let n = kinds.len();
-    let mut settings = if machine.model == "Bambu Lab X1 Carbon" {
-        x1c_settings(n)?
-    } else {
-        BTreeMap::new()
+    let preset = machine.preset(info.nozzle_diameter);
+    let mut settings = match &preset {
+        Some(preset) => full_settings(preset, n)?,
+        None => BTreeMap::new(),
     };
+    // A printer with two nozzles keeps what its preset says about them, and
+    // all filaments are on its main one.
+    let two_nozzles = preset.as_ref().is_some_and(|preset| {
+        matches!(preset.config.get("nozzle_diameter"), Some(Value::Array(v)) if v.len() > 1)
+    });
+    let main = machine.main_extruder(info.nozzle_diameter);
     let mut set = |key: &str, value: Value| settings.insert(key.to_owned(), value);
     let d = info.nozzle_diameter.to_string();
-    set("nozzle_diameter", json!([d]));
+    if !two_nozzles {
+        set("nozzle_diameter", json!([d]));
+    }
     if !machine.model.is_empty() {
         set("printer_model", json!(machine.model));
         set(
@@ -551,7 +635,7 @@ fn project_settings(info: &PrintInfo) -> Result<String, serde_json::Error> {
         );
         set("printer_variant", json!(d));
     }
-    if !machine.nozzle_type.is_empty() {
+    if !machine.nozzle_type.is_empty() && !two_nozzles {
         set("nozzle_type", json!([machine.nozzle_type]));
     }
     if let Some(plate) = machine.plate_name() {
@@ -559,7 +643,7 @@ fn project_settings(info: &PrintInfo) -> Result<String, serde_json::Error> {
     }
     // One extruder with the filaments of the AMS, which Bambu Studio marks
     // as single extruder multi material; the map binds every filament to it.
-    set("filament_map", json!(vec!["1"; n]));
+    set("filament_map", json!(vec![&main; n]));
     set("filament_map_mode", json!("Auto For Flush"));
     set("single_extruder_multi_material", json!("1"));
     set("filament_type", json!(kinds));
@@ -567,10 +651,11 @@ fn project_settings(info: &PrintInfo) -> Result<String, serde_json::Error> {
     set("filament_ids", json!(ids));
     // The printer, its one extruder and the filament profiles, as Bambu
     // Studio names them.
+    let suffix = (preset.as_ref()).and_then(|preset| preset.filament.split_once("@BBL "));
     let profiles: Vec<String> = kinds
         .iter()
-        .map(|kind| match (filament_id(kind), machine.profile_suffix()) {
-            (Some(_), Some(suffix)) => format!("Generic {kind} @BBL {suffix}"),
+        .map(|kind| match (filament_id(kind), suffix) {
+            (Some(_), Some((_, suffix))) => format!("Generic {kind} @BBL {suffix}"),
             _ => String::new(),
         })
         .collect();
@@ -581,7 +666,7 @@ fn project_settings(info: &PrintInfo) -> Result<String, serde_json::Error> {
     set("filament_self_index", json!(numbers));
     set("filament_extruder_variant", json!(vec![variant; n]));
     set("filament_nozzle_map", json!(vec!["1"; n]));
-    for (key, value) in [
+    let one_nozzle = [
         ("physical_extruder_map", "0"),
         ("extruder_type", "Direct Drive"),
         ("extruder_variant_list", variant),
@@ -595,10 +680,13 @@ fn project_settings(info: &PrintInfo) -> Result<String, serde_json::Error> {
         ("print_extruder_variant", variant),
         ("printer_extruder_id", "1"),
         ("printer_extruder_variant", variant),
-    ] {
-        set(key, json!([value]));
+    ];
+    if !two_nozzles {
+        for (key, value) in one_nozzle {
+            set(key, json!([value]));
+        }
+        set("master_extruder_id", json!("1"));
     }
-    set("master_extruder_id", json!("1"));
     set("printer_technology", json!("FFF"));
     set("from", json!("project"));
     set("name", json!("project_settings"));
@@ -954,15 +1042,73 @@ mod tests {
             assert_eq!(length("printable_area"), 4);
             assert_eq!(length("machine_max_speed_x"), 4);
         }
-        // Another printer is not given the X1 Carbon's values.
+        // A printer of another maker gets none of this.
         let other = PrintInfo {
             machine: Machine {
-                model: "Bambu Lab A1".to_owned(),
+                model: "Voron 2.4 250".to_owned(),
                 ..Machine::default()
             },
             ..PrintInfo::default()
         };
         assert!(!project_settings(&other).unwrap().contains("printable_area"));
+    }
+
+    #[test]
+    fn every_bambu_printer_gets_all_settings_of_its_preset() {
+        let template: Template = serde_json::from_str(X1C_SETTINGS).unwrap();
+        let presets = slicer_printers::vendor("BBL");
+        assert!(presets.len() >= 64, "{}", presets.len());
+        for preset in presets {
+            let nozzle = preset.text("nozzle_diameter").unwrap().parse().unwrap();
+            let filament = |id| Filament {
+                id,
+                kind: "PLA".to_owned(),
+                colour: "#FF8000".to_owned(),
+                used_m: 1.0,
+                used_g: 3.0,
+            };
+            let info = PrintInfo {
+                nozzle_diameter: nozzle,
+                filaments: (1..=3).map(filament).collect(),
+                machine: Machine {
+                    model: preset.model.clone(),
+                    ..Machine::default()
+                },
+                ..PrintInfo::default()
+            };
+            let name = &preset.name;
+            let settings: BTreeMap<String, Value> =
+                serde_json::from_str(&project_settings(&info).unwrap()).unwrap();
+            for key in template.settings.keys() {
+                assert!(settings.contains_key(key), "{name}: {key}");
+            }
+            for key in template.per_filament.keys() {
+                assert_eq!(settings[key].as_array().unwrap().len(), 3, "{name}: {key}");
+            }
+            // The X1 Carbon the settings were saved for keeps them as saved.
+            if preset.name != TEMPLATE_PRESET {
+                for (key, value) in &settings {
+                    if key.starts_with("filament_")
+                        && !key.starts_with("filament_dev_")
+                        && let Some(values) = value.as_array()
+                    {
+                        assert_eq!(values.len(), 3, "{name}: {key}");
+                    }
+                }
+            }
+            assert_eq!(settings["printer_settings_id"], json!(name), "{name}");
+            assert_eq!(settings["printer_model"], json!(preset.model), "{name}");
+            assert_eq!(
+                settings["printable_area"],
+                json!(preset.config["printable_area"]),
+                "{name}"
+            );
+            assert_eq!(
+                settings["nozzle_diameter"].as_array().unwrap().len(),
+                preset.config["nozzle_diameter"].as_array().unwrap().len(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

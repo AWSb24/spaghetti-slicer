@@ -821,6 +821,19 @@ fn volumetric(ours: &str, text: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// The settings of Orca and Bambu Studio that have one of ours as their
+/// counterpart, as pairs of their name and ours.
+pub fn orca_names() -> impl Iterator<Item = (&'static str, &'static str)> {
+    (MAPPING.iter())
+        .filter(|(.., kind)| {
+            !matches!(
+                kind,
+                Kind::BedArea | Kind::Table | Kind::Choice(_) | Kind::BrimType
+            )
+        })
+        .map(|&(orca, ours, _)| (orca, ours))
+}
+
 /// Reads one Orca profile (printer, material or process) and checks every
 /// taken value against `settings`, which receives them. Values that our
 /// settings reject are reported as skipped. The settings of a project file

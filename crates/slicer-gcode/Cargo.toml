@@ -14,4 +14,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 slicer-core.workspace = true
 slicer-fdm.workspace = true
 slicer-formats.workspace = true
+slicer-printers.workspace = true
+serde_json = "1.0.154"
 slicer-profiles.workspace = true
+
+[dev-dependencies]
+zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
