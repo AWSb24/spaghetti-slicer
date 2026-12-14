@@ -70,14 +70,15 @@ pub(crate) fn obstacle(
 /// all of them, with the layers of the plate, and the skirt goes around it;
 /// every stack prints on it as it would on a raft of its own. With several
 /// extruders one prime tower serves the merged layers (see
-/// [`change_tools`]), and the skirt goes around it too.
+/// [`change_tools`]); the draft shield goes around it, the skirt only where
+/// it would run over it.
 // ponytail: supports of one stack do not stand on the objects of another,
 // they are only cut where those stand. The first layer of another stack
 // counts for the skirt as its objects cut there, without its supports and
 // brim. Diagnostics of the stacks come once for every stack that reports
 // them, and the progress starts over with every stack. Where the plate
 // gets a prime tower and a skirt, the first stack is generated twice, the
-// second time with the skirt around the tower.
+// second time knowing where the tower stands.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate(
     objects: &[Mesh],
@@ -98,7 +99,7 @@ pub(crate) fn generate(
     let label = settings.label_objects || !object_settings.is_empty() || !range_settings.is_empty();
     let rafted = settings.raft_layers > 0;
     let lift = raft::lift(settings);
-    let mut around: Vec<Point> = if settings.skirt_loops > 0 && !rafted {
+    let around: Vec<Point> = if settings.skirt_loops > 0 && !rafted {
         let others: Vec<Mesh> = stacks[1..]
             .iter()
             .flat_map(|stack| &stack.objects)
@@ -130,7 +131,8 @@ pub(crate) fn generate(
     let mut raft_under: Option<RaftUnder> = None;
     for (number, stack) in stacks.iter().enumerate() {
         let start = if number == 0 { &around[..] } else { &[] };
-        let (layers, raft) = plate.stack(number, stack, start, diagnostics)?;
+        let none = Shapes::new();
+        let (layers, raft) = plate.stack(number, stack, start, &none, diagnostics)?;
         if let Some((footprint, tools)) = raft {
             raft_under = Some(match raft_under {
                 Some((under, first)) => (polygon::union(&under, &footprint), first),
@@ -146,13 +148,13 @@ pub(crate) fn generate(
         false => std::mem::take(&mut parts),
     });
     let mut tower = tools.then(|| change_tools(&mut layers, settings)).flatten();
-    // The skirt goes around the tower too, as it would on a plate printed
-    // as one.
+    // The skirt and the draft shield treat the tower as they would on a
+    // plate printed as one.
     if let Some(found) = &tower
         && settings.skirt_loops > 0
     {
-        around.extend(found.footprint.iter().flatten().flatten());
-        let (first, _) = plate.stack(0, &stacks[0], &around, &mut Diagnostics::new())?;
+        let mut unreported = Diagnostics::new();
+        let (first, _) = plate.stack(0, &stacks[0], &around, &found.footprint, &mut unreported)?;
         parts.retain(|(number, _)| *number != 0);
         parts.extend(first.into_iter().map(|layer| (0, layer)));
         layers = merge(parts);
@@ -207,7 +209,7 @@ struct Plate<'a> {
 impl Plate<'_> {
     /// The layers of stack `number` as if its objects stood alone on the
     /// plate, with the skirt (on the first stack only) around the points
-    /// `around` too, its paths cut back where objects of other stacks stand
+    /// `around` too and clear of the prime tower `tower`, its paths cut back where objects of other stacks stand
     /// and numbered like the objects of the plate; with a raft, not lifted
     /// onto it, and where the raft lies under it.
     fn stack(
@@ -215,6 +217,7 @@ impl Plate<'_> {
         number: usize,
         stack: &Stack,
         around: &[Point],
+        tower: &Shapes,
         diagnostics: &mut Diagnostics,
     ) -> Result<(Vec<Layer>, Option<RaftUnder>), FdmError> {
         let (settings, own) = (self.settings, self.own);
@@ -268,6 +271,7 @@ impl Plate<'_> {
         let mut found = Diagnostics::new();
         let mut shared = Shared {
             around: around.to_vec(),
+            tower: tower.clone(),
             raft_lift: self.raft_lift,
             raft: None,
             plan: self.plan,

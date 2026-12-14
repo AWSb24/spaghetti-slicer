@@ -2399,7 +2399,9 @@ mod tests {
             .paths
             .iter()
             .filter(|p| p.kind == PathKind::Skirt);
-        assert!(skirt.flat_map(|p| &p.points).any(|p| p[1] > 190.0));
+        // The skirt goes around the objects, not around the tower.
+        let reach = skirt.flat_map(|p| &p.points).map(|p| p[1]);
+        assert!(reach.fold(f64::MIN, f64::max) < 180.0);
         // Printed one after the other, the second has its own layers.
         let sequential = Settings {
             sequential_print: true,
