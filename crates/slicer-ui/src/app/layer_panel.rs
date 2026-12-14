@@ -31,7 +31,8 @@ impl super::App {
                     || cache.placements != placements
                     || &cache.settings != settings
             });
-            if stale {
+            let pointer_down = ctx.input(|i| i.pointer.any_down());
+            if stale && !pointer_down {
                 let plan = if self.plate.items.is_empty() {
                     Ok(Vec::new())
                 } else {
