@@ -247,8 +247,11 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
             stored_object,
         );
         if let Some(stored_object) = stored_object {
-            item.overrides =
-                imported_values(&stored_object.values, &shared, slicer_fdm::OBJECT_SETTINGS);
+            item.overrides = imported_values(
+                &stored_object.values,
+                &shared,
+                crate::settings_list::object_keys(),
+            );
             skipped_object_settings += stored_object
                 .values
                 .len()
@@ -259,9 +262,13 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
                 .map(|range| HeightRange {
                     from: range.min_z,
                     to: range.max_z,
-                    values: imported_values(&range.values, &shared, slicer_fdm::RANGE_SETTINGS)
-                        .into_iter()
-                        .collect(),
+                    values: imported_values(
+                        &range.values,
+                        &shared,
+                        crate::settings_list::range_keys(),
+                    )
+                    .into_iter()
+                    .collect(),
                 })
                 .collect();
         }
@@ -311,10 +318,13 @@ fn add_orca_volumes(
         if let Some(values) =
             stored.and_then(|settings| settings.modifiers.iter().find(|m| m.id == id))
         {
-            volume.values =
-                imported_values(&values.values, &shared, VolumeKind::Modifier.settings())
-                    .into_iter()
-                    .collect();
+            volume.values = imported_values(
+                &values.values,
+                &shared,
+                crate::settings_list::volume_keys(VolumeKind::Modifier),
+            )
+            .into_iter()
+            .collect();
         }
         item.volumes.push(volume);
     }

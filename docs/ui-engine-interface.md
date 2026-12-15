@@ -767,7 +767,7 @@ the only volume scope for settings is `modifier`.
 | U7 | P1 | Boolean, split and measure tools. | UI-G06 | open |
 | U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 | open |
 | U9 | P2 | Legend: time and filament per layer and per object. | UI-G09 | open |
-| U10 | P2 | `settings_ui.rs`: build the object, range and modifier lists from `setting_entries` instead of `OBJECT_SETTINGS` / `RANGE_SETTINGS`. | UI-G10 | open |
+| U10 | P2 | `settings_ui.rs`: build the object, range and modifier lists from `setting_entries` instead of `OBJECT_SETTINGS` / `RANGE_SETTINGS`. | UI-G10 | **done** (`settings_list::object_keys`, `range_keys`, `volume_keys`) |
 | U11 | P2 | File dialog: add `obj`, `amf` and `svg`. | UI-G11 | **done** |
 
 U1 to U4 were checked with `cargo test -p slicer-ui` (105 passed after U3,

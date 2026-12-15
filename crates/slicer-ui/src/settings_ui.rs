@@ -426,7 +426,7 @@ pub fn process_tabs(
 }
 
 /// The settings one object on the plate may set for itself
-/// ([`slicer_fdm::OBJECT_SETTINGS`]), as rows like those of the process
+/// ([`object_keys`]), as rows like those of the process
 /// tabs: values that differ from the plate's (`plate`) are bold and can be
 /// reset. `overrides` are the object's values now, `editor` keeps what is
 /// typed. Returns the object's new values after a change.
@@ -448,7 +448,7 @@ pub fn object_settings(
         }
     };
     ui.push_id("object_settings", |ui| {
-        for row in &rows_of(&before, plate, slicer_fdm::OBJECT_SETTINGS) {
+        for row in &rows_of(&before, plate, slicer_ui::settings_list::object_keys()) {
             setting_row(ui, row, editor, plate, &mut common, "", true);
         }
     });

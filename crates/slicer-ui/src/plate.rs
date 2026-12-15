@@ -439,7 +439,7 @@ pub struct Item {
     /// Its position, rotation and scale.
     pub placement: Placement,
     /// Settings this model prints with instead of the plate's, by key, as
-    /// text; only keys of [`slicer_fdm::OBJECT_SETTINGS`]. Empty: the
+    /// text; only keys of [`crate::settings_list::object_keys`]. Empty: the
     /// plate's settings.
     pub overrides: BTreeMap<String, String>,
     /// The filament slot that prints the whole object, counted from 0;
@@ -878,7 +878,12 @@ impl Plate {
         let Some(entry) = item.volumes.get(volume) else {
             return Ok(false);
         };
-        check_values(settings, entry.kind.settings(), &values, &entry.name)?;
+        check_values(
+            settings,
+            crate::settings_list::volume_keys(entry.kind),
+            &values,
+            &entry.name,
+        )?;
         if entry.values == values {
             return Ok(false);
         }
@@ -936,7 +941,7 @@ impl Plate {
         }
         check_values(
             settings,
-            slicer_fdm::RANGE_SETTINGS,
+            crate::settings_list::range_keys(),
             &values,
             "height range",
         )?;

@@ -8,6 +8,7 @@
 //! instead, so both always agree.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use slicer_core::{Diagnose, Diagnostic};
 use slicer_profiles::{SETTINGS_INFO, SettingInfo, Settings, SettingsError};
@@ -247,6 +248,45 @@ pub fn rows_of(current: &Settings, base: &Settings, keys: &[&str]) -> Vec<Row> {
         .collect()
 }
 
+/// The keys that may be set for an object, for a height range and in a
+/// modifier, from the engine's table of settings with their scopes
+/// ([`slicer_fdm::setting_entries`]), in the order of [`SETTINGS_INFO`].
+fn scope_keys() -> &'static [Vec<&'static str>; 3] {
+    static KEYS: OnceLock<[Vec<&'static str>; 3]> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let entries = slicer_fdm::setting_entries(&Settings::default());
+        let pick = |scope: fn(&slicer_fdm::Scopes) -> bool| -> Vec<&'static str> {
+            (entries.iter().filter(|entry| scope(&entry.scopes)))
+                .map(|entry| entry.info.key)
+                .collect()
+        };
+        [
+            pick(|scopes| scopes.object),
+            pick(|scopes| scopes.range),
+            pick(|scopes| scopes.modifier),
+        ]
+    })
+}
+
+/// The settings an object on the plate may set for itself.
+pub fn object_keys() -> &'static [&'static str] {
+    &scope_keys()[0]
+}
+
+/// The settings a height range may set.
+pub fn range_keys() -> &'static [&'static str] {
+    &scope_keys()[1]
+}
+
+/// The settings a volume of `kind` carries: those of a modifier, none for
+/// the other kinds.
+pub fn volume_keys(kind: slicer_fdm::project::VolumeKind) -> &'static [&'static str] {
+    match kind {
+        slicer_fdm::project::VolumeKind::Modifier => &scope_keys()[2],
+        _ => &[],
+    }
+}
+
 /// Every setting, in the order of [`SETTINGS_INFO`].
 fn all_rows(current: &Settings, base: &Settings) -> Vec<Row> {
     let values = current.values();
@@ -455,7 +495,7 @@ impl SettingsEditor {
 
 /// The values an object on the plate sets for itself after its settings
 /// went from `before` to `after` in the editor: `overrides` with every key
-/// of [`slicer_fdm::OBJECT_SETTINGS`] that changed set to its new value, or
+/// of [`object_keys`] that changed set to its new value, or
 /// dropped where that is the value of the plate (`plate`). Keys that did
 /// not change stay as they are, also if the plate has the same value now.
 pub fn changed_overrides(
@@ -466,7 +506,7 @@ pub fn changed_overrides(
 ) -> BTreeMap<String, String> {
     let (plate, before, after) = (plate.values(), before.values(), after.values());
     let mut changed = overrides.clone();
-    for key in slicer_fdm::OBJECT_SETTINGS {
+    for key in object_keys() {
         let (Some(old), Some(new)) = (before.get(*key), after.get(*key)) else {
             continue;
         };
@@ -498,6 +538,25 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn the_lists_of_keys_come_from_the_scopes_of_the_engine() {
+        fn sorted(keys: &[&str]) -> Vec<String> {
+            let mut keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
+            keys.sort();
+            keys
+        }
+        assert_eq!(sorted(object_keys()), sorted(slicer_fdm::OBJECT_SETTINGS));
+        assert_eq!(sorted(range_keys()), sorted(slicer_fdm::RANGE_SETTINGS));
+        assert_eq!(
+            sorted(volume_keys(slicer_fdm::project::VolumeKind::Modifier)),
+            sorted(slicer_fdm::MODIFIER_SETTINGS)
+        );
+        assert!(volume_keys(slicer_fdm::project::VolumeKind::Negative).is_empty());
+        // Every key is one that `Settings` knows.
+        let known = Settings::default().values();
+        assert!(object_keys().iter().all(|key| known.contains_key(*key)));
+    }
 
     /// Files, side panel, overrides and list as the window combines them.
     fn current(base: &Settings, common: &CommonSettings, editor: &SettingsEditor) -> Settings {

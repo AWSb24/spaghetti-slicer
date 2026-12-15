@@ -2200,7 +2200,7 @@ impl App {
             self.plate.set_volume_transform(object, volume, transform);
         }
         ui.separator();
-        if kind.settings().is_empty() {
+        if slicer_ui::settings_list::volume_keys(kind).is_empty() {
             ui.label(
                 RichText::new(tr(
                     "Its volume is taken out of the object, or keeps supports away from it.",
@@ -2213,7 +2213,7 @@ impl App {
             if let Some(next) = values_editor(
                 ui,
                 "volume",
-                kind.settings(),
+                slicer_ui::settings_list::volume_keys(kind),
                 &values,
                 &defaults,
                 &mut self.drafts,
@@ -2286,7 +2286,7 @@ impl App {
         let edited = values_editor(
             ui,
             "range",
-            slicer_fdm::RANGE_SETTINGS,
+            slicer_ui::settings_list::range_keys(),
             &values,
             &defaults,
             &mut self.drafts,
