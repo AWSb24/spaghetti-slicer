@@ -226,6 +226,9 @@ fn german(text: &str) -> Option<&'static str> {
         "Join" => "Vereinigen",
         "Keep what they have in common" => "Nur den gemeinsamen Teil behalten",
         "Layer:" => "Schicht:",
+        "Measure: click two points on the models (Esc to stop)" => {
+            "Messen: zwei Punkte auf den Modellen anklicken (Esc beendet)"
+        }
         "Layers" => "Schichten",
         "Object" => "Objekt",
         "Per object" => "Je Objekt",

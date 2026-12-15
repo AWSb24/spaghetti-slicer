@@ -774,3 +774,45 @@ mod tests {
         assert!((top - 2.0).abs() < 1e-4, "{top}");
     }
 }
+
+/// What the measuring tool reports for two points in bed coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measurement {
+    /// The straight distance in millimetres.
+    pub distance: f64,
+    /// The distance along X, Y and Z, from the first point to the second.
+    pub delta: [f64; 3],
+}
+
+/// The distance between two points, and along each axis.
+pub fn measure(a: [f64; 3], b: [f64; 3]) -> Measurement {
+    let delta = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    Measurement {
+        distance: delta.iter().map(|d| d * d).sum::<f64>().sqrt(),
+        delta,
+    }
+}
+
+#[cfg(test)]
+mod measure_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn two_points_give_their_distance_and_offsets() {
+        let m = measure([1.0, 2.0, 3.0], [4.0, 6.0, 3.0]);
+        assert_eq!(m.delta, [3.0, 4.0, 0.0]);
+        assert!((m.distance - 5.0).abs() < 1e-12);
+        assert_eq!(measure([5.0; 3], [5.0; 3]).distance, 0.0);
+    }
+
+    #[test]
+    fn the_ray_of_a_click_lands_on_the_face_of_a_cube() {
+        // The tool measures the points the picking ray hits; on a 10 mm cube
+        // the top face is at 10 mm whatever the XY of the hit.
+        let cube = slicer_core::Mesh::cuboid(10.0, 10.0, 10.0);
+        let hit = cube.ray_hit([1.0, 1.0, 50.0], [0.0, 0.0, -1.0]).unwrap();
+        assert!((50.0 - hit.1 - 10.0).abs() < 1e-9, "{hit:?}");
+    }
+}

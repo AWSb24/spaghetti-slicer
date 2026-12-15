@@ -59,6 +59,9 @@ pub struct Scene<'a> {
     pub moves: Option<usize>,
     /// A click picks a face to lay a model on instead of selecting.
     pub face_mode: bool,
+    /// The measuring tool is on: a click picks a point on a model. The
+    /// points taken so far, in bed coordinates, at most two.
+    pub measure: Option<Vec<[f64; 3]>>,
     /// Show the handles to turn and scale the selected model.
     pub handles: bool,
     /// The volume (an index into `volumes`) to show the arrow for that
@@ -231,6 +234,9 @@ pub enum Event {
     Tilt(usize, usize, f64),
     /// Clicked triangle `.1` of model `.0` to lay the model on.
     Face(usize, usize),
+    /// Picked this point on a model for the measuring tool, in bed
+    /// coordinates.
+    Measure([f64; 3]),
 }
 
 /// State of the 3D view: camera and GPU buffers.
@@ -570,6 +576,7 @@ impl View3d {
             && !shift
             && pickable
             && !scene.face_mode
+            && scene.measure.is_none()
         {
             let origin = ui.input(|i| i.pointer.press_origin());
             if let Some((index, point, _)) = origin.and_then(|pos| hit(camera, pos)) {
@@ -628,6 +635,10 @@ impl View3d {
                 .interact_pointer_pos()
                 .and_then(|pos| hit(camera, pos));
             event = match picked {
+                _ if scene.measure.is_some() && response.clicked() => picked
+                    .map_or(Event::None, |(_, point, _)| {
+                        Event::Measure(point.map(f64::from))
+                    }),
                 Some((index, _, triangle)) if scene.face_mode && response.clicked() => {
                     Event::Face(index, triangle)
                 }
@@ -787,6 +798,32 @@ impl View3d {
             });
             if on_any {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+        }
+        if let Some(points) = &scene.measure {
+            let mark = Color32::from_rgb(255, 200, 60);
+            let screen: Vec<Pos2> = points.iter().filter_map(|&p| project(p)).collect();
+            if let [a, b] = screen[..] {
+                painter.line_segment([a, b], Stroke::new(2.0, mark));
+            }
+            for &at in &screen {
+                painter.circle_filled(at, 5.0, mark);
+                painter.circle_stroke(at, 5.0, Stroke::new(1.5, Color32::BLACK));
+            }
+            if let ([a, b], [pa, pb]) = (&points[..], &screen[..]) {
+                let m = slicer_ui::scene::measure(*a, *b);
+                let text = format!(
+                    "{:.2} mm   X {:+.2}  Y {:+.2}  Z {:+.2}",
+                    m.distance, m.delta[0], m.delta[1], m.delta[2]
+                );
+                let galley =
+                    painter.layout_no_wrap(text, FontId::proportional(13.0), Color32::WHITE);
+                let middle = pa.lerp(*pb, 0.5) + Vec2::new(0.0, -12.0);
+                let label = Align2::CENTER_BOTTOM
+                    .anchor_size(middle, galley.size())
+                    .expand(4.0);
+                painter.rect_filled(label, 3.0, Color32::from_black_alpha(200));
+                painter.galley(label.min + Vec2::splat(4.0), galley, Color32::WHITE);
             }
         }
         if let Some((_, base, tip)) = arrow {

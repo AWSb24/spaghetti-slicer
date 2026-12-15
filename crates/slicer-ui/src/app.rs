@@ -313,6 +313,9 @@ pub struct App {
     face_mode: bool,
     /// The paint tool, while it is chosen.
     paint: Option<PaintState>,
+    /// The measuring tool: the points picked so far (at most two) while it
+    /// is on.
+    measure: Option<Vec<[f64; 3]>>,
     /// The layer-height panel, while it is open.
     layers: Option<LayerPanel>,
     /// The cut dialog, if open.
@@ -391,6 +394,7 @@ impl App {
             wizard: (!setup.done).then(|| Wizard::new(&setup)),
             face_mode: false,
             paint: None,
+            measure: None,
             layers: None,
             cut: None,
             gcode_open: true,
@@ -2627,6 +2631,7 @@ impl App {
                             if lay.clicked() {
                                 self.face_mode = !self.face_mode;
                                 self.paint = None;
+                                self.measure = None;
                             }
                             let paint = ui
                                 .add_enabled_ui(any, |ui| {
@@ -2647,6 +2652,27 @@ impl App {
                                 // The two panels share their place.
                                 self.layers = None;
                                 self.face_mode = false;
+                                self.cut = None;
+                                self.measure = None;
+                            }
+                            let ruler = ui
+                                .add_enabled_ui(any, |ui| {
+                                    icons::button(
+                                        ui,
+                                        Icon::Ruler,
+                                        34.0,
+                                        "Measure: click two points on the models (Esc to stop)",
+                                        self.measure.is_some(),
+                                    )
+                                })
+                                .inner;
+                            if ruler.clicked() {
+                                self.measure = match self.measure {
+                                    Some(_) => None,
+                                    None => Some(Vec::new()),
+                                };
+                                self.face_mode = false;
+                                self.paint = None;
                                 self.cut = None;
                             }
                             let heights = ui
@@ -3370,6 +3396,28 @@ impl App {
         }
     }
 
+    /// Takes a point picked with the measuring tool: the first and the
+    /// second give a distance, a third starts again.
+    fn measure_point(&mut self, point: [f64; 3]) {
+        let Some(points) = &mut self.measure else {
+            return;
+        };
+        if points.len() >= 2 {
+            points.clear();
+        }
+        points.push(point);
+        if let [a, b] = points[..] {
+            let m = slicer_ui::scene::measure(a, b);
+            self.note(
+                Level::Info,
+                format!(
+                    "Distance {:.2} mm (X {:+.2}, Y {:+.2}, Z {:+.2})",
+                    m.distance, m.delta[0], m.delta[1], m.delta[2]
+                ),
+            );
+        }
+    }
+
     /// Joins, subtracts or intersects the selected models (see
     /// [`Plate::combine`]) and says what came of it.
     fn combine_selected(&mut self, how: Combine) {
@@ -3480,7 +3528,9 @@ impl App {
             self.plate.remove_selected_all();
         }
         if pressed(egui::Key::Escape) {
-            if self.cut.is_some() {
+            if self.measure.is_some() {
+                self.measure = None;
+            } else if self.cut.is_some() {
                 self.cut = None;
             } else if self.face_mode {
                 self.face_mode = false;
@@ -3596,7 +3646,11 @@ impl App {
             layer,
             moves: self.moves,
             face_mode: self.face_mode && self.tab == Tab::Plate,
-            handles: self.tab == Tab::Plate && self.cut.is_none() && self.paint.is_none(),
+            measure: self.measure.clone().filter(|_| self.tab == Tab::Plate),
+            handles: self.tab == Tab::Plate
+                && self.cut.is_none()
+                && self.paint.is_none()
+                && self.measure.is_none(),
             lift: chosen.and_then(|chosen| owners.iter().position(|&o| o == chosen)),
             cut: self
                 .cut
@@ -3608,7 +3662,9 @@ impl App {
                 .map(|paint| (paint.brush, self.filament_colours())),
         };
         let (event, response) = self.view3d.show(ui, &scene);
-        if self.face_mode || (self.paint.is_some() && self.tab == Tab::Plate) {
+        if self.face_mode
+            || ((self.paint.is_some() || self.measure.is_some()) && self.tab == Tab::Plate)
+        {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         if self.tab == Tab::Plate && self.plate.selected.is_some() {
@@ -3631,6 +3687,7 @@ impl App {
                 self.reset_drafts(None);
             }
             Event::Face(index, triangle) => self.lay_on_face(index, triangle),
+            Event::Measure(point) => self.measure_point(point),
             Event::Paint(index, triangle, point) => {
                 if let Some(state) = self.paint {
                     // The panel's hints are about the selected object.

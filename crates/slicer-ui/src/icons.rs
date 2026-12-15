@@ -64,6 +64,8 @@ pub enum Icon {
     Brush,
     /// Layer heights: bars of different lengths in a frame.
     Layers,
+    /// Measure a distance: a ruler.
+    Ruler,
 }
 
 /// Draws `icon` into `rect` in `color`.
@@ -310,6 +312,17 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.2, 0.55), (0.65, 0.55)]);
             line(&[(0.2, 0.35), (0.5, 0.35)]);
             line(&[(0.2, 0.2), (0.75, 0.2)]);
+        }
+        Icon::Ruler => {
+            // A slanted ruler with ticks along one edge.
+            closed(&[(0.08, 0.7), (0.7, 0.08), (0.92, 0.3), (0.3, 0.92)]);
+            for k in 1..5 {
+                let t = k as f32 / 5.0;
+                let (x, y) = (0.08 + 0.62 * t, 0.7 - 0.62 * t);
+                let long = if k % 2 == 1 { 0.16 } else { 0.1 };
+                let reach = long * std::f32::consts::FRAC_1_SQRT_2;
+                line(&[(x, y), (x + reach, y + reach)]);
+            }
         }
         Icon::Mirror => {
             closed(&[(0.08, 0.82), (0.4, 0.82), (0.4, 0.22)]);
