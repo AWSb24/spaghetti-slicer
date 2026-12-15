@@ -1,16 +1,24 @@
 # Vergleich mit OrcaSlicer und Bambu Studio
 
-Stand 12.12.2026, Spaghetti Slicer auf `main` (Commit ebcaefd).
+Stand 12.12.2026, Spaghetti Slicer auf `main` (Commit `714f360`). Die
+Einstellungszahlen unten wurden zuletzt bei Commit `ebcaefd` erhoben;
+`docs/settings.md` listet inzwischen 251 Einstellungen.
+
+**Abgrenzung.** Diese Datei vergleicht Einstellungen und Slicer-Verhalten. Die
+Oberfläche und der Arbeitsablauf stehen in
+[ui-vergleich-orca-bambu.md](ui-vergleich-orca-bambu.md), die von der
+Oberfläche benötigte Kern-Schnittstelle in
+[ui-engine-interface.md](ui-engine-interface.md).
 
 **Quellen.**
 - Die Einstellungstabellen von OrcaSlicer (`OrcaSlicer/OrcaSlicer`, Zweig `main`, `src/libslic3r/PrintConfig.cpp`) und Bambu Studio (`bambulab/BambuStudio`, Zweig `master`, ebenfalls `PrintConfig.cpp`), beide AGPL-3.0.
 - Orcas Seitenaufbau aus `src/slic3r/GUI/Tab.cpp`.
 - Ein Bambu-Studio-2.08-Projekt mit allen 582 Projekteinstellungen.
-- Unsere Seite: `docs/settings.md` (203 Einstellungen), der Orca-Import `crates/slicer-profiles/src/orca.rs` und der Code.
+- Unsere Seite: `docs/settings.md` (251 Einstellungen am aktuellen Stand), der Orca-Import `crates/slicer-profiles/src/orca.rs` und der Code.
 
 **Zahlen.**
 - Orca kennt 1029 Optionen, Bambu Studio 795.
-- Orcas Oberfläche zeigt für FDM 618 davon; zu 155 gibt es bei uns ein Gegenstück, gleich benannt oder umbenannt.
+- Orcas Oberfläche zeigt für FDM 618 davon; zu 155 gab es beim Stand `ebcaefd` ein Gegenstück, gleich benannt oder umbenannt. Die aktuelle Zuordnung steht in der UI-Datei.
 - Nicht mitgezählt sind die SLA-Seiten, Profilabhängigkeiten, Notizen und Plugin-Seiten.
 
 ## A. Falsch oder anders umgesetzt

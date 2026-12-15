@@ -414,7 +414,7 @@ UPDATE_GOLDEN=1 cargo test -p slicer-cli --test corpus golden
 
 ## Comparison with Orca Slicer
 
-Slicing time, memory and results for five models next to Orca Slicer, with method and findings, are in [docs/benchmarks.md](docs/benchmarks.md).
+Slicing time, memory and results for five models next to Orca Slicer, with method and findings, are in [docs/benchmarks.md](docs/benchmarks.md). Settings and slicer behaviour are compared in [docs/vergleich-orca-bambu.md](docs/vergleich-orca-bambu.md); the UI and workflow delta, with acceptance criteria, is in [docs/ui-vergleich-orca-bambu.md](docs/ui-vergleich-orca-bambu.md).
 
 ## Fuzzing
 
@@ -434,6 +434,8 @@ The programs are not signed. Windows SmartScreen asks before the first start ("M
 
 - Product requirements: [PRD.md](PRD.md) (German)
 - Ticket breakdown for phase 0–1: [TICKETS.md](TICKETS.md) (German)
+- Interface from the desktop UI to the slicer engine:
+  [docs/ui-engine-interface.md](docs/ui-engine-interface.md)
 - Design and dependency decisions: [docs/decisions](docs/decisions) (German)
 
 ## Workspace
