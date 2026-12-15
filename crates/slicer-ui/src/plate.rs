@@ -701,6 +701,17 @@ fn unique_name<'a>(taken: impl IntoIterator<Item = &'a str>, name: &str) -> Stri
         .unwrap_or_else(|| name.to_owned())
 }
 
+/// How [`Plate::combine`] joins the selected models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Combine {
+    /// All of them as one body.
+    Union,
+    /// The first one, with the others taken out of it.
+    Subtract,
+    /// What all of them have in common.
+    Intersect,
+}
+
 /// The models on the build plate and which are selected.
 #[derive(Debug, Clone, Default)]
 pub struct Plate {
@@ -995,6 +1006,131 @@ impl Plate {
         }
         self.clear_selection();
         self.serial += 1;
+    }
+
+    /// The model `index` as one mesh in bed coordinates: its parts together
+    /// as printed, turned, scaled and moved to where it stands.
+    fn bed_mesh(&self, index: usize) -> Option<Mesh> {
+        let item = self.items.get(index)?;
+        Some(placed_mesh(&item.model, &item.placement))
+    }
+
+    /// An item for `mesh`, a mesh in bed coordinates: the model stands
+    /// where the mesh is, without turn or scale, and takes over the
+    /// settings and filament of `from`. Returns `None` for a mesh with no
+    /// triangles.
+    fn item_at(name: String, mesh: &Mesh, from: &Item) -> Option<Item> {
+        let (lo, hi) = mesh.bounds()?;
+        let model = Model::from_mesh(name, mesh.clone()).ok()?;
+        let at = Placement {
+            center: [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0],
+            rotation_deg: 0.0,
+            scale: 1.0,
+        };
+        let mut item = Item::new(model, at);
+        item.overrides = from.overrides.clone();
+        item.extruder = from.extruder;
+        Some(item)
+    }
+
+    /// Joins the selected models as `how` says, in the order of the plate:
+    /// the first one is what the others are added to, taken from or
+    /// intersected with. The result replaces the first model, keeps its
+    /// settings and filament, loses parts and volumes of the models it is
+    /// made of, and is selected; the others leave the plate. Returns the
+    /// number of triangles of the result, or why nothing was done.
+    pub fn combine(&mut self, how: Combine) -> Result<usize, Diagnostic> {
+        let indices = self.selected_indices();
+        let [first, others @ ..] = indices.as_slice() else {
+            return Err(Diagnostic::error(
+                "ui.combine_needs_two",
+                "select two or more models first",
+            ));
+        };
+        if others.is_empty() {
+            return Err(Diagnostic::error(
+                "ui.combine_needs_two",
+                "select two or more models first",
+            ));
+        }
+        let mut mesh = self
+            .bed_mesh(*first)
+            .ok_or_else(|| Diagnostic::error("ui.empty_model", "the model contains no geometry"))?;
+        for &index in others {
+            let other = self.bed_mesh(index).ok_or_else(|| {
+                Diagnostic::error("ui.empty_model", "the model contains no geometry")
+            })?;
+            mesh = match how {
+                Combine::Union => mesh.union(&other)?,
+                Combine::Subtract => mesh.difference(&other)?,
+                Combine::Intersect => mesh.intersection(&other)?,
+            };
+            if mesh.triangles.is_empty() {
+                return Err(Diagnostic::error(
+                    "ui.empty_result",
+                    "nothing is left of the models after this operation",
+                ));
+            }
+        }
+        let triangles = mesh.triangles.len();
+        let base = &self.items[*first];
+        let name = match how {
+            Combine::Union => format!("{} (joined)", base.model.name),
+            Combine::Subtract => format!("{} (cut)", base.model.name),
+            Combine::Intersect => format!("{} (common)", base.model.name),
+        };
+        let item = Self::item_at(name, &mesh, base)
+            .ok_or_else(|| Diagnostic::error("ui.empty_model", "the model contains no geometry"))?;
+        self.items[*first] = item;
+        let remove: Vec<usize> = others.to_vec();
+        self.remove_indices(remove);
+        self.select_only(*first);
+        self.serial += 1;
+        Ok(triangles)
+    }
+
+    /// Splits the selected model into the pieces that are not connected, as
+    /// separate models where they stand. The first piece takes the
+    /// model's place, the others are added at the end; every piece keeps
+    /// the settings and filament and loses parts and volumes. The first
+    /// piece is selected. Returns the number of pieces, or why nothing was
+    /// done.
+    pub fn split_selected(&mut self) -> Result<usize, Diagnostic> {
+        let index = self
+            .selected
+            .filter(|&i| i < self.items.len())
+            .ok_or_else(|| Diagnostic::error("ui.split_needs_one", "select a model first"))?;
+        let mesh = self
+            .bed_mesh(index)
+            .ok_or_else(|| Diagnostic::error("ui.empty_model", "the model contains no geometry"))?;
+        let pieces = mesh.split_connected();
+        if pieces.len() < 2 {
+            return Err(Diagnostic::warning(
+                "ui.nothing_to_split",
+                "the model is one connected piece",
+            ));
+        }
+        let base = self.items[index].clone();
+        let mut items: Vec<Item> = Vec::new();
+        for (number, piece) in pieces.iter().enumerate() {
+            let name = format!("{} ({})", base.model.name, number + 1);
+            if let Some(item) = Self::item_at(name, piece, &base) {
+                items.push(item);
+            }
+        }
+        let count = items.len();
+        let mut items = items.into_iter();
+        let Some(first) = items.next() else {
+            return Err(Diagnostic::error(
+                "ui.empty_model",
+                "the model contains no geometry",
+            ));
+        };
+        self.items[index] = first;
+        self.items.extend(items);
+        self.select_only(index);
+        self.serial += 1;
+        Ok(count)
     }
 
     /// Puts `model` in place of the model at `index` (for example turned
@@ -1512,6 +1648,82 @@ mod tests {
         // Somewhere off the origin, as models in files often are.
         mesh.translate([37.0, -12.0, 5.0]);
         Model::from_mesh("cube", mesh).unwrap()
+    }
+
+    /// Two 10 mm cubes, the second moved by `dx` millimetres in X, on a
+    /// plate with both selected.
+    fn two_cubes(dx: f64) -> Plate {
+        let settings = Settings::default();
+        let mut plate = Plate::default();
+        plate.add(cube_model(10.0, 10.0, 10.0), &settings);
+        plate.add(cube_model(10.0, 10.0, 10.0), &settings);
+        plate.items[1].placement.center[0] = plate.items[0].placement.center[0] + dx;
+        plate.select_all();
+        plate
+    }
+
+    fn placed_volume(plate: &Plate, index: usize) -> f64 {
+        let item = &plate.items[index];
+        placed_mesh(&item.model, &item.placement).volume()
+    }
+
+    #[test]
+    fn overlapping_models_can_be_joined_cut_and_intersected() {
+        // Cubes of 1000 mm³ overlapping by 5 mm in X: 500 mm³ in common.
+        let mut plate = two_cubes(5.0);
+        plate.combine(Combine::Union).unwrap();
+        assert_eq!(plate.items.len(), 1);
+        assert!((placed_volume(&plate, 0) - 1500.0).abs() < 1.0);
+        assert_eq!(plate.selected_indices(), vec![0]);
+
+        let mut plate = two_cubes(5.0);
+        plate.combine(Combine::Subtract).unwrap();
+        assert_eq!(plate.items.len(), 1);
+        assert!((placed_volume(&plate, 0) - 500.0).abs() < 1.0);
+
+        let mut plate = two_cubes(5.0);
+        plate.combine(Combine::Intersect).unwrap();
+        assert!((placed_volume(&plate, 0) - 500.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn combining_needs_two_models_and_a_result() {
+        let settings = Settings::default();
+        let mut plate = Plate::default();
+        plate.add(cube_model(10.0, 10.0, 10.0), &settings);
+        assert_eq!(
+            plate.combine(Combine::Union).unwrap_err().code,
+            "ui.combine_needs_two"
+        );
+        // Apart from each other nothing is in common.
+        let mut apart = two_cubes(30.0);
+        let error = apart.combine(Combine::Intersect).unwrap_err();
+        assert_eq!(error.code, "ui.empty_result");
+        // The plate is as it was.
+        assert_eq!(apart.items.len(), 2);
+    }
+
+    #[test]
+    fn a_model_of_two_pieces_splits_into_two_models() {
+        let settings = Settings::default();
+        let mut plate = Plate::default();
+        let mut mesh = Mesh::cuboid(10.0, 10.0, 10.0);
+        let mut second = Mesh::cuboid(6.0, 6.0, 6.0);
+        second.translate([30.0, 0.0, 0.0]);
+        mesh.merge(&second);
+        plate.add(Model::from_mesh("pair", mesh).unwrap(), &settings);
+        let before = placed_volume(&plate, 0);
+        assert_eq!(plate.split_selected().unwrap(), 2);
+        assert_eq!(plate.items.len(), 2);
+        let sum = placed_volume(&plate, 0) + placed_volume(&plate, 1);
+        assert!((sum - before).abs() < 1e-6, "{sum} {before}");
+        // One piece cannot be split.
+        let mut single = Plate::default();
+        single.add(cube_model(10.0, 10.0, 10.0), &settings);
+        assert_eq!(
+            single.split_selected().unwrap_err().code,
+            "ui.nothing_to_split"
+        );
     }
 
     #[test]

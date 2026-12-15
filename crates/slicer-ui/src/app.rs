@@ -26,8 +26,8 @@ use slicer_ui::job::{
 };
 use slicer_ui::paint::stroke;
 use slicer_ui::plate::{
-    Cut, HeightRange, Item, MODEL_EXTENSIONS, MeshTransform, Placement, Plate, SCALE_RANGE,
-    VolumeKind, bed_center, check_placement, face_normal, load_model, load_volume,
+    Combine, Cut, HeightRange, Item, MODEL_EXTENSIONS, MeshTransform, Placement, Plate,
+    SCALE_RANGE, VolumeKind, bed_center, check_placement, face_normal, load_model, load_volume,
 };
 use slicer_ui::plates::{self, Plates};
 use slicer_ui::profiles::{
@@ -3347,6 +3347,47 @@ impl App {
         if ui.button(tr("Cut…")).clicked() {
             self.open_cut();
             ui.close();
+        }
+        ui.separator();
+        let several = self.plate.selected_indices().len() >= 2;
+        ui.add_enabled_ui(several, |ui| {
+            ui.menu_button(tr("Combine"), |ui| {
+                for (how, label) in [
+                    (Combine::Union, "Join"),
+                    (Combine::Subtract, "Subtract the others from the first"),
+                    (Combine::Intersect, "Keep what they have in common"),
+                ] {
+                    if ui.button(tr(label)).clicked() {
+                        self.combine_selected(how);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if ui.button(tr("Split into pieces")).clicked() {
+            self.split_selected();
+            ui.close();
+        }
+    }
+
+    /// Joins, subtracts or intersects the selected models (see
+    /// [`Plate::combine`]) and says what came of it.
+    fn combine_selected(&mut self, how: Combine) {
+        match self.plate.combine(how) {
+            Ok(triangles) => self.note(
+                Level::Info,
+                format!("Combined the models ({triangles} triangles)"),
+            ),
+            Err(error) => self.note(Level::Error, error.message),
+        }
+    }
+
+    /// Splits the selected model into its unconnected pieces (see
+    /// [`Plate::split_selected`]) and says what came of it.
+    fn split_selected(&mut self) {
+        match self.plate.split_selected() {
+            Ok(pieces) => self.note(Level::Info, format!("Split into {pieces} models")),
+            Err(error) => self.note(Level::Warning, error.message),
         }
     }
 
