@@ -16,12 +16,13 @@ use layer_panel::LayerPanel;
 use paint_panel::PaintState;
 use slicer_core::{Diagnostic, Dowels, Mesh, Severity};
 use slicer_fdm::PathKind;
+use slicer_gcode::Usage;
 use slicer_profiles::Settings;
 use slicer_ui::camera::CameraView;
 use slicer_ui::filaments;
 use slicer_ui::job::{
     CheckJob, SliceJob, SliceRequest, SliceResult, encode_output, format_duration,
-    with_output_extension,
+    object_usage_rows, with_output_extension,
 };
 use slicer_ui::paint::stroke;
 use slicer_ui::plate::{
@@ -2961,6 +2962,14 @@ impl App {
             sliced.result.map.as_ref(),
         );
         let current = self.slice_is_current();
+        let layer_usage = stats.layer_stats.get(self.layer);
+        let names: Vec<String> = self
+            .plate
+            .items
+            .iter()
+            .map(|item| item.model.name.clone())
+            .collect();
+        let object_rows = object_usage_rows(&stats.objects, &names, tr("Skirt, supports, tower"));
         let mut toggled = None;
         let mut color_by = self.color_by;
         egui::Area::new(egui::Id::unique("legend"))
@@ -3061,6 +3070,8 @@ impl App {
                                 ui.label(format_duration(stats.print_time_s));
                                 ui.end_row();
                             });
+                        legend_layer_usage(ui, self.layer, layer_usage);
+                        legend_object_usage(ui, &object_rows);
                         if !current {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
@@ -3659,6 +3670,67 @@ fn volume_color(kind: VolumeKind, selected: bool) -> [u8; 3] {
 }
 
 /// A colour bar from `lo` to `hi` with its ends and middle labelled.
+/// Shows time and filament usage for the currently shown layer.
+fn legend_layer_usage(ui: &mut egui::Ui, layer: usize, usage: Option<&Usage>) {
+    let Some(u) = usage else { return };
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr("Shown layer")).strong());
+    egui::Grid::new("legend_layer")
+        .num_columns(2)
+        .spacing([12.0, 2.0])
+        .show(ui, |ui| {
+            ui.label(tr("Layer:"));
+            ui.label((layer + 1).to_string());
+            ui.end_row();
+            ui.label(tr("Time:"));
+            ui.label(format_duration(u.print_time_s));
+            ui.end_row();
+            ui.label(tr("Filament:"));
+            ui.label(format!(
+                "{:.2} m   {:.2} g",
+                u.filament_length_mm / 1000.0,
+                u.filament_weight_g
+            ));
+            ui.end_row();
+        });
+}
+
+/// Shows per-object time and filament usage when more than one object exists.
+fn legend_object_usage(ui: &mut egui::Ui, rows: &[(String, Usage)]) {
+    if rows.len() < 2 {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr("Per object")).strong());
+    ui.separator();
+    egui::Grid::new("legend_objects")
+        .num_columns(3)
+        .spacing([12.0, 2.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new(tr("Object")).strong());
+            ui.label(RichText::new(tr("Time")).strong());
+            ui.label(RichText::new(tr("Filament")).strong());
+            ui.end_row();
+            for (name, u) in rows {
+                let short = if name.chars().count() > 24 {
+                    let mut s: String = name.chars().take(24).collect();
+                    s.push('…');
+                    s
+                } else {
+                    name.clone()
+                };
+                ui.label(short).on_hover_text(name);
+                ui.label(format_duration(u.print_time_s));
+                ui.label(format!(
+                    "{:.2} m  {:.2} g",
+                    u.filament_length_mm / 1000.0,
+                    u.filament_weight_g
+                ));
+                ui.end_row();
+            }
+        });
+}
+
 fn color_scale(ui: &mut egui::Ui, lo: f64, hi: f64, unit: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(240.0, 14.0), Sense::hover());
     let steps = 48;

@@ -766,7 +766,7 @@ the only volume scope for settings is `modifier`.
 | U6 | P1 | Draw `plan_layers` as a layer-height view; editing waits for F5. | UI-G05 | open |
 | U7 | P1 | Boolean, split and measure tools. | UI-G06 | open |
 | U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 | open |
-| U9 | P2 | Legend: time and filament per layer and per object. | UI-G09 | open |
+| U9 | P2 | Legend: time and filament per layer and per object. | UI-G09 | **done** (legend: shown layer and per-object table) |
 | U10 | P2 | `settings_ui.rs`: build the object, range and modifier lists from `setting_entries` instead of `OBJECT_SETTINGS` / `RANGE_SETTINGS`. | UI-G10 | **done** (`settings_list::object_keys`, `range_keys`, `volume_keys`) |
 | U11 | P2 | File dialog: add `obj`, `amf` and `svg`. | UI-G11 | **done** |
 

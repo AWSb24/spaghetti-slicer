@@ -12,7 +12,7 @@ use web_time::Instant;
 
 use slicer_core::{Diagnose, Diagnostic, Diagnostics, Mesh};
 use slicer_fdm::{Progress, Step, Toolpaths};
-use slicer_gcode::{GcodeMap, Output};
+use slicer_gcode::{GcodeMap, ObjectUsage, Output, Usage};
 use slicer_profiles::Settings;
 
 use crate::plate::{PlateOwnSettings, toolpath_bounds};
@@ -368,6 +368,30 @@ pub fn format_duration(seconds: f64) -> String {
     )
 }
 
+/// The rows of the legend's per-object table: the name of every object
+/// that has a share of the print (`names[i]` for object `i`, "Object n"
+/// where there is none), and what belongs to no object (skirt, brim,
+/// supports, prime tower) as `other`.
+pub fn object_usage_rows(
+    objects: &[ObjectUsage],
+    names: &[String],
+    other: &str,
+) -> Vec<(String, Usage)> {
+    objects
+        .iter()
+        .map(|entry| {
+            let name = match entry.object {
+                Some(index) => names
+                    .get(index as usize)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Object {}", index + 1)),
+                None => other.to_owned(),
+            };
+            (name, entry.usage)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -387,6 +411,34 @@ mod tests {
             settings: Settings::default(),
             own: PlateOwnSettings::default(),
         }
+    }
+
+    #[test]
+    fn legend_rows_name_the_objects_and_the_rest() {
+        let usage = |seconds: f64| Usage {
+            print_time_s: seconds,
+            filament_length_mm: seconds * 10.0,
+            filament_weight_g: seconds / 10.0,
+        };
+        let objects = [
+            ObjectUsage {
+                object: Some(1),
+                usage: usage(60.0),
+            },
+            ObjectUsage {
+                object: Some(3),
+                usage: usage(30.0),
+            },
+            ObjectUsage {
+                object: None,
+                usage: usage(5.0),
+            },
+        ];
+        let names = vec!["Cube".to_owned(), "Benchy".to_owned()];
+        let rows = object_usage_rows(&objects, &names, "Other");
+        let named: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(named, ["Benchy", "Object 4", "Other"]);
+        assert_eq!(rows[0].1.print_time_s, 60.0);
     }
 
     #[test]
