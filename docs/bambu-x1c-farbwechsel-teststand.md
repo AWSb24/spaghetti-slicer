@@ -37,7 +37,7 @@ nie committet werden.
 | 18 | `bambu-test-18-plus-filament-and-hardware.gcode.3mf` | Test 17, dazu die übrigen Schlüssel zu Filament, Düse, Extruder und Maschine | nicht nötig, da Test 19 geht |
 | 19 | `bambu-test-19-full-settings-two-colours.gcode.3mf` | **Writer mit vollem Schlüsselsatz**; `project_settings.config` inhaltlich gleich Test 13 | per SD-Karte am 15.12.: **Anzeige richtig, Farbwechsel korrekt, Skirt nur um das Druckobjekt** |
 | 20 | `bambu-test-20-full-settings-one-colour.gcode.3mf` | wie Test 19, einfarbiger Würfel | per SD-Karte am 15.12.: **erfolgreich** |
-| 21 | `bambu-test-21-benchy-two-colours-slots-1-4.gcode.3mf` | **3DBenchy mit Farbwechsel** bei Z 20 mm (Slot 1, dann Slot 4), ohne Stützen: prüft Überhänge (Bug, Heck) und Bridges (Türen, Fenster, Dach). Eingabe `benchy-two-colours-slots-1-4.3mf`; Druckzeit etwa 45 min | **noch offen** |
+| 21 | `bambu-test-21-benchy-two-colours-slots-1-4.gcode.3mf` | **3DBenchy mit Farbwechsel** bei Z 20 mm (Slot 1, dann Slot 4), ohne Stützen: prüft Überhänge (Bug, Heck) und Bridges (Türen, Fenster, Dach). Eingabe `benchy-two-colours-slots-1-4.3mf`; Druckzeit etwa 45 min | **erfolgreich** (SD-Karte, X1C) |
 
 Die MD5 des G-Codes ist in Test 4, 5 und 9 bis 18 identisch: `AE1E20AF035D2F5FE36C7D31311AC243`.
 
