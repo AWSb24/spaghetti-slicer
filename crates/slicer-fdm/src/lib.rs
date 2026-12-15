@@ -974,6 +974,9 @@ pub(crate) struct Shared {
     /// Points the skirt goes around too: the first layers of the objects
     /// of the other stacks.
     pub(crate) around: Vec<Point>,
+    /// The prime tower of the merged stacks: the draft shield goes around
+    /// it, the skirt only where it would run over it.
+    pub(crate) tower: Shapes,
     /// With a raft laid once under all stacks, how much higher the model
     /// goes on it ([`raft::lift`] with the layers of the plate): the
     /// layers of the model are then neither lifted nor given a raft here.
@@ -1807,16 +1810,24 @@ fn generate_together(
         0 => Shapes::new(),
         _ => raft::footprint(&first, raft_settings),
     };
-    // The skirt and the draft shield go around the prime tower too, and a
-    // draft shield on a raft around the raft (whose lowest layer prints the
-    // skirt around it instead of the model's first layer).
+    // The draft shield goes around the prime tower too; the skirt only
+    // around the objects and their supports, unless it would run over the
+    // tower. On a raft the raft's lowest layer prints the skirt around it
+    // instead of the model's first layer.
+    let tower_area = (tower.as_ref().map(|tower| &tower.footprint))
+        .or(Some(&shared.tower).filter(|area| !area.is_empty()));
     let skirt_base = if !raft_footprint.is_empty() {
         Some((&raft_footprint, None, skirt.around.clone()))
-    } else if let Some(tower) = &tower {
+    } else if let Some(area) = tower_area {
         let mut around = skirt.around.clone();
-        around.extend(tower.footprint.iter().flatten().flatten());
         let support = supports.first().map(|(area, _)| area);
-        Some((&slices[0], support.filter(|area| !area.is_empty()), around))
+        let support = support.filter(|area| !area.is_empty());
+        let first_layer = widened(settings, 0, first_width);
+        if settings.draft_shield || skirt_crosses(&slices[0], support, &around, area, &first_layer)
+        {
+            around.extend(area.iter().flatten().flatten());
+        }
+        Some((&slices[0], support, around))
     } else {
         None
     };
@@ -5714,8 +5725,64 @@ impl Skirt {
     }
 }
 
-/// Skirt and, with `brim`, brim: the skirt around the convex hull of
-/// `slice`, `support` and the points `around`.
+/// The loops of the skirt around the convex hull of `slice`, `support` and
+/// the points `around`, the outermost first.
+fn skirt_loops(
+    slice: &Shapes,
+    support: Option<&Shapes>,
+    around: &[Point],
+    settings: &Settings,
+) -> Vec<Vec<Vec<Point>>> {
+    let width = settings.line_width;
+    // Outside an outer brim and the gap to it.
+    let brim = match settings.brim_type {
+        BrimType::Inner => 0.0,
+        BrimType::Outer | BrimType::Ears | BrimType::OuterAndInner => {
+            (settings.brim_width / width).round() * width + settings.brim_object_gap
+        }
+    };
+    let start = brim + settings.skirt_distance;
+    // The skirt goes around the convex hull of everything on the first
+    // layer, supports included. Following a detailed outline at a distance
+    // of millimetres is very slow to compute (14 s for an outline of 5000
+    // points). Holes do not matter to the hull.
+    let points: Vec<Point> = slice
+        .iter()
+        .chain(support.into_iter().flatten())
+        .flatten()
+        .flatten()
+        .chain(around)
+        .copied()
+        .collect();
+    let hull: Shapes = vec![vec![polygon::convex_hull(&points)]];
+    (0..settings.skirt_loops as usize)
+        .rev()
+        .map(|k| outer_contours(&polygon::offset(&hull, start + (0.5 + k as f64) * width)))
+        .collect()
+}
+
+/// Whether a line of the skirt would be printed over `area`.
+fn skirt_crosses(
+    slice: &Shapes,
+    support: Option<&Shapes>,
+    around: &[Point],
+    area: &Shapes,
+    settings: &Settings,
+) -> bool {
+    let lines: Vec<Vec<Point>> = skirt_loops(slice, support, around, settings)
+        .into_iter()
+        .flatten()
+        .map(|mut line| {
+            line.extend(line.first().copied());
+            line
+        })
+        .collect();
+    let reached = polygon::offset(area, 0.5 * settings.line_width);
+    !polygon::clip_polylines(&reached, &lines).is_empty()
+}
+
+/// Skirt and, with `brim`, brim, around `slice`; the skirt also around
+/// `support` and the points `around` (see [`skirt_loops`]).
 fn adhesion_work(
     slice: &Shapes,
     support: Option<&Shapes>,
@@ -5737,29 +5804,11 @@ fn adhesion_work(
         BrimType::OuterAndInner => (true, true),
     };
 
-    let (outside, gap) = match outer {
-        true => (brim_loops as f64, settings.brim_object_gap),
-        false => (0.0, 0.0),
+    let gap = match outer {
+        true => settings.brim_object_gap,
+        false => 0.0,
     };
-    let skirt_start = outside * width + gap + settings.skirt_distance;
-    // The skirt goes around the convex hull of everything on the first
-    // layer, supports included. Following a detailed outline at a distance
-    // of millimetres is very slow to compute (14 s for an outline of 5000
-    // points).
-    let points: Vec<Point> = outlines
-        .iter()
-        .chain(support.into_iter().flatten())
-        .flatten()
-        .flatten()
-        .chain(around)
-        .copied()
-        .collect();
-    let hull: Shapes = vec![vec![polygon::convex_hull(&points)]];
-    for k in (0..settings.skirt_loops as usize).rev() {
-        let loops = outer_contours(&polygon::offset(
-            &hull,
-            skirt_start + (0.5 + k as f64) * width,
-        ));
+    for loops in skirt_loops(slice, support, around, settings) {
         work.push(Work::Loops(
             loops,
             PathKind::Skirt,
@@ -12009,7 +12058,7 @@ mod tests {
     }
 
     #[test]
-    fn skirt_and_draft_shield_go_around_the_prime_tower() {
+    fn the_skirt_keeps_to_the_objects_and_the_draft_shield_goes_around_the_tower() {
         // Cubes at X 95..125, the tower 15 mm wide at X and Y 190.
         let mut settings = Settings {
             extruder_count: 2,
@@ -12017,12 +12066,14 @@ mod tests {
             ..Settings::default()
         };
         let outside = 197.5 + settings.skirt_distance;
-        let reach = skirt_reach(&generate(&two_cubes(10.0, 2.0), &settings).unwrap());
+        let reach_of =
+            |settings: &Settings| skirt_reach(&generate(&two_cubes(10.0, 2.0), settings).unwrap());
+        let reach = reach_of(&settings);
         let (x, y) = reach[0].unwrap();
-        assert!(x > outside && y > outside, "{x} {y}");
+        assert!(x < 135.0 && y < 125.0, "{x} {y}");
         assert_eq!(reach[0], reach[1]);
         assert!(reach[2..].iter().all(Option::is_none));
-        // Without a tool change there is no tower to go around.
+        // A tool change changes nothing about the skirt.
         let cube = Mesh::cuboid(10.0, 10.0, 2.0);
         let single = skirt_reach(&generate(&cube, &settings).unwrap());
         let one = Settings {
@@ -12030,13 +12081,23 @@ mod tests {
             ..settings.clone()
         };
         assert_eq!(single, skirt_reach(&generate(&cube, &one).unwrap()));
-        // A draft shield goes around it up to the top.
+        // Where it would run over the tower, it goes around it.
+        let close = reach_of(&Settings {
+            prime_tower_x: 134.0,
+            prime_tower_y: 110.0,
+            ..settings.clone()
+        });
+        let (x, _) = close[0].unwrap();
+        assert!(x > 141.5 + settings.skirt_distance, "{x}");
+        // A draft shield goes around the tower up to the top.
         settings.draft_shield = true;
-        let shield = skirt_reach(&generate(&two_cubes(10.0, 2.0), &settings).unwrap());
-        assert!(shield.iter().all(|r| *r == reach[0]), "{shield:?}");
+        let shield = reach_of(&settings);
+        let (x, y) = shield[0].unwrap();
+        assert!(x > outside && y > outside, "{x} {y}");
+        assert!(shield.iter().all(|r| *r == shield[0]), "{shield:?}");
         // On a raft, which lies under the tower too, around the raft.
         settings.raft_layers = 2;
-        let rafted = skirt_reach(&generate(&two_cubes(10.0, 2.0), &settings).unwrap());
+        let rafted = reach_of(&settings);
         let (x, _) = rafted[0].unwrap();
         assert!(x > outside + settings.raft_expansion, "{x}");
         assert!(rafted.iter().all(|r| *r == rafted[0]), "{rafted:?}");
