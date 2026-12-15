@@ -1004,28 +1004,80 @@ impl App {
         }
     }
 
-    /// A section head of the side panel: icon and title on a lighter strip
-    /// across the panel.
-    fn section_head(ui: &mut egui::Ui, icon: Icon, title: &str) {
+    /// A collapsible section head of the side panel: icon and title on a
+    /// lighter strip across the panel, with a chevron at the right edge.
+    /// Returns whether the section is open; a click on the strip toggles it.
+    /// A closed section shows `summary` beside its title, so one can still
+    /// see what is selected.
+    fn section_head(ui: &mut egui::Ui, icon: Icon, title: &str, summary: &str) -> bool {
+        let id = ui.make_persistent_id(("section", title));
+        let mut open = ui.data_mut(|d| d.get_persisted::<bool>(id)).unwrap_or(true);
         let title = tr(title);
         let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+        if response.clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_persisted(id, open));
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         let painter = ui.painter();
         // Reach the panel edges, past the panel's inner margin.
-        painter.rect_filled(rect.expand2(Vec2::new(8.0, 0.0)), 0.0, theme::HEADER);
+        let strip = rect.expand2(Vec2::new(8.0, 0.0));
+        painter.rect_filled(strip, 0.0, theme::HEADER);
+        if response.hovered() {
+            painter.rect_filled(strip, 0.0, Color32::from_white_alpha(8));
+        }
         let icon_rect = Rect::from_center_size(
             Pos2::new(rect.left() + 9.0, rect.center().y),
             Vec2::splat(16.0),
         );
         icons::paint(painter, icon_rect, icon, theme::ACCENT);
-        painter.text(
-            Pos2::new(rect.left() + 26.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(14.0),
+        let heading =
+            painter.layout_no_wrap(title.to_owned(), FontId::proportional(14.0), theme::TEXT);
+        let title_width = heading.size().x;
+        painter.galley(
+            Pos2::new(rect.left() + 26.0, rect.center().y - heading.size().y / 2.0),
+            heading,
             theme::TEXT,
         );
+        // Chevron at the right edge: down when open, right when closed.
+        let (cx, cy, h) = (rect.right() - 12.0, rect.center().y, 4.0);
+        let points = if open {
+            vec![
+                Pos2::new(cx - h, cy - h * 0.5),
+                Pos2::new(cx + h, cy - h * 0.5),
+                Pos2::new(cx, cy + h * 0.5),
+            ]
+        } else {
+            vec![
+                Pos2::new(cx - h * 0.5, cy - h),
+                Pos2::new(cx + h * 0.5, cy),
+                Pos2::new(cx - h * 0.5, cy + h),
+            ]
+        };
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            theme::TEXT_WEAK,
+            Stroke::NONE,
+        ));
+        if !open && !summary.is_empty() {
+            let start = rect.left() + 26.0 + title_width + 10.0;
+            let clip = Rect::from_min_max(
+                Pos2::new(start, rect.top()),
+                Pos2::new(rect.right() - 22.0, rect.bottom()),
+            );
+            painter.with_clip_rect(clip).text(
+                Pos2::new(start, rect.center().y),
+                Align2::LEFT_CENTER,
+                summary,
+                FontId::proportional(12.0),
+                theme::TEXT_WEAK,
+            );
+        }
         ui.add_space(4.0);
+        open
     }
 
     /// Printer, filament and process with their profiles, the process
@@ -1033,150 +1085,166 @@ impl App {
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         let paths: Vec<PathBuf> = self.files.iter().map(|(path, _)| path.clone()).collect();
         let mut action = None;
-
-        Self::section_head(ui, Icon::Printer, "Printer");
-        ui.horizontal(|ui| {
-            if let Some(chosen) = self.profiles.combo(ui, &paths, 0, 32.0) {
-                action = Some(chosen);
-            }
-            if icons::button(ui, Icon::Process, 24.0, "Edit printer settings", false).clicked() {
-                self.profile_dialog = Some(ProfileKind::Printer);
-            }
-        });
-        let base = &self.base;
-        ui.label(
-            RichText::new(format!(
-                "Nozzle {} mm · Bed {:.0} × {:.0} × {:.0} mm",
-                base.nozzle_diameter, base.bed_size_x, base.bed_size_y, base.max_print_height
-            ))
-            .small()
-            .color(theme::TEXT_WEAK),
+        let shown = self.current.clone().unwrap_or_else(|_| self.base.clone());
+        let printer_summary = format!(
+            "{} mm · {:.0} × {:.0}",
+            self.base.nozzle_diameter, self.base.bed_size_x, self.base.bed_size_y
         );
-        ui.add_space(6.0);
-
-        Self::section_head(ui, Icon::Filament, "Filament");
-        ui.horizontal(|ui| {
-            if let Some(chosen) = self.profiles.combo(ui, &paths, 1, 32.0) {
-                action = Some(chosen);
-            }
-            if icons::button(ui, Icon::Process, 24.0, "Edit filament settings", false).clicked() {
-                self.profile_dialog = Some(ProfileKind::Filament);
-            }
-        });
-        let settings = self.current.clone().unwrap_or_else(|_| self.base.clone());
-        let usage = self.plate.extruder_usage();
-        ui.horizontal_wrapped(|ui| {
-            for index in 0..filaments::count(&settings) {
-                let used = usage.get(index).copied().unwrap_or(0);
-                if slot_button(ui, &settings, index, used).clicked() {
-                    self.filament_window = true;
-                }
-            }
-            if ui
-                .small_button(tr("Filaments…"))
-                .on_hover_text(tr("Colours, kinds, filament slots and flush volumes"))
-                .clicked()
-            {
-                self.filament_window = true;
-            }
-        });
-        let slots = filaments::count(&settings);
-        ui.label(
-            RichText::new(if slots == 1 {
-                tr("1 filament slot · flush volumes only with several").to_owned()
-            } else {
-                tr("{} filament slots · flush volumes between them")
-                    .replace("{}", &slots.to_string())
-            })
-            .small()
-            .color(theme::TEXT_WEAK),
-        );
-        ui.add_space(6.0);
-
-        Self::section_head(ui, Icon::Objects, "Objects");
-        self.objects(ui);
-        ui.add_space(6.0);
-
-        Self::section_head(ui, Icon::Process, "Process");
-        if let Some(chosen) = self.profiles.combo(ui, &paths, 2, 0.0) {
-            action = Some(chosen);
-        }
-        ui.add_space(2.0);
-        let current = match &self.current {
-            Ok(settings) => settings,
-            Err(_) => &self.base,
-        };
-        process_tabs(
-            ui,
-            &mut self.process_tab,
-            &mut self.editor,
-            &self.base,
-            &mut self.common,
-            &self.overrides,
-            current,
-        );
-        if self.process_tab == PROCESS_TABS.len() - 1 {
-            ui.add_space(6.0);
-            ui.label(tr("More settings, one key = value per line:"));
-            ui.add(
-                egui::TextEdit::multiline(&mut self.overrides)
-                    .hint_text(tr("brim_width = 5\nnozzle_temp = 220"))
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .font(egui::TextStyle::Monospace),
-            );
-        }
-        if let Err(error) = &self.current {
-            ui.colored_label(ui.visuals().error_fg_color, &error.message);
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let edits = self.editor.edit_count();
-            let label = if edits == 0 {
-                tr("All settings…").to_owned()
-            } else {
-                format!("All settings… ({edits} edited)")
-            };
-            if ui
-                .button(label)
-                .on_hover_text(tr(
-                    "Every setting with search, also printer and filament values",
-                ))
-                .clicked()
-            {
-                self.all_settings = !self.all_settings;
-            }
-        });
-
+        let filament_summary = format!("×{}", filaments::count(&shown));
+        let objects_summary = self.plate.items.len().to_string();
+        let process_summary = format!("{} mm", shown.layer_height);
         let mut remove = None;
-        egui::CollapsingHeader::new(format!("Settings files ({})", self.files.len()))
-            .id_salt("settings_files")
-            .show(ui, |ui| {
-                for (index, (path, file)) in self.files.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui.small_button(tr("Remove")).clicked() {
-                            remove = Some(index);
-                        }
-                        ui.label(&file.name)
-                            .on_hover_text(path.display().to_string());
-                    });
-                }
-                ui.horizontal(|ui| {
-                    if ui
-                        .small_button(tr("Add file…"))
-                        .on_hover_text(tr("Settings in TOML; later files override earlier ones"))
-                        .clicked()
-                    {
-                        self.pick_settings_files(ui.ctx());
-                    }
-                    if !self.files.is_empty() && ui.small_button(tr("Reload")).clicked() {
-                        self.reload_settings_files();
-                    }
-                });
-                if let Some(chosen) = self.profiles.tools(ui) {
+
+        if Self::section_head(ui, Icon::Printer, "Printer", &printer_summary) {
+            ui.horizontal(|ui| {
+                if let Some(chosen) = self.profiles.combo(ui, &paths, 0, 32.0) {
                     action = Some(chosen);
                 }
+                if icons::button(ui, Icon::Process, 24.0, "Edit printer settings", false).clicked()
+                {
+                    self.profile_dialog = Some(ProfileKind::Printer);
+                }
             });
+            let base = &self.base;
+            ui.label(
+                RichText::new(format!(
+                    "Nozzle {} mm · Bed {:.0} × {:.0} × {:.0} mm",
+                    base.nozzle_diameter, base.bed_size_x, base.bed_size_y, base.max_print_height
+                ))
+                .small()
+                .color(theme::TEXT_WEAK),
+            );
+            ui.add_space(6.0);
+        }
+
+        if Self::section_head(ui, Icon::Filament, "Filament", &filament_summary) {
+            ui.horizontal(|ui| {
+                if let Some(chosen) = self.profiles.combo(ui, &paths, 1, 32.0) {
+                    action = Some(chosen);
+                }
+                if icons::button(ui, Icon::Process, 24.0, "Edit filament settings", false).clicked()
+                {
+                    self.profile_dialog = Some(ProfileKind::Filament);
+                }
+            });
+            let settings = self.current.clone().unwrap_or_else(|_| self.base.clone());
+            let usage = self.plate.extruder_usage();
+            ui.horizontal_wrapped(|ui| {
+                for index in 0..filaments::count(&settings) {
+                    let used = usage.get(index).copied().unwrap_or(0);
+                    if slot_button(ui, &settings, index, used).clicked() {
+                        self.filament_window = true;
+                    }
+                }
+                if ui
+                    .small_button(tr("Filaments…"))
+                    .on_hover_text(tr("Colours, kinds, filament slots and flush volumes"))
+                    .clicked()
+                {
+                    self.filament_window = true;
+                }
+            });
+            let slots = filaments::count(&settings);
+            ui.label(
+                RichText::new(if slots == 1 {
+                    tr("1 filament slot · flush volumes only with several").to_owned()
+                } else {
+                    tr("{} filament slots · flush volumes between them")
+                        .replace("{}", &slots.to_string())
+                })
+                .small()
+                .color(theme::TEXT_WEAK),
+            );
+            ui.add_space(6.0);
+        }
+
+        if Self::section_head(ui, Icon::Objects, "Objects", &objects_summary) {
+            self.objects(ui);
+            ui.add_space(6.0);
+        }
+
+        if Self::section_head(ui, Icon::Process, "Process", &process_summary) {
+            if let Some(chosen) = self.profiles.combo(ui, &paths, 2, 0.0) {
+                action = Some(chosen);
+            }
+            ui.add_space(2.0);
+            let current = match &self.current {
+                Ok(settings) => settings,
+                Err(_) => &self.base,
+            };
+            process_tabs(
+                ui,
+                &mut self.process_tab,
+                &mut self.editor,
+                &self.base,
+                &mut self.common,
+                &self.overrides,
+                current,
+            );
+            if self.process_tab == PROCESS_TABS.len() - 1 {
+                ui.add_space(6.0);
+                ui.label(tr("More settings, one key = value per line:"));
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.overrides)
+                        .hint_text(tr("brim_width = 5\nnozzle_temp = 220"))
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                );
+            }
+            if let Err(error) = &self.current {
+                ui.colored_label(ui.visuals().error_fg_color, &error.message);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let edits = self.editor.edit_count();
+                let label = if edits == 0 {
+                    tr("All settings…").to_owned()
+                } else {
+                    format!("All settings… ({edits} edited)")
+                };
+                if ui
+                    .button(label)
+                    .on_hover_text(tr(
+                        "Every setting with search, also printer and filament values",
+                    ))
+                    .clicked()
+                {
+                    self.all_settings = !self.all_settings;
+                }
+            });
+
+            egui::CollapsingHeader::new(format!("Settings files ({})", self.files.len()))
+                .id_salt("settings_files")
+                .show(ui, |ui| {
+                    for (index, (path, file)) in self.files.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.small_button(tr("Remove")).clicked() {
+                                remove = Some(index);
+                            }
+                            ui.label(&file.name)
+                                .on_hover_text(path.display().to_string());
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button(tr("Add file…"))
+                            .on_hover_text(tr(
+                                "Settings in TOML; later files override earlier ones",
+                            ))
+                            .clicked()
+                        {
+                            self.pick_settings_files(ui.ctx());
+                        }
+                        if !self.files.is_empty() && ui.small_button(tr("Reload")).clicked() {
+                            self.reload_settings_files();
+                        }
+                    });
+                    if let Some(chosen) = self.profiles.tools(ui) {
+                        action = Some(chosen);
+                    }
+                });
+        }
         if let Some(index) = remove {
             let mut files = self.files.clone();
             files.remove(index);
