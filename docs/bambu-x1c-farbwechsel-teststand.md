@@ -1,6 +1,6 @@
 # Teststand: AMS-Farbwechsel auf der Bambu Lab X1 Carbon
 
-Stand: 2026-12-13. Mit diesem Dokument kann eine neue Session nahtlos weiterarbeiten.
+Stand: 2026-12-15 (Test 19 und 20 erfolgreich). Mit diesem Dokument kann eine neue Session nahtlos weiterarbeiten.
 
 ## Problem
 
@@ -32,11 +32,11 @@ nie committet werden.
 | 13 | `bambu-test-13-reference-keys-our-values.gcode.3mf` | alle Schlüssel aus Test 7, die abweichenden Werte und `nozzle_type` wie bei uns | **Auswahlmenü korrekt, gedruckt mit sauberem Farbwechsel** |
 | 14 | `bambu-test-14-single-entry-filament-map.gcode.3mf` | Test 10, nur `filament_map` und `filament_nozzle_map` mit einem Eintrag wie in Test 7 | **kein Auswahlmenü** |
 | 15 | `bambu-test-15-bambu-formatting-only.gcode.3mf` | Test 10, gleiche Werte, nur die Schreibweise wie Bambu (siehe unten) | **kein Auswahlmenü** |
-| 16 | `bambu-test-16-plus-printer-identity.gcode.3mf` | unsere Schlüssel und Werte, dazu 19 Schlüssel zu Drucker, Bett und Profilen | **noch offen** |
-| 17 | `bambu-test-17-plus-ams-and-maps.gcode.3mf` | Test 16, dazu die Schlüssel zu AMS, Zuordnung, Spülen und Prime-Turm | **noch offen** |
-| 18 | `bambu-test-18-plus-filament-and-hardware.gcode.3mf` | Test 17, dazu die übrigen Schlüssel zu Filament, Düse, Extruder und Maschine | **noch offen** |
-| 19 | `bambu-test-19-full-settings-two-colours.gcode.3mf` | **Writer mit vollem Schlüsselsatz**; `project_settings.config` inhaltlich gleich Test 13 | **noch offen** |
-| 20 | `bambu-test-20-full-settings-one-colour.gcode.3mf` | wie Test 19, einfarbiger Würfel | **noch offen** |
+| 16 | `bambu-test-16-plus-printer-identity.gcode.3mf` | unsere Schlüssel und Werte, dazu 19 Schlüssel zu Drucker, Bett und Profilen | nicht nötig, da Test 19 geht |
+| 17 | `bambu-test-17-plus-ams-and-maps.gcode.3mf` | Test 16, dazu die Schlüssel zu AMS, Zuordnung, Spülen und Prime-Turm | nicht nötig, da Test 19 geht |
+| 18 | `bambu-test-18-plus-filament-and-hardware.gcode.3mf` | Test 17, dazu die übrigen Schlüssel zu Filament, Düse, Extruder und Maschine | nicht nötig, da Test 19 geht |
+| 19 | `bambu-test-19-full-settings-two-colours.gcode.3mf` | **Writer mit vollem Schlüsselsatz**; `project_settings.config` inhaltlich gleich Test 13 | per SD-Karte am 15.12.: **Anzeige richtig, Farbwechsel korrekt, Skirt nur um das Druckobjekt** |
+| 20 | `bambu-test-20-full-settings-one-colour.gcode.3mf` | wie Test 19, einfarbiger Würfel | per SD-Karte am 15.12.: **erfolgreich** |
 
 Die MD5 des G-Codes ist in Test 4, 5 und 9 bis 18 identisch: `AE1E20AF035D2F5FE36C7D31311AC243`.
 
@@ -136,20 +136,23 @@ Die MD5 des G-Codes ist in Test 4, 5 und 9 bis 18 identisch: `AE1E20AF035D2F5FE3
 - Andere Drucker bekommen weiter nur die 35 Schlüssel. Für sie fehlt ein Export
   aus Bambu Studio.
 - Der G-Code von Test 19 weicht von Test 13 ab (MD5 `94F65EEA…`), weil er mit
-  der noch nicht committeten Skirt-Änderung erzeugt ist.
+  der Skirt-Änderung (Commit `2d78ab4`) erzeugt ist. Am Drucker bestätigt: Der Skirt läuft nur um das Druckobjekt.
 - Zeigt Test 19 kein Menü, zuerst hier suchen: Gegenüber Test 13 steht
   `nozzle_type` jetzt an seiner Stelle im Alphabet statt am Ende, und G-Code und
   `slice_info.config` sind wegen der Skirt-Änderung anders.
 - Listenlängen bei anderer Filamentzahl: `inherits_group`,
   `different_settings_to_system` (n+2), `flush_volumes_vector` (2n) und
   `flush_volumes_matrix` (n²) sind an Bambu-Studio-Projekten mit 3, 4 und 9
-  Filamenten belegt. **Nicht belegt** (Test 20): Die `filament_dev_*`-Listen und
-  12 Werte je Düsenvariante (etwa `nozzle_temperature`, hier 2 Einträge) behalten
-  die Länge der Referenz.
+  Filamenten belegt. Die `filament_dev_*`-Listen und 12 Werte je Düsenvariante (etwa
+  `nozzle_temperature`, hier 2 Einträge) behalten die Länge der Referenz. Die X1C
+  akzeptiert das mit einem Filament (Test 20, 15.12.); bei anderen Filamentzahlen
+  ist es nicht geprüft.
 
 ## Nächste Schritte
 
-**Zuerst Test 19 und 20** starten: Erscheint das Auswahlmenü, dann drucken.
+**Ergebnis 15.12.: Test 19 und 20 sind erfolgreich** (Anzeige, Farbwechsel, Skirt; ein Filament). Der Farbwechsel-Test ist damit abgeschlossen. Test 16 bis 18 sind nicht mehr nötig, außer man will wissen, welche Schlüsselgruppe das Menü auslöst.
+
+Stand vom 14.12.: **Zuerst Test 19 und 20** starten: Erscheint das Auswahlmenü, dann drucken.
 Zeigen beide das Menü und druckt Test 19 mit Farbwechsel, sind Test 16 bis 18
 nur noch nötig, um den Schlüsselsatz einzugrenzen. Die Schritte darunter sind
 der Stand vom 13.12.
@@ -168,8 +171,9 @@ der Stand vom 13.12.
    - `flush_volumes_matrix`
    - `print_settings_id`
    - `filament_map` mit nur einem Eintrag `["1"]` wie in der Referenz
-5. Noch offen ist, wie der Druck gestartet wird: über Bambu Studio, die Handy-App
-   oder direkt am Drucker. Das beeinflusst, wer den Container liest.
+5. Die Dateien kommen per SD-Karte zum Drucker und werden am Drucker gestartet
+   (Stand 15.12.). Den Container liest also die Firmware selbst, nicht Bambu
+   Studio oder die Handy-App.
 
 ## Testdateien neu erzeugen
 
