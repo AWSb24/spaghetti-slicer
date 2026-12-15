@@ -62,6 +62,8 @@ pub enum Icon {
     Project,
     /// Paint on the model: a brush with its tip filled.
     Brush,
+    /// Layer heights: bars of different lengths in a frame.
+    Layers,
 }
 
 /// Draws `icon` into `rect` in `color`.
@@ -288,6 +290,26 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 (0.16, 0.66),
             ]);
             painter.circle_filled(at(0.24, 0.76), 0.09 * size, theme::ACCENT);
+        }
+        Icon::Layers => {
+            let at = |x: f32, y: f32| origin + Vec2::new(x * size, y * size);
+            let line = |points: &[(f32, f32)]| {
+                let pts: Vec<Pos2> = points.iter().map(|&(x, y)| at(x, y)).collect();
+                painter.add(Shape::line(pts, Stroke::new(1.5, color)));
+            };
+            let closed = |points: &[(f32, f32)]| {
+                let pts: Vec<Pos2> = points.iter().map(|&(x, y)| at(x, y)).collect();
+                painter.add(Shape::closed_line(pts, Stroke::new(1.5, color)));
+            };
+
+            // Frame.
+            closed(&[(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)]);
+
+            // Layer bars of different lengths.
+            line(&[(0.2, 0.75), (0.8, 0.75)]);
+            line(&[(0.2, 0.55), (0.65, 0.55)]);
+            line(&[(0.2, 0.35), (0.5, 0.35)]);
+            line(&[(0.2, 0.2), (0.75, 0.2)]);
         }
         Icon::Mirror => {
             closed(&[(0.08, 0.82), (0.4, 0.82), (0.4, 0.22)]);

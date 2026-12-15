@@ -367,9 +367,10 @@ PrusaSlicer (`paint_seam`, `paint_supports`, `paint_color` and the `slic3rpe`
 names); a triangle takes the state covering most of it, and partly painted
 triangles are reported as `model.paint_approximated`. **Remaining:** because
 no operation drops paint, `mesh.paint_lost` was not added. Paint types that are
-not supported still produce `model.paint_ignored` (accepted). There is no
-dedicated unit test for paint across transform and mirror (F3). The paint tools
-are UI work (U5, done, see section 9.3).
+not supported still produce `model.paint_ignored` (accepted). Paint across
+mirror, tilt, laying flat and placing is covered by
+`crates/slicer-ui/tests/paint_transforms.rs` (F3). The paint tools are UI work
+(U5, done, see section 9.3).
 
 ### UI-G05 (P1): a public layer plan for variable layer height
 
@@ -741,7 +742,7 @@ the first layer. `cargo fmt --all --check` and `cargo clippy --workspace
 |---|---|---|---|
 | F1 | UI-G01 | Stop flag for `add_thumbnails` / `render_thumbnails`. | P2 |
 | F2 | UI-G03 | Per-move preview values for scarf-joint ends and flow ramps, if the UI needs them. | P2 (accepted limit) |
-| F3 | UI-G04 | Unit test: paint before and after transform, mirror and lay-flat. | P1 |
+| F3 | UI-G04 | Unit test: paint before and after transform, mirror and lay-flat. | P1, **done** (`slicer-ui/tests/paint_transforms.rs`) |
 | F4 | UI-G05 | `plan_layers` must leave out the raft where slicing does, so plan and `Toolpaths::layers` agree. | P1, **done** (`1ab0c92`): with supports on or enforcers the plan assumes they reach the bed; an XY compensation that empties the first layer is not seen |
 | F5 | UI-G05 | Per-object layer profile as input (decide `(z, height)` points or a curve), round-tripped through the project file. | P1, before the layer editor |
 | F6 | UI-G07 | `check_plate` reports `slicing.nothing_to_print` for plates emptied by negative volumes. | P1, **done** (`c73efac`): also for plates too flat for one layer; a compensation that removes everything still passes |
