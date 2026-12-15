@@ -334,7 +334,7 @@ pub fn encode_output(
 /// new extension, e.g. `benchy.stl` becomes `benchy.gcode`.
 pub fn output_name(model_name: &str, gcode_3mf: bool) -> String {
     let lower = model_name.to_lowercase();
-    let stem = [".gcode.3mf", ".3mf", ".stl"]
+    let stem = [".gcode.3mf", ".3mf", ".stl", ".obj", ".amf", ".svg"]
         .iter()
         .find(|ext| lower.ends_with(*ext))
         .map_or(model_name, |ext| {
@@ -651,6 +651,8 @@ mod tests {
         assert_eq!(output_name("plate.3mf", true), "plate.gcode.3mf");
         assert_eq!(output_name("part", false), "part.gcode");
         assert_eq!(output_name(".stl", false), "model.gcode");
+        assert_eq!(output_name("Part.OBJ", false), "Part.gcode");
+        assert_eq!(output_name("logo.svg", true), "logo.gcode.3mf");
         assert_eq!(with_output_extension("a", false), "a.gcode");
         assert_eq!(with_output_extension("a.GCODE", false), "a.GCODE");
         assert_eq!(with_output_extension("a", true), "a.gcode.3mf");

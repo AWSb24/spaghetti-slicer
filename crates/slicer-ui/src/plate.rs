@@ -323,9 +323,13 @@ pub fn face_normal(mesh: &Mesh, index: usize) -> Option<[f64; 3]> {
     unit(cross3(sub3(b, a), sub3(c, a)))
 }
 
-/// Reads an STL or 3MF file. Returns the model and the warnings the reader
-/// reported, for example about a project with several plates (the first
-/// one is used).
+/// The extensions of the files the model dialogs offer: what
+/// [`slicer_formats::parse_model`] reads (STEP is refused there).
+pub const MODEL_EXTENSIONS: [&str; 5] = ["stl", "3mf", "obj", "amf", "svg"];
+
+/// Reads a model file (see [`MODEL_EXTENSIONS`]). Returns the model and the
+/// warnings the reader reported, for example about a project with several
+/// plates (the first one is used).
 pub fn load_model(name: &str, bytes: &[u8]) -> Result<(Model, Diagnostics), Diagnostic> {
     let mut warnings = Diagnostics::new();
     let mesh = slicer_formats::parse_model(bytes, None, &mut warnings)?;
@@ -2253,6 +2257,27 @@ mod tests {
         )
         .unwrap();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn loading_reads_the_further_formats() {
+        // A 10 mm cube as OBJ, the unit being millimetres.
+        let obj = "v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nv 0 0 10\nv 10 0 10\nv 10 10 10\nv 0 10 10\n\
+            f 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+        let (model, _) = load_model("cube.obj", obj.as_bytes()).unwrap();
+        assert_eq!(model.size, [10.0, 10.0, 10.0]);
+        // A square drawing as SVG is extruded by the engine.
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10mm\" height=\"10mm\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>";
+        let (model, _) = load_model("square.svg", svg.as_bytes()).unwrap();
+        assert!(
+            model.size[0] > 9.0 && model.size[2] > 0.0,
+            "{:?}",
+            model.size
+        );
+        // STEP is refused with a stable code, not a panic.
+        let error = load_model("part.step", b"ISO-10303-21;").unwrap_err();
+        assert_eq!(error.code, "model.unsupported_format");
+        assert!(MODEL_EXTENSIONS.contains(&"obj") && !MODEL_EXTENSIONS.contains(&"step"));
     }
 
     #[test]

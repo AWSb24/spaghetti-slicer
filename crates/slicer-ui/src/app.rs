@@ -25,8 +25,8 @@ use slicer_ui::job::{
 };
 use slicer_ui::paint::stroke;
 use slicer_ui::plate::{
-    Cut, HeightRange, Item, MeshTransform, Placement, Plate, SCALE_RANGE, VolumeKind, bed_center,
-    check_placement, face_normal, load_model, load_volume,
+    Cut, HeightRange, Item, MODEL_EXTENSIONS, MeshTransform, Placement, Plate, SCALE_RANGE,
+    VolumeKind, bed_center, check_placement, face_normal, load_model, load_volume,
 };
 use slicer_ui::plates::{self, Plates};
 use slicer_ui::profiles::{
@@ -1564,7 +1564,7 @@ impl App {
     }
 
     fn pick_models(&mut self, ctx: &egui::Context) {
-        for path in platform::pick_files(ctx, "Models", &["stl", "3mf"], true) {
+        for path in platform::pick_files(ctx, "Models", &MODEL_EXTENSIONS, true) {
             self.open_model(&path);
         }
     }
@@ -1583,7 +1583,7 @@ impl App {
         if self.plate.items.is_empty() {
             ui.label(
                 RichText::new(tr(
-                    "Drop STL or 3MF files here, or add them with + above the plate.",
+                    "Drop model files (STL, 3MF, OBJ, AMF, SVG) here, or add them with + above the plate.",
                 ))
                 .small()
                 .color(theme::TEXT_WEAK),
@@ -2037,7 +2037,7 @@ impl App {
     /// empty if none is chosen.
     fn load_meshes(&mut self, ctx: &egui::Context) -> Vec<(String, Mesh)> {
         let mut meshes = Vec::new();
-        for path in platform::pick_files(ctx, "Models", &["stl", "3mf"], true) {
+        for path in platform::pick_files(ctx, "Models", &MODEL_EXTENSIONS, true) {
             let name = file_name(&path);
             let bytes = match platform::read(&path) {
                 Ok(bytes) => bytes,

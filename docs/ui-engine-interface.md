@@ -613,8 +613,9 @@ must live in the engine, not in the file dialog. Unsupported features return a
 and SVG; SVG drawings are extruded by `slicer_core::primitives::extrude_shapes`
 (shapes with holes), so extrusion stays in the engine. STEP files are refused
 with `model.unsupported_format`. **Remaining (accepted limit):** STEP needs a
-CAD kernel and is out of scope for Phase 1. The file dialog still offers only
-`stl` and `3mf` (U11).
+CAD kernel and is out of scope for Phase 1. The file dialogs offer `stl`,
+`3mf`, `obj`, `amf` and `svg` since U11 (`MODEL_EXTENSIONS` in
+`crates/slicer-ui/src/plate.rs`).
 
 ## 6. Acceptance and test plan
 
@@ -767,7 +768,7 @@ the only volume scope for settings is `modifier`.
 | U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 | open |
 | U9 | P2 | Legend: time and filament per layer and per object. | UI-G09 | open |
 | U10 | P2 | `settings_ui.rs`: build the object, range and modifier lists from `setting_entries` instead of `OBJECT_SETTINGS` / `RANGE_SETTINGS`. | UI-G10 | open |
-| U11 | P2 | File dialog: add `obj`, `amf` and `svg`. | UI-G11 | open |
+| U11 | P2 | File dialog: add `obj`, `amf` and `svg`. | UI-G11 | **done** |
 
 U1 to U4 were checked with `cargo test -p slicer-ui` (105 passed after U3,
 107 after U4), `cargo fmt --check` and `cargo clippy -D warnings` for the

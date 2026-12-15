@@ -369,7 +369,7 @@ fn translated(mut mesh: Mesh, offset: [f64; 3]) -> Mesh {
 /// The file name to suggest for a project of a model called `model_name`.
 pub fn project_file_name(model_name: &str) -> String {
     let lower = model_name.to_lowercase();
-    let stem = [".gcode.3mf", ".3mf", ".stl"]
+    let stem = [".gcode.3mf", ".3mf", ".stl", ".obj", ".amf", ".svg"]
         .iter()
         .find(|ext| lower.ends_with(*ext))
         .map_or(model_name, |ext| {
@@ -810,6 +810,7 @@ mod tests {
         assert_eq!(project_file_name("Cube.STL"), "Cube.3mf");
         assert_eq!(project_file_name("plate.gcode.3mf"), "plate.3mf");
         assert_eq!(project_file_name(".stl"), "project.3mf");
+        assert_eq!(project_file_name("part.amf"), "part.3mf");
         assert_eq!(with_project_extension("a"), "a.3mf");
         assert_eq!(with_project_extension("a.3MF"), "a.3MF");
     }

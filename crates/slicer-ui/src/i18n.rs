@@ -149,8 +149,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Drag on a model to paint. Press Esc to stop." => {
             "Zum Malen auf einem Modell ziehen. Esc beendet."
         }
-        "Drop STL or 3MF files here, or add them with + above the plate." => {
-            "STL- oder 3MF-Dateien hier ablegen oder mit + über der Platte hinzufügen."
+        "Drop model files (STL, 3MF, OBJ, AMF, SVG) here, or add them with + above the plate." => {
+            "Modelldateien (STL, 3MF, OBJ, AMF, SVG) hier ablegen oder mit + über der Platte hinzufügen."
         }
         "Duplicate" => "Duplizieren",
         "Edit filament settings" => "Filamenteinstellungen bearbeiten",
