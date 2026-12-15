@@ -1,27 +1,41 @@
 # Auftrag an DeepSeek: Oberfläche und Bambu-Lab-Anbindung
 
-Stand: 14.12.2026
+Stand: 15.12.2026
 
 ## Zuständigkeit
 
 Du übernimmst die gesamte Oberfläche (`crates/slicer-ui`) einschließlich der
 Anbindung an Bambu-Lab-Drucker.
 
-## Zuerst: Der Build ist kaputt
+## Stand (15.12.2026)
 
-Die Schichthöhen-Ansicht (U6) liegt halb fertig und nicht committet im
-Arbeitsverzeichnis. `slicer-ui` kompiliert nicht:
+`main` baut und alle Tests laufen (`cargo test --workspace`). Die Schichthöhen-
+Ansicht (U6, nur lesend) ist gemergt, ebenso der Test für Malen über
+Transformationen (F3). `feature/move-only` (PR 4) ist noch offen und gehört dir.
 
-- `src/app.rs` bindet `mod layer_panel` ein, `src/app/layer_panel.rs` fehlt.
-- `src/app.rs` verwendet `Icon::Layers`, das es in `src/icons.rs` nicht gibt.
-- `src/layer_view.rs` (neu, nicht versioniert) ist vorhanden.
+## Aufgaben
 
-## Offene UI-Aufgaben
-
-U6 bis U11 aus [ui-engine-interface.md](ui-engine-interface.md), Abschnitt 9.3.
-Die Lücken zu Orca Slicer und Bambu Studio stehen in
-[ui-vergleich-orca-bambu.md](ui-vergleich-orca-bambu.md). Das Bearbeiten der
-Schichthöhen wartet auf F5 (Engine).
+1. **U6 bis U11** aus [ui-engine-interface.md](ui-engine-interface.md),
+   Abschnitt 9.3, weiter abarbeiten. Die Lücken zu Orca Slicer und Bambu Studio
+   stehen in [ui-vergleich-orca-bambu.md](ui-vergleich-orca-bambu.md).
+   - U6: Die Ansicht liest nur. Das Bearbeiten der Schichthöhen wartet auf F5
+     (Engine, noch offen).
+   - U7 Boolesche, Teilen- und Messwerkzeuge. U8 Worker mit `preview_gcode` und
+     `write_gcode_to`. U9 Legende mit Zeit und Filament je Schicht und Objekt.
+     U10 `settings_ui.rs` aus `setting_entries` aufbauen. U11 Dateidialog um
+     `obj`, `amf` und `svg`.
+2. **Einklappbare Abschnitte im rechten Menü.** Die Abschnitte der rechten Leiste
+   (`side_panel` in `crates/slicer-ui/src/app.rs`: Drucker, Filament, Objekte,
+   Prozess, dazu Einstellungsdateien und Objekteinstellungen) sollen sich ein-
+   und ausklappen lassen.
+   - Der Kopf (`section_head`, Symbol und Titel) wird zum Schalter, mit
+     Pfeil für den Zustand. Ein Klick auf den ganzen Kopf klappt um.
+   - Der Zustand bleibt beim Neuzeichnen und möglichst über Neustarts erhalten
+     (egui-Speicher, `CollapsingState`). Standard: alle offen.
+   - Ein eingeklappter Abschnitt zeigt eine Zeile mit dem Wichtigsten, etwa den
+     Druckernamen, damit man sieht, was gewählt ist.
+   - Tastatur und Beschriftung wie bei den übrigen Bedienelementen, Texte über
+     `tr()` (Deutsch und Englisch).
 
 ## Bambu-Lab-Anbindung
 
@@ -65,9 +79,9 @@ bietet sie noch nicht an. Dafür vorhanden:
 
 ## Nicht überschreiben
 
-Der volle Schlüsselsatz für die X1C (`crates/slicer-formats`) ist als `cd8595d`
-auf dem Zweig `feature/bambu-full-settings` committet, nicht gepusht. Das
-Arbeitsverzeichnis steht auf diesem Zweig. Der Test am Drucker steht noch aus.
+Der volle Schlüsselsatz für die X1C (`crates/slicer-formats`) ist am Drucker
+bestätigt (Test 19 und 20, siehe [Teststand](bambu-x1c-farbwechsel-teststand.md)).
+Der Skirt läuft nur um die Objekte. Das gehört der Engine, nicht der Oberfläche.
 
-Nicht committet sind: `crates/slicer-fdm` (Skirt), die Schichthöhen-Ansicht und
-Doku. Viele weitere Dateien unterscheiden sich nur in den Zeilenenden.
+Zeilenenden: Das Repository ist auf LF festgelegt (`.gitattributes`). Neue Dateien
+mit LF schreiben.
