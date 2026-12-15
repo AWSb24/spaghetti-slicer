@@ -37,6 +37,7 @@ nie committet werden.
 | 18 | `bambu-test-18-plus-filament-and-hardware.gcode.3mf` | Test 17, dazu die übrigen Schlüssel zu Filament, Düse, Extruder und Maschine | nicht nötig, da Test 19 geht |
 | 19 | `bambu-test-19-full-settings-two-colours.gcode.3mf` | **Writer mit vollem Schlüsselsatz**; `project_settings.config` inhaltlich gleich Test 13 | per SD-Karte am 15.12.: **Anzeige richtig, Farbwechsel korrekt, Skirt nur um das Druckobjekt** |
 | 20 | `bambu-test-20-full-settings-one-colour.gcode.3mf` | wie Test 19, einfarbiger Würfel | per SD-Karte am 15.12.: **erfolgreich** |
+| 21 | `bambu-test-21-benchy-two-colours-slots-1-4.gcode.3mf` | **3DBenchy mit Farbwechsel** bei Z 20 mm (Slot 1, dann Slot 4), ohne Stützen: prüft Überhänge (Bug, Heck) und Bridges (Türen, Fenster, Dach). Eingabe `benchy-two-colours-slots-1-4.3mf`; Druckzeit etwa 45 min | **noch offen** |
 
 Die MD5 des G-Codes ist in Test 4, 5 und 9 bis 18 identisch: `AE1E20AF035D2F5FE36C7D31311AC243`.
 
@@ -174,6 +175,38 @@ der Stand vom 13.12.
 5. Die Dateien kommen per SD-Karte zum Drucker und werden am Drucker gestartet
    (Stand 15.12.). Den Container liest also die Firmware selbst, nicht Bambu
    Studio oder die Handy-App.
+
+## Exports aus Bambu Studio für weitere Drucker (15.12.)
+
+Bambu Studio lässt sich auf dieser Maschine nicht starten (das AppImage braucht
+`libtiff.so.5`, hier gibt es nur `.so.6`). Die Exports kommen deshalb von Hand:
+
+1. Bambu Studio öffnen und den Drucker wählen (A1, A1 mini, P1S, H2D …).
+2. `corpus/bambu-test/benchy-two-colours-slots-1-4.3mf` laden. Die zwei Teile
+   (Boot unter und ab 20 mm) liegen schon auf Filament 1 und 4. Beim Drucker ohne
+   AMS oder mit weniger Plätzen die Filamente 1 und 2 nehmen.
+3. Schneiden und als `.gcode.3mf` exportieren („Platte exportieren“), nicht als
+   reines G-Code.
+4. Die Dateien nach `corpus/bambu-test/export-<drucker>.gcode.3mf` legen.
+
+Aus `Metadata/project_settings.config` jeder Datei lese ich die Schlüssel für den
+Writer (heute 35 statt 638 Schlüssel bei anderen Druckern als der X1C).
+
+Die Benchy-Eingabe entsteht mit `python3 -I tools/two-colour-benchy.py
+corpus/3dbenchy/3dbenchy.stl OUT.3mf [CUT_MM LOWER UPPER]` (Standard 20 mm,
+Extruder 1 und 4). Das Boot wird bei der Höhe in zwei Teile geschnitten; die
+offenen Schnittflächen schließt die Netzreparatur. Test 21 entstand so:
+
+```sh
+spaghetti-slicer slice corpus/bambu-test/benchy-two-colours-slots-1-4.3mf --keep-positions \
+  -c profiles/printers/bambu-x1c.toml -c profiles/materials/pla.toml \
+  -s extruder_count=4 -s "filament_colours=#0A2989,#808080,#808080,#F55A74" \
+  -o corpus/bambu-test/bambu-test-21-benchy-two-colours-slots-1-4.gcode.3mf
+```
+
+Ein Farbwechsel mit Modifier (Benchy ganz auf einem Extruder, ein Quader ab 20 mm
+auf dem anderen) geht ebenfalls, plant aber auf jeder Schicht über 20 mm zwei
+Werkzeugwechsel (60 statt 1) und viel Turm. Das ist ein offener Befund der Engine.
 
 ## Testdateien neu erzeugen
 
