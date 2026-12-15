@@ -541,6 +541,19 @@ text. **Remaining:** no browser memory benchmark yet (F8). In the browser,
 `write_gcode_to` needs a temporary file; check that it works in the Worker or
 use `preview_gcode` there and write the export separately (part of U8).
 
+**U8, small version (15 December 2026).** The full G-code text stays in
+`SliceResult` because the G-code view, the line map of the preview and the
+calibration edit it. `encode_output` now borrows the text for plain G-code, so
+saving a `.gcode` file makes no second copy (it cloned the whole string
+before); a `.gcode.3mf` still builds its archive from it. Copies of the text on
+the desktop while a result is shown: the one in `SliceResult`. In the browser
+(unchanged, not measured): the one in the worker, the encoded buffer, the
+page's copy of the transferred buffer and the decoded string. **Open:** a
+slice that keeps no text (`preview_gcode`) with the G-code view asking the
+engine for the text of a layer on demand, and an export that streams with
+`write_gcode_to`; both need the G-code view and the calibration to stop
+reading `output.gcode`, and a browser benchmark (F8) to show the gain.
+
 ### UI-G09 (P2): feature and layer statistics
 
 **Today.** `Stats::times` aggregates by `PathKind` and `Stats::layer_filaments`
@@ -765,7 +778,7 @@ the only volume scope for settings is `modifier`.
 | U5 | P1 | Paint tools for seam, support and colour on top of `scene::pick`. | UI-G04 | **done** (`68405b8`): limits below |
 | U6 | P1 | Draw `plan_layers` as a layer-height view; editing waits for F5. | UI-G05 | open |
 | U7 | P1 | Boolean, split and measure tools. | UI-G06 | **partly done**: join, subtract, keep what they share and split into pieces are in the object menu (`Plate::combine`, `Plate::split_selected`); the measuring tool (`ray_hit`, `closest_point`) is open |
-| U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 | open |
+| U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 | **small version done** (saving plain G-code no longer copies the text); the split into a text-free preview and a streamed export is open, see UI-G08 |
 | U9 | P2 | Legend: time and filament per layer and per object. | UI-G09 | **done** (legend: shown layer and per-object table) |
 | U10 | P2 | `settings_ui.rs`: build the object, range and modifier lists from `setting_entries` instead of `OBJECT_SETTINGS` / `RANGE_SETTINGS`. | UI-G10 | **done** (`settings_list::object_keys`, `range_keys`, `volume_keys`) |
 | U11 | P2 | File dialog: add `obj`, `amf` and `svg`. | UI-G11 | **done** |

@@ -3,6 +3,7 @@
 //! On the desktop a slice runs in a thread of its own; in the browser, which
 //! has no threads, in a Web Worker (see `worker.rs`).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -292,15 +293,16 @@ pub fn is_gcode_3mf(name: &str) -> bool {
 /// The file content to save for `name`: plain G-code, or the G-code in a
 /// `.gcode.3mf` container if the name ends that way. `objects` are the
 /// meshes the slice was made from, for the pictures of the plate in the
-/// container.
-pub fn encode_output(
-    output: &Output,
+/// container. Plain G-code is borrowed from `output`, so saving it makes no
+/// second copy of the text.
+pub fn encode_output<'a>(
+    output: &'a Output,
     settings: &Settings,
     objects: &[Mesh],
     name: &str,
-) -> Result<Vec<u8>, Diagnostic> {
+) -> Result<Cow<'a, [u8]>, Diagnostic> {
     if !is_gcode_3mf(name) {
-        return Ok(output.gcode.clone().into_bytes());
+        return Ok(Cow::Borrowed(output.gcode.as_bytes()));
     }
     let [large, small] = [
         slicer_formats::PLATE_THUMBNAIL_SIZE,
@@ -327,7 +329,9 @@ pub fn encode_output(
         layer_filaments: output.stats.layer_filaments.clone(),
         machine: slicer_gcode::machine(settings),
     };
-    slicer_formats::write_gcode_3mf(&output.gcode, &info).map_err(|e| e.diagnostic())
+    slicer_formats::write_gcode_3mf(&output.gcode, &info)
+        .map(Cow::Owned)
+        .map_err(|e| e.diagnostic())
 }
 
 /// Suggested name of the G-code file for a model file: its stem with the
