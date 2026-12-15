@@ -415,9 +415,26 @@ the slicing code path up to the layer plan without generating paths, raft
 included. Where objects cannot print with their own layers, the plan has the
 shared layers and the warning `slicing.object_layer_height_plate`.
 Since `1ab0c92` the plan leaves the raft out where slicing does (F4).
-**Remaining:** there is no per-object `(z, height)` profile; a layer editor can
-only work through adaptive layers and height ranges until it exists (F5, open
-decision "Layer profile").
+Since F5 an object can carry a layer profile (below), which the plan and
+slicing both read.
+
+**Layer profile (F5, done).** `slicer_fdm::LayerProfile { points: Vec<(z, height)> }`
+is an object's wanted layer height at chosen heights: straight lines between
+the points, the first and last height beyond them, the first layer keeps
+`first_layer_height`. It is compiled to height ranges with a `layer_height`
+each (`LayerProfile::ranges`; a ramp becomes steps of at most 0.01 mm, at
+most 64 per segment, equal neighbours merge), put *before* the object's own
+ranges, so those override it. This happens in `project::own_settings`, so
+`plan_layers` and slicing take the same path and `layer_height_max_change`
+smooths the steps. `PlacedObject.layer_profile` is the input;
+`LayerProfile::check` rejects non-finite or falling points, more than
+`MAX_PROFILE_POINTS` (256) and heights outside `min_layer_height` to
+`max_layer_height` (`ui.invalid_layer_profile`, with the object's name). The
+profile is saved in the project file (`[[items.layer_profile]]` with `z` and
+`height`; `ProjectItem.layer_profile`, `slicer_ui::Item.layer_profile`).
+Limit: like any range, the layer height of a profile sets the layers of the
+whole plate where objects overlap in height (warning
+`slicing.range_layer_height_plate`).
 
 ### UI-G06 (P1): boolean, split and measure operations
 
@@ -686,7 +703,7 @@ largest remaining product gap.
 ## 8. Open decisions
 
 Status on 13 December 2026: four of the six decisions were settled by the
-delivered code; **scene ownership** and **layer profile** remain open.
+delivered code; **scene ownership** remains open (the layer profile was settled by F5).
 
 - **Scene ownership (open).** `slicer-fdm::project` already owns placement, parts and
   volumes. Should it grow into the single scene model for the UI and CLI, or
@@ -704,10 +721,10 @@ delivered code; **scene ownership** and **layer profile** remain open.
   keyed by triangle or by surface region may be more robust; it also changes
   the project and 3MF formats. *Decided:* `Mesh::seams`, `Mesh::supports` and
   `Mesh::extruders`; cut, merge, repair, booleans and transforms keep them.
-- **Layer profile (open).** A list of `(z, height)` points is easy to edit but may not
-  survive a change of model height or scale. A normalized curve is more work.
-  `PlannedLayer` is the *output* of planning, not an editable profile; the
-  input format is still to be chosen (F5).
+- **Layer profile (decided: points).** A list of `(z, height)` points in millimetres
+  above the bed, compiled to height ranges (see UI-G05). It does not follow a
+  change of the model's height or scale; a layer editor should rewrite the
+  points then. `PlannedLayer` stays the *output* of planning.
 - **Streaming (decided: both).** A sink or preview-only result is a larger API change; measure
   the current browser memory first and keep the existing `Output` path as the
   compatibility fallback. *Decided:* `write_gcode_to` (sink) and
@@ -725,7 +742,7 @@ The engine side of this contract is **closed for Phase 1** on
 13 December 2026. All eleven gaps have an engine entry point that meets the
 request: UI-G02, G06 and G09 fully; UI-G01, G03, G04, G07, G08, G10 and G11
 with the limits named in their **Delivered** paragraphs. UI-G05 is
-**partial** (no per-object profile, raft edge case) and is carried as F4/F5.
+**delivered** with F4 (raft edge case) and F5 (per-object profile) done.
 None of the follow-ups blocks the P0 UI wiring (U1 to U4).
 
 The closure was reviewed independently by two further models (omniroute-pro
@@ -758,7 +775,7 @@ the first layer. `cargo fmt --all --check` and `cargo clippy --workspace
 | F2 | UI-G03 | Per-move preview values for scarf-joint ends and flow ramps, if the UI needs them. | P2 (accepted limit) |
 | F3 | UI-G04 | Unit test: paint before and after transform, mirror and lay-flat. | P1, **done** (`slicer-ui/tests/paint_transforms.rs`) |
 | F4 | UI-G05 | `plan_layers` must leave out the raft where slicing does, so plan and `Toolpaths::layers` agree. | P1, **done** (`1ab0c92`): with supports on or enforcers the plan assumes they reach the bed; an XY compensation that empties the first layer is not seen |
-| F5 | UI-G05 | Per-object layer profile as input (decide `(z, height)` points or a curve), round-tripped through the project file. | P1, before the layer editor |
+| F5 | UI-G05 | Per-object layer profile as input (decide `(z, height)` points or a curve), round-tripped through the project file. | P1, **done**: `(z, height)` points (`LayerProfile`), compiled to height ranges, saved in the project file |
 | F6 | UI-G07 | `check_plate` reports `slicing.nothing_to_print` for plates emptied by negative volumes. | P1, **done** (`c73efac`): also for plates too flat for one layer; a compensation that removes everything still passes |
 | F7 | UI-G07 | Prepared meshes from `check_plate`, so slicing does not repair twice. | P2 |
 | F8 | UI-G08 | Browser memory benchmark for a large model. | P2 |
@@ -776,7 +793,7 @@ the only volume scope for settings is `modifier`.
 | U3 | P0 | Preview modes for flow, temperature, fan and acceleration; speed from `PathPreview::speed_mm_s` instead of `print_speed`. | UI-G03 | **done** (`efa5058`): paths without a value are grey; a slice without a map (calibration) offers only the old modes |
 | U4 | P0 | Prepare tab: run `check_plate`, show `mesh.*` warnings, disable Slice on errors. | UI-G07 | **done** (`c4c0f4a`): the check runs in a thread once plate and settings have stayed unchanged for 0.5 s; the warnings show next to the Slice button. The browser has no threads and skips it; there the slice reports the problems |
 | U5 | P1 | Paint tools for seam, support and colour on top of `scene::pick`. | UI-G04 | **done** (`68405b8`): limits below |
-| U6 | P1 | Draw `plan_layers` as a layer-height view; editing waits for F5. | UI-G05 | open |
+| U6 | P1 | Draw `plan_layers` as a layer-height view and edit the profile (`Item.layer_profile`). | UI-G05 | open; F5 is done, the engine takes the profile |
 | U7 | P1 | Boolean, split and measure tools. | UI-G06 | **done**: join, subtract, keep what they share and split into pieces are in the object menu (`Plate::combine`, `Plate::split_selected`); the ruler button measures between two clicked points (`scene::measure`). **Open:** the shortest distance between two models (`closest_point`) |
 | U8 | P2 | Worker: `preview_gcode` for the preview, `write_gcode_to` for export. | UI-G08 | **small version done** (saving plain G-code no longer copies the text); the split into a text-free preview and a streamed export is open, see UI-G08 |
 | U9 | P2 | Legend: time and filament per layer and per object. | UI-G09 | **done** (legend: shown layer and per-object table) |

@@ -455,6 +455,9 @@ pub struct Item {
     /// Ranges of height above the bed that print with settings of their
     /// own (see [`slicer_fdm::HeightRange`]).
     pub ranges: Vec<HeightRange>,
+    /// The layer height wanted at chosen heights (see
+    /// [`slicer_fdm::LayerProfile`]); the object's own ranges override it.
+    pub layer_profile: Option<slicer_fdm::LayerProfile>,
 }
 
 impl Item {
@@ -468,6 +471,7 @@ impl Item {
             parts: Vec::new(),
             volumes: Vec::new(),
             ranges: Vec::new(),
+            layer_profile: None,
         }
     }
 
@@ -659,6 +663,7 @@ impl Item {
             placement: self.placement,
             overrides: &self.overrides,
             ranges: &self.ranges,
+            layer_profile: self.layer_profile.as_ref(),
             volumes: &self.volumes,
         }
     }

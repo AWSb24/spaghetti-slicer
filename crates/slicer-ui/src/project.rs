@@ -82,6 +82,7 @@ pub fn save_project(
                 extruder: item.extruder,
                 parts: item.parts.clone(),
                 ranges: item.ranges.clone(),
+                layer_profile: item.layer_profile.clone(),
                 volumes: item.volumes.clone(),
             });
         }
@@ -146,6 +147,7 @@ pub fn load_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
                         parts: item.parts,
                         volumes: item.volumes,
                         ranges: item.ranges,
+                        layer_profile: item.layer_profile,
                     })
                 })
                 .collect(),
@@ -471,6 +473,7 @@ mod tests {
                     parts: Vec::new(),
                     volumes: Vec::new(),
                     ranges: Vec::new(),
+                    layer_profile: None,
                 },
                 Item {
                     model: Arc::clone(&other),
@@ -525,6 +528,9 @@ mod tests {
                         to: 5.0,
                         values: vec![("infill_density".to_owned(), "100".to_owned())],
                     }],
+                    layer_profile: Some(slicer_fdm::LayerProfile {
+                        points: vec![(1.0, 0.12), (6.0, 0.2)],
+                    }),
                 },
                 Item {
                     model: cut,
@@ -534,6 +540,7 @@ mod tests {
                     parts: Vec::new(),
                     volumes: Vec::new(),
                     ranges: Vec::new(),
+                    layer_profile: None,
                 },
             ],
             selected: Some(1),
@@ -585,6 +592,7 @@ mod tests {
             assert_eq!(a.overrides, b.overrides);
             assert_eq!(a.extruder, b.extruder);
             assert_eq!(a.ranges, b.ranges);
+            assert_eq!(a.layer_profile, b.layer_profile);
             assert_eq!(a.part_count(), b.part_count());
             for index in 0..a.part_count() {
                 assert_eq!(a.part_name(index), b.part_name(index));

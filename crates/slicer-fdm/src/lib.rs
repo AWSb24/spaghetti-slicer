@@ -11,6 +11,7 @@ mod objects;
 mod painted;
 mod plate;
 pub mod preview;
+mod profile;
 pub mod project;
 mod raft;
 mod seam_paint;
@@ -29,6 +30,7 @@ pub use objects::{
     object_settings, range_settings, scopes, setting_entries,
 };
 pub use plate::{ARRANGE_GAP, Placement, arrange, arrange_objects, footprint, top_view};
+pub use profile::{LayerProfile, MAX_PROFILE_POINTS};
 pub use support_volumes::{MAX_SUPPORT_VOLUMES, SupportVolume, SupportVolumeKind};
 pub mod progress;
 

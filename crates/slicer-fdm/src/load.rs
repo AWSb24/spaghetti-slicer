@@ -1851,6 +1851,7 @@ mod tests {
                     extruder: None,
                     parts: Vec::new(),
                     ranges: Vec::new(),
+                    layer_profile: None,
                     volumes: Vec::new(),
                 }],
             ],

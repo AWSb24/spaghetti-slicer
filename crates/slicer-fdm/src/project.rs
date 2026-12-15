@@ -53,6 +53,10 @@
 //! to = 10.0
 //! values = { infill_density = "100" }
 //!
+//! [[items.layer_profile]]            # layer height at chosen heights
+//! z = 2.0                            # mm above the bed
+//! height = 0.12                      # layer height there, in mm
+//!
 //! [[items.volumes]]                  # meshes that are not printed
 //! name = "dense"
 //! kind = "modifier"                  # or "negative", "blocker", "enforcer"
@@ -90,8 +94,8 @@ use slicer_formats::ProjectPackage;
 use slicer_profiles::Settings;
 
 use crate::{
-    HeightRange, MAX_MODIFIERS, MAX_NEGATIVES, MAX_SUPPORT_VOLUMES, MODIFIER_SETTINGS, Modifier,
-    RANGE_SETTINGS, SupportVolume,
+    HeightRange, LayerProfile, MAX_MODIFIERS, MAX_NEGATIVES, MAX_SUPPORT_VOLUMES,
+    MODIFIER_SETTINGS, Modifier, RANGE_SETTINGS, SupportVolume,
 };
 
 /// Name of the part with the project's own data inside the package.
@@ -593,6 +597,9 @@ pub struct PlacedObject<'a> {
     pub overrides: &'a BTreeMap<String, String>,
     /// Ranges of height with settings of their own.
     pub ranges: &'a [HeightRange],
+    /// The layer height wanted at chosen heights, if any (see
+    /// [`LayerProfile`]); its ranges count below `ranges`.
+    pub layer_profile: Option<&'a LayerProfile>,
     /// Its modifiers, negative volumes and support volumes.
     pub volumes: &'a [Volume],
 }
@@ -746,12 +753,26 @@ pub fn own_settings(
 ) -> Result<PlateOwnSettings, Diagnostic> {
     let own = PlateOwnSettings {
         object_settings: object_settings(objects, settings)?,
-        ranges: objects.iter().map(|o| o.ranges.to_vec()).collect(),
+        ranges: objects
+            .iter()
+            .map(|o| {
+                // The profile first: the object's own ranges override it.
+                let mut ranges = o
+                    .layer_profile
+                    .map(LayerProfile::ranges)
+                    .unwrap_or_default();
+                ranges.extend_from_slice(o.ranges);
+                ranges
+            })
+            .collect(),
         modifiers: objects.iter().map(PlacedObject::modifiers).collect(),
         negatives: objects.iter().map(PlacedObject::negatives).collect(),
         support_volumes: objects.iter().map(PlacedObject::support_volumes).collect(),
     };
     for object in objects {
+        if let Some(profile) = object.layer_profile {
+            profile.check(settings, object.name)?;
+        }
         for range in object.ranges {
             if !(range.from.is_finite() && range.to.is_finite() && range.from < range.to) {
                 return Err(Diagnostic::error(
@@ -884,6 +905,8 @@ pub struct ProjectItem {
     pub parts: Vec<Part>,
     /// Ranges of height with settings of their own.
     pub ranges: Vec<HeightRange>,
+    /// The layer height wanted at chosen heights (see [`LayerProfile`]).
+    pub layer_profile: Option<LayerProfile>,
     /// Modifiers, negative volumes and support volumes.
     pub volumes: Vec<Volume>,
 }
@@ -975,6 +998,9 @@ struct ItemDoc {
     /// Ranges of height with settings of their own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     ranges: Vec<RangeDoc>,
+    /// The layer profile: layer height at chosen heights.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    layer_profile: Vec<ProfilePointDoc>,
     /// Modifiers, negative volumes and support volumes; their meshes are
     /// files in the package.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -995,6 +1021,14 @@ struct PartDoc {
     rotation: [f64; 3],
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
     scale: f64,
+}
+
+/// A point of a layer profile.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct ProfilePointDoc {
+    z: f64,
+    height: f64,
 }
 
 /// A range of height that prints with settings of its own.
@@ -1161,6 +1195,12 @@ pub fn write_project(project: &Project, thumbnail: Vec<u8>) -> Result<Vec<u8>, D
             overrides: item.overrides.clone(),
             parts,
             ranges,
+            layer_profile: item
+                .layer_profile
+                .iter()
+                .flat_map(|profile| &profile.points)
+                .map(|&(z, height)| ProfilePointDoc { z, height })
+                .collect(),
             volumes,
         });
     }
@@ -1295,7 +1335,13 @@ pub fn read_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
             plates.push(Vec::new());
         }
         let (mut parts, mut ranges, mut volumes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut layer_profile = None;
         if let Some(doc) = doc {
+            if !doc.layer_profile.is_empty() {
+                layer_profile = Some(LayerProfile {
+                    points: doc.layer_profile.iter().map(|p| (p.z, p.height)).collect(),
+                });
+            }
             parts = parts_from(mesh, &doc.parts);
             ranges = doc.ranges.iter().map(range_from).collect();
             volumes = volumes_from(bytes, &model.name, &doc.volumes, &mut warnings);
@@ -1307,6 +1353,7 @@ pub fn read_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
             extruder: doc.and_then(|d| d.extruder),
             parts,
             ranges,
+            layer_profile,
             volumes,
         });
     }
@@ -1365,6 +1412,7 @@ impl Project {
                     placement: item.placement,
                     overrides: &item.overrides,
                     ranges: &item.ranges,
+                    layer_profile: item.layer_profile.as_ref(),
                     volumes: &item.volumes,
                 })
             })
@@ -1620,6 +1668,7 @@ mod tests {
             extruder: None,
             parts: Vec::new(),
             ranges: Vec::new(),
+            layer_profile: None,
             volumes: Vec::new(),
         };
         let mut first = item(0, [60.0, 70.0]);
@@ -1684,6 +1733,53 @@ mod tests {
         assert_eq!(a.ranges, b.ranges);
         assert_eq!(a.volumes[0].values, b.volumes[0].values);
         assert_eq!(a.volumes[0].transform, b.volumes[0].transform);
+    }
+
+    #[test]
+    fn a_layer_profile_is_written_read_and_planned() {
+        let mut project = sample();
+        let profile = LayerProfile {
+            points: vec![(1.0, 0.1), (4.0, 0.1), (8.0, 0.25)],
+        };
+        project.plates[0][0].layer_profile = Some(profile.clone());
+        let bytes = write_project(&project, Vec::new()).unwrap();
+        let (read, warnings) = read_project(&bytes).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(read.plates[0][0].layer_profile, Some(profile.clone()));
+        assert_eq!(read.plates[1][0].layer_profile, None);
+
+        // The profile's ranges come first, the object's own after them.
+        let settings = project.settings.settings().unwrap();
+        let (meshes, own) = read.plate_input(0, &settings).unwrap();
+        let compiled = profile.ranges();
+        assert_eq!(own.ranges[0].len(), compiled.len() + 1);
+        assert_eq!(own.ranges[0][..compiled.len()], compiled[..]);
+        assert_eq!(own.ranges[0].last().unwrap().values[0].0, "wall_loops");
+
+        // The plan is thin low down and thick high up.
+        let planned = crate::plan_layers(
+            &meshes,
+            own.borrowed(),
+            crate::Placement::AsGiven,
+            &settings,
+            &mut Diagnostics::new(),
+        )
+        .unwrap();
+        let at = |z: f64| planned.iter().find(|l| l.z > z).unwrap().height;
+        assert!(at(2.5) < 0.12, "{planned:?}");
+        assert!(at(9.5) > 0.2, "{planned:?}");
+    }
+
+    #[test]
+    fn an_invalid_layer_profile_names_the_object() {
+        let mut project = sample();
+        project.plates[0][0].layer_profile = Some(LayerProfile {
+            points: vec![(3.0, 0.1), (1.0, 0.1)],
+        });
+        let settings = project.settings.settings().unwrap();
+        let error = project.plate_input(0, &settings).unwrap_err();
+        assert_eq!(error.code, "ui.invalid_layer_profile");
+        assert!(error.message.starts_with("cube: "), "{}", error.message);
     }
 
     #[test]

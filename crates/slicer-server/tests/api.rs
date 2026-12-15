@@ -1203,6 +1203,7 @@ fn app_project() -> Vec<u8> {
         extruder: None,
         parts: Vec::new(),
         ranges: Vec::new(),
+        layer_profile: None,
         volumes: Vec::new(),
     };
     let project = Project {
