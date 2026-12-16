@@ -31,6 +31,8 @@
 technology = "fdm"
 bed_size_x = 256.0
 bed_size_y = 256.0
+# The corner of the filament cutter.
+bed_exclude_area = "0x0,18x0,18x28,0x28"
 max_print_height = 250.0
 nozzle_diameter = 0.4
 printer_model = "Bambu Lab X1 Carbon"

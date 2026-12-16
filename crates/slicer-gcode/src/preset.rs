@@ -214,6 +214,11 @@ impl Preset {
             let Some(value) = ours.get(name).filter(|&v| theirs.get(name) != Some(v)) else {
                 continue;
             };
+            // Settings without an excluded area do not take away that of the
+            // printer.
+            if name == "bed_exclude_area" && value.is_empty() {
+                continue;
+            }
             let kind = option_type(orca).unwrap_or_default();
             let value = if kind.ends_with('s') {
                 Variable::vector(value.split(',').map(|v| typed(v.trim())))

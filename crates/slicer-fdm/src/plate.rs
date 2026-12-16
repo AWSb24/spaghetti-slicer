@@ -47,8 +47,99 @@ pub(crate) fn merge(objects: &[Mesh], placement: Placement) -> Mesh {
     mesh
 }
 
+/// The excluded area of the bed (`bed_exclude_area`) in bed coordinates;
+/// `None` for none, and for an outline without area.
+fn excluded(settings: &Settings) -> Option<Shapes> {
+    // The settings are checked before slicing; a text that does not parse
+    // is reported there.
+    let points = settings.bed_exclude_points().ok()?;
+    let contour: Contour = points
+        .iter()
+        .map(|&(x, y)| [x - settings.bed_origin_x, y - settings.bed_origin_y])
+        .collect();
+    (contour.len() > 2 && polygon::signed_area(&contour).abs() > MIN_OVERLAP)
+        .then(|| vec![vec![contour]])
+}
+
+/// Area in mm² of the outline `outline` that lies in `area`.
+fn reach(outline: Contour, area: &Shapes) -> f64 {
+    polygon::area(&polygon::intersection(&vec![vec![outline]], area))
+}
+
+/// Runs `place` for a bed that keeps clear of the excluded area: on the
+/// whole bed if nothing reaches into the area there, else on the largest of
+/// the rectangles beside, before or behind the area's bounding box that
+/// takes every object. `moved` shifts a place by an offset and `outline`
+/// gives the outline seen from above of object `i` at its place. Where no
+/// rectangle takes all objects, the places on the whole bed are returned,
+/// and slicing warns about the object in the area.
+// ponytail: rectangles beside the area's bounding box, so an area in the
+// middle of the bed wastes more room than packing around its outline would.
+pub(crate) fn keeping_out<S: Clone>(
+    settings: &Settings,
+    place: impl Fn(&Settings) -> Vec<S>,
+    moved: impl Fn(S, Point) -> S,
+    outline: impl Fn(usize, &S) -> Contour,
+) -> Vec<S> {
+    let whole = place(settings);
+    let Some(area) = excluded(settings) else {
+        return whole;
+    };
+    let clear = |spots: &[S]| {
+        (spots.iter().enumerate()).all(|(i, s)| reach(outline(i, s), &area) <= MIN_OVERLAP)
+    };
+    if clear(&whole) {
+        return whole;
+    }
+    let bed = [settings.bed_size_x, settings.bed_size_y];
+    let mut low = bed;
+    let mut high = [0.0_f64, 0.0];
+    for point in area.iter().flatten().flatten() {
+        for a in 0..2 {
+            low[a] = low[a].min(point[a]);
+            high[a] = high[a].max(point[a]);
+        }
+    }
+    let mut free = [
+        ([high[0], 0.0], bed),
+        ([0.0, 0.0], [low[0], bed[1]]),
+        ([0.0, high[1]], bed),
+        ([0.0, 0.0], [bed[0], low[1]]),
+    ]
+    .map(|(from, to)| {
+        let from = [from[0].clamp(0.0, bed[0]), from[1].clamp(0.0, bed[1])];
+        let size = [
+            to[0].clamp(0.0, bed[0]) - from[0],
+            to[1].clamp(0.0, bed[1]) - from[1],
+        ];
+        (from, size)
+    });
+    free.sort_by(|a, b| (b.1[0] * b.1[1]).total_cmp(&(a.1[0] * a.1[1])));
+    for (from, size) in free {
+        if size[0] <= 0.0 || size[1] <= 0.0 {
+            continue;
+        }
+        let part = Settings {
+            bed_size_x: size[0],
+            bed_size_y: size[1],
+            ..settings.clone()
+        };
+        let spots = place(&part);
+        let inside = spots.iter().enumerate().all(|(i, s)| {
+            (outline(i, s).iter()).all(|p| {
+                (0..2).all(|a| p[a] >= -EDGE_TOLERANCE && p[a] <= size[a] + EDGE_TOLERANCE)
+            })
+        });
+        if inside {
+            return spots.into_iter().map(|s| moved(s, from)).collect();
+        }
+    }
+    whole
+}
+
 /// Fails if an object placed as given reaches over the edge of the bed, and
-/// warns about objects whose outlines seen from above overlap.
+/// warns about objects whose outlines seen from above overlap or reach into
+/// the excluded area of the bed.
 pub(crate) fn check(
     objects: &[Mesh],
     placement: Placement,
@@ -67,6 +158,37 @@ pub(crate) fn check(
                     footprint: [min[0], min[1], max[0], max[1]],
                     bed,
                 });
+            }
+        }
+    }
+    if let Some(area) = excluded(settings) {
+        // Objects placed as given stay; centred ones move as one group.
+        let shift = match placement {
+            Placement::AsGiven => [0.0, 0.0],
+            Placement::Centre => merge(objects, placement)
+                .bounds()
+                .map_or([0.0, 0.0], |(min, max)| {
+                    [0, 1].map(|a| bed[a] / 2.0 - (min[a] + max[a]) / 2.0)
+                }),
+        };
+        for (object, mesh) in objects.iter().enumerate() {
+            let outline: Contour = footprint(mesh)
+                .iter()
+                .map(|p| [p[0] + shift[0], p[1] + shift[1]])
+                .collect();
+            let overlap = reach(outline, &area);
+            if overlap > MIN_OVERLAP {
+                diagnostics.push(
+                    Diagnostic::warning(
+                        "slicing.bed_excluded_area",
+                        format!(
+                            "object {} reaches {overlap:.1} mm² into the excluded area of the bed",
+                            object + 1
+                        ),
+                    )
+                    .with("object", (object + 1).to_string())
+                    .with("area", format!("{overlap:.3}")),
+                );
             }
         }
     }
@@ -183,6 +305,24 @@ pub(crate) fn spacing(settings: &Settings, gap: f64) -> f64 {
 // `arrange_outlines` or `arrange_rotation`. This stays the default so
 // that existing arrangements keep their places.
 pub fn arrange(sizes: &[[f64; 2]], settings: &Settings, gap: f64) -> Vec<Point> {
+    keeping_out(
+        settings,
+        |settings| rows(sizes, settings, gap),
+        |corner: Point, by| [corner[0] + by[0], corner[1] + by[1]],
+        |i, &[x, y]| {
+            let [width, depth] = sizes[i];
+            vec![
+                [x, y],
+                [x + width, y],
+                [x + width, y + depth],
+                [x, y + depth],
+            ]
+        },
+    )
+}
+
+/// [`arrange`] on the whole bed, the excluded area not looked at.
+pub(crate) fn rows(sizes: &[[f64; 2]], settings: &Settings, gap: f64) -> Vec<Point> {
     let bed = [settings.bed_size_x, settings.bed_size_y];
     let gap = spacing(settings, gap);
     let mut order: Vec<usize> = (0..sizes.len()).collect();
@@ -417,6 +557,110 @@ mod tests {
         assert!(
             (area - 3.0 * std::f64::consts::PI * 100.0).abs() < 15.0,
             "{area}"
+        );
+    }
+
+    /// A box of `width` by `depth` mm and 1 mm height with its front left
+    /// corner at `(x, y)`.
+    fn slab(x: f64, y: f64, width: f64, depth: f64) -> Mesh {
+        let vertices = [0.0, 1.0]
+            .into_iter()
+            .flat_map(|z| {
+                [
+                    [x, y, z],
+                    [x + width, y, z],
+                    [x + width, y + depth, z],
+                    [x, y + depth, z],
+                ]
+            })
+            .collect();
+        Mesh {
+            vertices,
+            triangles: vec![[0, 1, 2], [4, 5, 6], [0, 2, 3], [4, 6, 7]],
+            ..Mesh::default()
+        }
+    }
+
+    /// A 256 mm bed with the cutter corner of the Bambu Lab X1.
+    fn x1c() -> Settings {
+        Settings {
+            bed_size_x: 256.0,
+            bed_size_y: 256.0,
+            bed_exclude_area: "0x0,18x0,18x28,0x28".to_owned(),
+            ..Settings::default()
+        }
+    }
+
+    fn codes(objects: &[Mesh], placement: Placement, settings: &Settings) -> Vec<String> {
+        let mut diagnostics = Diagnostics::new();
+        check(objects, placement, settings, &mut diagnostics).unwrap();
+        (diagnostics.as_slice().iter())
+            .map(|d| d.code.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn an_object_in_the_excluded_area_is_warned_about() {
+        let settings = x1c();
+        let inside = [slab(5.0, 5.0, 20.0, 20.0)];
+        assert_eq!(
+            codes(&inside, Placement::AsGiven, &settings),
+            ["slicing.bed_excluded_area"]
+        );
+        // Centred, the same box goes to the middle of the bed.
+        assert!(codes(&inside, Placement::Centre, &settings).is_empty());
+        let beside = [slab(18.0, 0.0, 20.0, 20.0)];
+        assert!(codes(&beside, Placement::AsGiven, &settings).is_empty());
+        // A centred object as large as the bed reaches into the corner.
+        assert_eq!(
+            codes(
+                &[slab(0.0, 0.0, 256.0, 256.0)],
+                Placement::Centre,
+                &settings
+            ),
+            ["slicing.bed_excluded_area"]
+        );
+    }
+
+    #[test]
+    fn arranging_keeps_out_of_the_excluded_area_and_else_stays() {
+        let without = Settings {
+            bed_exclude_area: String::new(),
+            ..x1c()
+        };
+        // Small objects sit in the middle, away from the corner: unchanged.
+        let small = [[20.0, 20.0], [20.0, 20.0]];
+        assert_eq!(
+            arrange(&small, &x1c(), ARRANGE_GAP),
+            arrange(&small, &without, ARRANGE_GAP)
+        );
+        // Nearly the width of the bed: in the middle it would cover the
+        // corner, so it goes behind the area.
+        let wide = [[250.0, 220.0]];
+        let corner = arrange(&wide, &x1c(), ARRANGE_GAP)[0];
+        assert!(corner[1] >= 28.0 - 1e-9, "{corner:?}");
+        assert!(corner[1] + 220.0 <= 256.0 + 1e-9, "{corner:?}");
+        // Too large for any part beside the area: left where it was.
+        let huge = [[250.0, 250.0]];
+        assert_eq!(
+            arrange(&huge, &x1c(), ARRANGE_GAP),
+            arrange(&huge, &without, ARRANGE_GAP)
+        );
+    }
+
+    #[test]
+    fn the_excluded_area_counts_in_g_code_coordinates() {
+        // A printer that counts from the middle of the bed.
+        let settings = Settings {
+            bed_origin_x: -128.0,
+            bed_origin_y: -128.0,
+            bed_exclude_area: "-128x-128,-110x-128,-110x-100,-128x-100".to_owned(),
+            ..x1c()
+        };
+        let inside = [slab(5.0, 5.0, 5.0, 5.0)];
+        assert_eq!(
+            codes(&inside, Placement::AsGiven, &settings),
+            ["slicing.bed_excluded_area"]
         );
     }
 }

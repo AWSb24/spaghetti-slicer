@@ -23,8 +23,10 @@ do not change how the model is sliced; custom G-code still sees them.
   filament with their main nozzle.
 - Purge volumes come from `flush_volumes` or the filament colours, else
   280 mm³.
-- Excluded areas of a bed, such as the cutter corner of the X1, are not kept
-  clear.
+- Excluded areas of a bed (`bed_exclude_area`), such as the cutter corner of
+  the X1: arranging keeps objects out of them and slicing warns about one
+  that reaches in. Only the objects count, not their brim, skirt, supports or
+  the prime tower.
 - Some presets name a default process or filament that does not exist; they
   got the first compatible one (`tools/printers.py` lists them; no Bambu Lab
   preset is among them). 22 presets of Anycubic, Custom, Eryone, Kingroon and
