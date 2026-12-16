@@ -350,6 +350,11 @@ pub struct App {
     device: device::Device,
     /// What the project says about itself, shown on the Project tab.
     info: ProjectInfo,
+    /// The projects opened or saved last, newest first, for the Home tab.
+    recent: Vec<PathBuf>,
+    /// Whether the question about discarding the models of the plates is
+    /// open, before a new project starts.
+    confirm_new: bool,
 }
 
 impl App {
@@ -364,6 +369,9 @@ impl App {
         set_language(Language::from_code(language.as_deref().unwrap_or("en")));
         let setup = stored("setup").map_or_else(Setup::default, |text| Setup::from_text(&text));
         let last: Vec<PathBuf> = stored("files")
+            .map(|text| text.lines().map(PathBuf::from).collect())
+            .unwrap_or_default();
+        let recent: Vec<PathBuf> = stored("recent")
             .map(|text| text.lines().map(PathBuf::from).collect())
             .unwrap_or_default();
         let base = Settings::default();
@@ -420,6 +428,8 @@ impl App {
                 stored("device_start").is_none_or(|start| start == "true"),
             ),
             info: ProjectInfo::default(),
+            recent,
+            confirm_new: false,
             setup,
         };
         app.refresh_builtin();
@@ -497,6 +507,12 @@ impl App {
             .map(|(path, _)| path.to_string_lossy().into_owned())
             .collect();
         storage.set_string("files", files.join("\n"));
+        let recent: Vec<String> = self
+            .recent
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        storage.set_string("recent", recent.join("\n"));
         let (address, key, start) = self.device.stored();
         storage.set_string("device_target", address.to_owned());
         storage.set_string("device_key", key.to_owned());
@@ -616,6 +632,7 @@ impl App {
             Ok(loaded) => loaded,
             Err(error) => return self.note(Level::Error, format!("{name}: {}", error.message)),
         };
+        remember(&mut self.recent, path);
         let settings = project.settings;
         self.info = project.info;
         self.use_settings_files(settings.files.clone());
@@ -710,10 +727,68 @@ impl App {
         match written {
             Ok(()) => {
                 self.project_path = Some(path.to_path_buf());
+                remember(&mut self.recent, path);
                 self.note(Level::Info, format!("Saved project {name}"));
             }
             Err(text) => self.note(Level::Error, text),
         }
+    }
+
+    /// Starts a new project, or asks first when models would be lost.
+    fn request_new_project(&mut self) {
+        if self.plates.model_counts(&self.plate).iter().sum::<usize>() > 0 {
+            self.confirm_new = true;
+        } else {
+            self.new_project();
+        }
+    }
+
+    /// Empties the plates and everything that belongs to the project.
+    fn new_project(&mut self) {
+        let serial = self.plate.serial + 1;
+        self.plates = Plates::new();
+        self.plate = Plate::default();
+        self.plate.serial = serial;
+        self.view3d.forget_models();
+        self.sliced = None;
+        self.job = None;
+        self.queue.clear();
+        self.check = None;
+        self.cut = None;
+        self.face_mode = false;
+        self.paint = None;
+        self.measure = None;
+        self.layers = None;
+        self.tree = None;
+        self.reset_drafts(None);
+        self.project_path = None;
+        self.info = ProjectInfo::default();
+        self.confirm_new = false;
+        self.tab = Tab::Plate;
+    }
+
+    /// Asks whether the models on the plates may be discarded.
+    fn confirm_new_window(&mut self, ctx: &egui::Context) {
+        if !self.confirm_new {
+            return;
+        }
+        egui::Window::new(tr("New project"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(tr(
+                    "Discard the models on the plates? Unsaved changes are lost.",
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Discard and start new")).clicked() {
+                        self.new_project();
+                    }
+                    if ui.button(tr("Cancel")).clicked() {
+                        self.confirm_new = false;
+                    }
+                });
+            });
     }
 
     fn pick_project(&mut self, ctx: &egui::Context) {
@@ -2415,6 +2490,9 @@ impl App {
                     }
                 });
                 ui.separator();
+                if ui.button(tr("New project")).clicked() {
+                    self.request_new_project();
+                }
                 if ui
                     .add(egui::Button::new(tr("Open project…")).shortcut_text("Ctrl+O"))
                     .on_hover_text(tr(
@@ -4084,6 +4162,16 @@ fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Resp
     response
 }
 
+/// How many projects the list of recent ones keeps.
+const RECENT_MAX: usize = 8;
+
+/// Puts `path` at the front of the recent projects.
+fn remember(recent: &mut Vec<PathBuf>, path: &Path) {
+    recent.retain(|other| other != path);
+    recent.insert(0, path.to_path_buf());
+    recent.truncate(RECENT_MAX);
+}
+
 /// The text of a settings file or built-in profile, or what went wrong.
 fn read_text(path: &Path) -> Result<String, String> {
     builtin_text(path).unwrap_or_else(|| {
@@ -4166,6 +4254,7 @@ impl eframe::App for App {
         );
         self.calibration_window(&ctx);
         self.printer_picker(&ctx);
+        self.confirm_new_window(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::CANVAS))
             .show(ui, |ui| {
@@ -4293,5 +4382,48 @@ mod tests {
         app.save_project_now();
         assert!(path.exists());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn remember_keeps_the_newest_first_without_duplicates() {
+        let mut recent = Vec::new();
+        for index in 0..10 {
+            remember(&mut recent, Path::new(&format!("project-{index}.3mf")));
+        }
+        assert_eq!(recent.len(), RECENT_MAX);
+        assert_eq!(recent[0], PathBuf::from("project-9.3mf"));
+        assert_eq!(recent[7], PathBuf::from("project-2.3mf"));
+
+        // One already in the list moves to the front instead of repeating.
+        remember(&mut recent, Path::new("project-5.3mf"));
+        assert_eq!(recent.len(), RECENT_MAX);
+        assert_eq!(recent[0], PathBuf::from("project-5.3mf"));
+        assert_eq!(recent[1], PathBuf::from("project-9.3mf"));
+        assert_eq!(recent[7], PathBuf::from("project-2.3mf"));
+        assert_eq!(
+            recent
+                .iter()
+                .filter(|path| *path == Path::new("project-5.3mf"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn new_project_empties_the_plate() {
+        let mut app = App::new(&[], None);
+        let model = Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 2.0)).unwrap();
+        app.plate.add(model, &app.base);
+        app.project_path = Some(PathBuf::from("a.3mf"));
+
+        // Models on the plate are only discarded after asking.
+        app.request_new_project();
+        assert!(app.confirm_new);
+        assert_eq!(app.plate.items.len(), 1);
+
+        app.new_project();
+        assert!(app.plate.items.is_empty());
+        assert!(app.project_path.is_none());
+        assert!(!app.confirm_new);
     }
 }

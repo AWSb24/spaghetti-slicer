@@ -287,6 +287,11 @@ fn german(text: &str) -> Option<&'static str> {
         "Name of the project" => "Name des Projekts",
         "Negative volume" => "Negativvolumen",
         "New plate" => "Neue Platte",
+        "New project" => "Neues Projekt",
+        "Discard the models on the plates? Unsaved changes are lost." => {
+            "Modelle auf den Druckplatten verwerfen? Nicht Gespeichertes geht verloren."
+        }
+        "Discard and start new" => "Verwerfen und neu beginnen",
         "Next" => "Weiter",
         "No printer matches the search." => "Kein Drucker passt zur Suche.",
         "No purge volumes; every tool change shares the solid tower layer" => {
