@@ -31,8 +31,8 @@ use slicer_ui::plate::{
 };
 use slicer_ui::plates::{self, Plates};
 use slicer_ui::profiles::{
-    ROLES, Setup, builtin_path, builtin_text, fit_processes, import_orca_files, profile_name,
-    replace_profiles, standard_process,
+    ROLES, Setup, builtin_path, builtin_text, fit_processes, import_orca_files, preset_name,
+    profile_name, replace_profiles, standard_process,
 };
 use slicer_ui::project::{
     ProjectInfo, ProjectSettings, is_orca_project, is_project, load_orca_project, load_project,
@@ -60,6 +60,7 @@ mod device;
 mod layer_panel;
 mod layer_plot;
 mod paint_panel;
+mod printer_picker;
 mod project_page;
 
 /// How serious a message in the side panel is.
@@ -319,6 +320,8 @@ pub struct App {
     measure: Option<Vec<[f64; 3]>>,
     /// The layer-height panel, while it is open.
     layers: Option<LayerPanel>,
+    /// What is typed into the search of the printer list, while it is open.
+    printer_search: Option<String>,
     /// The cut dialog, if open.
     cut: Option<CutDialog>,
     /// Whether the G-code view of the preview is unfolded.
@@ -397,6 +400,7 @@ impl App {
             paint: None,
             measure: None,
             layers: None,
+            printer_search: None,
             cut: None,
             gcode_open: true,
             calibrate: Default::default(),
@@ -451,6 +455,15 @@ impl App {
         };
         self.setup = setup;
         self.refresh_builtin();
+        // A printer preset stands for the whole printer, so the assistant
+        // leaves it alone.
+        if self
+            .files
+            .iter()
+            .any(|(path, _)| preset_name(path).is_some())
+        {
+            return;
+        }
         let paths: Vec<PathBuf> = self.files.iter().map(|(path, _)| path.clone()).collect();
         let listing = self.profiles.listing();
         let choice = listing.choice_of(&paths);
@@ -1092,10 +1105,14 @@ impl App {
         let paths: Vec<PathBuf> = self.files.iter().map(|(path, _)| path.clone()).collect();
         let mut action = None;
         let shown = self.current.clone().unwrap_or_else(|_| self.base.clone());
-        let printer_summary = format!(
-            "{} mm · {:.0} × {:.0}",
-            self.base.nozzle_diameter, self.base.bed_size_x, self.base.bed_size_y
-        );
+        let printer_summary = if self.base.printer_preset.is_empty() {
+            format!(
+                "{} mm · {:.0} × {:.0}",
+                self.base.nozzle_diameter, self.base.bed_size_x, self.base.bed_size_y
+            )
+        } else {
+            self.base.printer_preset.clone()
+        };
         let filament_summary = format!("×{}", filaments::count(&shown));
         let objects_summary = self.plate.items.len().to_string();
         let process_summary = format!("{} mm", shown.layer_height);
@@ -1111,6 +1128,16 @@ impl App {
                     self.profile_dialog = Some(ProfileKind::Printer);
                 }
             });
+            if !self.base.printer_preset.is_empty() {
+                ui.label(RichText::new(&self.base.printer_preset).strong());
+            }
+            if ui
+                .button(tr("All printers…"))
+                .on_hover_text(tr("Search all printers"))
+                .clicked()
+            {
+                self.printer_search = Some(String::new());
+            }
             let base = &self.base;
             ui.label(
                 RichText::new(format!(
@@ -4082,6 +4109,7 @@ impl eframe::App for App {
             self.current.as_ref().ok(),
         );
         self.calibration_window(&ctx);
+        self.printer_picker(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::CANVAS))
             .show(ui, |ui| {

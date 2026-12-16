@@ -62,20 +62,16 @@ Bambus Wiki geprüft) **keine öffentliche, offiziell dokumentierte API**.
 - Die PRD-Frage Q4 ist damit erst zum Teil beantwortet. Getestet wird an einer
   X1 Carbon mit AMS.
 
-## Druckerwahl mit den Voreinstellungen von Orca und Bambu
+## Druckerwahl mit den Voreinstellungen von Orca und Bambu: gebaut am 16.12.
 
-Die Engine kennt 1215 Drucker ([printers.md](printers.md)), die Oberfläche
-bietet sie noch nicht an. Dafür vorhanden:
+„Alle Drucker…“ in der Drucker-Sektion öffnet die Suche über alle 1215
+Voreinstellungen (`app/printer_picker.rs`). Ein Preset ist eine eingebaute
+Settings-Datei `preset:<Name>` (`slicer_ui::profiles`); Filament- und
+Prozessprofile liegen darüber, ein Druckerprofil ersetzt es.
 
-- `slicer_printers::index()` listet Hersteller, Name, Modell und Düse.
-- `slicer_printers::printer(name)?.settings()?` liefert die vollständigen
-  `Settings`, einschließlich `printer_preset`. Nur `printer_preset` zu setzen
-  reicht nicht.
-- Neue Einstellungen: `printer_preset`, `dialect`, `bed_origin_x`,
-  `bed_origin_y`, `bed_round`, `extruder_offsets`. Die 3D-Ansicht muss runde
-  Betten (`bed_round`) selbst zeichnen; die Koordinaten im Programm zählen
-  weiter ab der vorderen linken Ecke.
-- Neue Fehler: `GcodeError::Template`, `UnknownPrinter`, `OutsideRoundBed`.
+Offen: am Bildschirm ansehen. Runde Betten (`bed_round`) zeichnet die
+3D-Ansicht noch als Rechteck. Der Einrichtungsassistent bietet die Presets
+nicht an und lässt ein gewähltes unverändert.
 
 ## Nicht überschreiben
 

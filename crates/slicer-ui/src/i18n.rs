@@ -92,6 +92,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Add settings file…" => "Einstellungsdatei hinzufügen…",
         "Added the part to the object" => "Das Teil wurde dem Objekt hinzugefügt",
         "Advanced" => "Erweitert",
+        "All printers" => "Alle Drucker",
+        "All printers…" => "Alle Drucker…",
         "All settings" => "Alle Einstellungen",
         "All settings…" => "Alle Einstellungen…",
         "Arrange" => "Anordnen",
@@ -361,6 +363,7 @@ fn german(text: &str) -> Option<&'static str> {
         }
         "Scale" => "Skalierung",
         "Seam" => "Naht",
+        "Search" => "Suchen",
         "Search all printers" => "Alle Drucker durchsuchen",
         "Search names and descriptions" => "Namen und Beschreibungen durchsuchen",
         "Segments of this layer shown, in printing order" => {
