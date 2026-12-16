@@ -58,6 +58,7 @@ use crate::wizard::{Wizard, WizardEnd};
 mod calibrate;
 mod device;
 mod layer_panel;
+mod layer_plot;
 mod paint_panel;
 mod project_page;
 

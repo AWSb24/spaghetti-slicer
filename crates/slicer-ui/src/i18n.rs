@@ -123,6 +123,9 @@ fn german(text: &str) -> Option<&'static str> {
         "Choose your printers and filaments" => "Drucker und Filamente wählen",
         "Clear" => "Leeren",
         "Clear all" => "Alles leeren",
+        "Click to add a point, drag to move one, right-click to remove" => {
+            "Klick legt einen Punkt an, Ziehen verschiebt ihn, Rechtsklick entfernt ihn"
+        }
         "Close without changes" => "Ohne Änderungen schließen",
         "Colour" => "Farbe",
         "Colours, kinds, filament slots and flush volumes" => {
@@ -191,6 +194,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Generating paths" => "Pfade werden erzeugt",
         "Has settings of its own" => "Hat eigene Einstellungen",
         "Height" => "Höhe",
+        "Height above the bed in mm" => "Höhe über dem Bett in mm",
         "Height range" => "Höhenbereich",
         "Height ranges" => "Höhenbereiche",
         "Hide" => "Verbergen",

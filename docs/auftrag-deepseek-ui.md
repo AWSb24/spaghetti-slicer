@@ -13,19 +13,13 @@ Anbindung an Bambu-Lab-Drucker.
 ist gemergt, F5 (Schichtprofil je Objekt, `bd50f21`) in der Engine auch.
 `feature/move-only` (PR 4) ist noch offen und gehört dir.
 
-## Deine Aufgabe jetzt: U6 fertig bauen
+## U6: gebaut am 16.12.
 
-Die Ansicht soll das Schichtprofil eines Objekts bearbeiten
-(`slicer_ui::Item.layer_profile`).
-
-- Vorgaben: UI-G05 und der Abschnitt „Layer profile (F5)“ in
-  [ui-engine-interface.md](ui-engine-interface.md).
-- Fertig, wenn: das Profil beim Speichern und Laden der Projektdatei erhalten
-  bleibt, Fehler aus `LayerProfile::check` angezeigt werden, alle Texte über
-  `tr()` laufen (Deutsch und Englisch), kein `unwrap` dazukommt und die Dateien
-  LF haben.
-- Bekannt: Die Ansicht rechnet den Schichtplan im UI-Thread und beim Ziehen
-  eines Modells ständig neu.
+Das Schichtprofil des gewählten Objekts lässt sich in der Schichthöhen-Ansicht
+bearbeiten (`slicer_ui::layer_edit`, `app/layer_plot.rs`,
+`app/layer_panel.rs`). Offen: am Bildschirm ansehen, vor allem die Höhe der
+Ansicht in einem kleinen Fenster. Bekannt: Der Schichtplan wird weiter im
+UI-Thread gerechnet, seit U6 nur noch bei losgelassener Maustaste.
 
 Arbeitsweise: Über `omniroute-flash` `run_agent` kannst du die Dateien selbst
 lesen und, mit `allow_write`, ändern. Gearbeitet wird auf einem eigenen Branch,

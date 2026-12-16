@@ -178,10 +178,11 @@ fn same_point(a: f64, b: f64) -> bool {
     (a - b).abs() <= SAME_Z
 }
 
-/// The layer heights a moved point is kept between, in millimetres: the limits
-/// of `settings` where they set one, and [`LOWEST_HEIGHT`] below and no limit
-/// above where they do not.
-fn height_limits(settings: &Settings) -> (f64, f64) {
+/// The layer heights a point of a profile is kept between, in millimetres:
+/// the limits of `settings` where they set one, and [`LOWEST_HEIGHT`] below
+/// and no limit above where they do not. A plot of the profile uses the same
+/// limits.
+pub fn height_limits(settings: &Settings) -> (f64, f64) {
     let minimum = settings.min_layer_height;
     let thinnest = if minimum.is_finite() && minimum > 0.0 {
         minimum
