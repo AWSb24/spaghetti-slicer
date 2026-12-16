@@ -350,12 +350,14 @@ fn german(text: &str) -> Option<&'static str> {
             "Geöffnete oder gespeicherte Projekte erscheinen hier."
         }
         "Remove from this list" => "Aus dieser Liste entfernen",
-        "File not found" => "Datei nicht gefunden",
-        "Online" => "Online",
-        "User manual" => "Handbuch",
-        "Opens in your web browser. Downloaded 3MF files can be opened here." => {
-            "Öffnet sich im Webbrowser. Heruntergeladene 3MF-Dateien kannst du hier öffnen."
+        "File is missing" => "Datei fehlt",
+        "Recent" => "Zuletzt",
+        "Create new project" => "Neues Projekt anlegen",
+        "Open project" => "Projekt öffnen",
+        "The browser cannot open a file again by itself." => {
+            "Der Browser kann eine Datei nicht von selbst erneut öffnen."
         }
+        "User manual" => "Handbuch",
         "Put on plate" => "Auf die Platte legen",
         "Quality" => "Qualität",
         "Ready" => "Fertig",

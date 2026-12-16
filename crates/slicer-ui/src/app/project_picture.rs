@@ -1,7 +1,5 @@
-//! Preview picture stored inside a 3MF project file.
-//!
-//! Used for the list of recent projects: the thumbnail is read from the
-//! project archive, decoded and uploaded as an egui texture.
+//! What the list of recent projects shows of a project file: its picture,
+//! read from the archive, and the time of its last change.
 
 use std::path::Path;
 
@@ -13,20 +11,60 @@ use crate::platform;
 const MAX_EDGE: u32 = 2048;
 
 /// Names of the archive parts that may hold the preview picture, in order of
-/// preference: our own projects first, then Orca Slicer / Bambu Studio.
-const PART_NAMES: [&str; 2] = ["Metadata/thumbnail.png", "Metadata/plate_1.png"];
+/// preference: our own projects first, then the cover picture and the first
+/// plate of Orca Slicer / Bambu Studio.
+const PART_NAMES: [&str; 3] = [
+    "Metadata/thumbnail.png",
+    "Auxiliaries/.thumbnails/thumbnail_3mf.png",
+    "Metadata/plate_1.png",
+];
 
-/// Loads the preview picture of the project at `path` as a texture.
-///
-/// Reads the file, takes the first available thumbnail part from the archive,
-/// decodes it and uploads it as a texture named after the path. Returns `None`
-/// if anything fails.
-pub fn load(ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
+/// One recent project as the Home tab shows it.
+pub struct RecentEntry {
+    /// The picture stored in the file, if it has a usable one.
+    pub picture: Option<TextureHandle>,
+    /// When the file was changed last, in local time.
+    pub date: Option<String>,
+    /// Whether the file was there when it was read.
+    pub exists: bool,
+}
+
+/// Reads what the Home tab shows of the project at `path`.
+pub fn read(ctx: &egui::Context, path: &Path) -> RecentEntry {
+    let metadata = std::fs::metadata(path);
+    RecentEntry {
+        picture: load(ctx, path),
+        date: metadata
+            .as_ref()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .map(local_time),
+        exists: metadata.is_ok(),
+    }
+}
+
+/// `time` as `2026-12-16 14:30:00` in the local time zone.
+#[cfg(not(target_arch = "wasm32"))]
+fn local_time(time: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Local>::from(time)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+/// The browser has no files with dates, and lists no recent projects.
+#[cfg(target_arch = "wasm32")]
+fn local_time(_time: std::time::SystemTime) -> String {
+    String::new()
+}
+
+/// Loads the picture of the project at `path` as a texture: the first part
+/// of [`PART_NAMES`] that is a usable picture. `None` if there is none.
+fn load(ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
     let bytes = platform::read(path).ok()?;
-    let part = PART_NAMES
-        .iter()
-        .find_map(|name| slicer_formats::read_file(&bytes, name).ok().flatten())?;
-    let image = decode(&part)?;
+    let image = PART_NAMES.iter().find_map(|name| {
+        let part = slicer_formats::read_file(&bytes, name).ok().flatten()?;
+        decode(&part)
+    })?;
     Some(ctx.load_texture(
         path.to_string_lossy().into_owned(),
         image,

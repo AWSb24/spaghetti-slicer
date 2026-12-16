@@ -66,6 +66,7 @@ mod project_page;
 mod project_picture;
 
 use home_page::HomeAction;
+use project_picture::RecentEntry;
 
 /// How serious a message in the side panel is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,8 +358,8 @@ pub struct App {
     info: ProjectInfo,
     /// The projects opened or saved last, newest first, for the Home tab.
     recent: Vec<PathBuf>,
-    /// The pictures of the recent projects, as far as they were read.
-    pictures: BTreeMap<PathBuf, Option<egui::TextureHandle>>,
+    /// What the Home tab shows of the recent projects, as far as read.
+    recent_entries: BTreeMap<PathBuf, RecentEntry>,
     /// Whether the question about discarding the models of the plates is
     /// open, before a new project starts.
     confirm_new: bool,
@@ -440,7 +441,7 @@ impl App {
             ),
             info: ProjectInfo::default(),
             recent,
-            pictures: BTreeMap::new(),
+            recent_entries: BTreeMap::new(),
             confirm_new: false,
             setup,
         };
@@ -645,7 +646,7 @@ impl App {
             Err(error) => return self.note(Level::Error, format!("{name}: {}", error.message)),
         };
         remember(&mut self.recent, path);
-        self.pictures.remove(path);
+        self.recent_entries.remove(path);
         let settings = project.settings;
         self.info = project.info;
         self.use_settings_files(settings.files.clone());
@@ -741,16 +742,16 @@ impl App {
             Ok(()) => {
                 self.project_path = Some(path.to_path_buf());
                 remember(&mut self.recent, path);
-                self.pictures.remove(path);
+                self.recent_entries.remove(path);
                 self.note(Level::Info, format!("Saved project {name}"));
             }
             Err(text) => self.note(Level::Error, text),
         }
     }
 
-    /// Reads the picture of one recent project that has none yet: one a
-    /// frame, so that large files do not stall the window all at once.
-    fn load_picture(&mut self, ctx: &egui::Context) {
+    /// Reads one recent project not read yet: one a frame, so that large
+    /// files do not stall the window all at once.
+    fn load_recent_entry(&mut self, ctx: &egui::Context) {
         // The browser cannot reopen files, and lists none.
         if cfg!(target_arch = "wasm32") {
             return;
@@ -758,10 +759,10 @@ impl App {
         let missing = self
             .recent
             .iter()
-            .find(|path| !self.pictures.contains_key(*path));
+            .find(|path| !self.recent_entries.contains_key(*path));
         if let Some(path) = missing {
-            let picture = project_picture::load(ctx, path);
-            self.pictures.insert(path.clone(), picture);
+            let entry = project_picture::read(ctx, path);
+            self.recent_entries.insert(path.clone(), entry);
             ctx.request_repaint();
         }
     }
@@ -2599,14 +2600,20 @@ impl App {
             self.calibration_menu(ui);
             ui.add_space(8.0);
             for (tab, icon, name) in [
-                (Tab::Home, Icon::Home, "Home"),
+                (Tab::Home, Icon::Home, ""),
                 (Tab::Plate, Icon::Prepare, "Prepare"),
                 (Tab::Preview, Icon::Preview, "Preview"),
                 (Tab::Device, Icon::Printer, "Device"),
                 (Tab::Project, Icon::Project, "Project"),
             ] {
-                if main_tab(ui, icon, name, self.tab == tab).clicked() {
+                let mut response = main_tab(ui, icon, name, self.tab == tab);
+                if tab == Tab::Home {
+                    response = response.on_hover_text(tr("Home"));
+                }
+                if response.clicked() {
                     self.tab = tab;
+                    // A file that was missing may be back.
+                    self.recent_entries.retain(|_, entry| entry.exists);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4176,8 +4183,13 @@ fn pill(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> Pill {
 /// A main tab in the top bar: icon and name, filled with the dark accent
 /// when open.
 fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Response {
-    let name = tr(name);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(128.0, 36.0), Sense::click());
+    // A tab without a name is its icon alone.
+    let (name, width, icon_x) = if name.is_empty() {
+        ("", 40.0, 20.0)
+    } else {
+        (tr(name), 128.0, 28.0)
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
     let painter = ui.painter();
     if open {
         painter.rect_filled(rect, 0.0, theme::ACCENT_DARK);
@@ -4185,7 +4197,7 @@ fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Resp
         painter.rect_filled(rect, 0.0, theme::WIDGET_HOVER);
     }
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 28.0, rect.center().y),
+        Pos2::new(rect.left() + icon_x, rect.center().y),
         Vec2::splat(16.0),
     );
     icons::paint(painter, icon_rect, icon, theme::TEXT);
@@ -4200,7 +4212,7 @@ fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Resp
 }
 
 /// How many projects the list of recent ones keeps.
-const RECENT_MAX: usize = 10;
+const RECENT_MAX: usize = 18;
 
 /// Puts `path` at the front of the recent projects.
 fn remember(recent: &mut Vec<PathBuf>, path: &Path) {
@@ -4299,14 +4311,17 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 if self.tab == Tab::Home {
                     let canvas = ui.available_rect_before_wrap();
-                    self.load_picture(&ctx);
-                    match home_page::show(ui, &self.recent, &self.pictures) {
+                    self.load_recent_entry(&ctx);
+                    match home_page::show(ui, &self.recent, &self.recent_entries) {
                         Some(HomeAction::New) => self.request_new_project(),
                         Some(HomeAction::Open) => self.pick_project(&ctx),
-                        Some(HomeAction::AddModels) => self.pick_models(&ctx),
                         Some(HomeAction::Recent(path)) => self.open_paths(&[path]),
                         Some(HomeAction::Forget(path)) => {
                             self.recent.retain(|other| *other != path);
+                        }
+                        Some(HomeAction::ClearAll) => {
+                            self.recent.clear();
+                            self.recent_entries.clear();
                         }
                         None => {}
                     }
@@ -4430,7 +4445,8 @@ mod tests {
         assert_eq!(app.project_path.as_deref(), Some(path.as_path()));
         // It is listed as recent, with the picture the file carries.
         assert_eq!(app.recent, std::slice::from_ref(&path));
-        assert!(project_picture::load(&egui::Context::default(), &path).is_some());
+        let entry = project_picture::read(&egui::Context::default(), &path);
+        assert!(entry.exists && entry.picture.is_some() && entry.date.is_some());
         let bytes = platform::read(&path).unwrap();
         assert!(is_project(&bytes));
         assert_eq!(load_project(&bytes).unwrap().0.plates[0].items.len(), 1);
@@ -4444,27 +4460,21 @@ mod tests {
 
     #[test]
     fn remember_keeps_the_newest_first_without_duplicates() {
+        let project = |index: usize| PathBuf::from(format!("project-{index}.3mf"));
         let mut recent = Vec::new();
-        for index in 0..12 {
-            remember(&mut recent, Path::new(&format!("project-{index}.3mf")));
+        for index in 0..RECENT_MAX + 2 {
+            remember(&mut recent, &project(index));
         }
         assert_eq!(recent.len(), RECENT_MAX);
-        assert_eq!(recent[0], PathBuf::from("project-11.3mf"));
-        assert_eq!(recent[9], PathBuf::from("project-2.3mf"));
+        assert_eq!(recent[0], project(RECENT_MAX + 1));
+        assert_eq!(recent[RECENT_MAX - 1], project(2));
 
         // One already in the list moves to the front instead of repeating.
-        remember(&mut recent, Path::new("project-5.3mf"));
+        remember(&mut recent, &project(5));
         assert_eq!(recent.len(), RECENT_MAX);
-        assert_eq!(recent[0], PathBuf::from("project-5.3mf"));
-        assert_eq!(recent[1], PathBuf::from("project-11.3mf"));
-        assert_eq!(recent[9], PathBuf::from("project-2.3mf"));
-        assert_eq!(
-            recent
-                .iter()
-                .filter(|path| *path == Path::new("project-5.3mf"))
-                .count(),
-            1
-        );
+        assert_eq!(recent[0], project(5));
+        assert_eq!(recent[1], project(RECENT_MAX + 1));
+        assert_eq!(recent.iter().filter(|path| **path == project(5)).count(), 1);
     }
 
     #[test]
