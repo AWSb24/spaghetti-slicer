@@ -11,6 +11,7 @@ pub mod camera;
 pub mod filaments;
 pub mod i18n;
 pub mod job;
+pub mod layer_edit;
 pub mod layer_view;
 pub mod paint;
 pub mod plate;

@@ -40,6 +40,8 @@ const BELOW_DIM: f32 = 0.45;
 pub struct Scene<'a> {
     /// Bed size in millimetres.
     pub bed: [f64; 2],
+    /// The bed is a circle of the diameter `bed[0]` instead of a rectangle.
+    pub bed_round: bool,
     /// Build height in millimetres, for the first camera position.
     pub height: f64,
     /// A number that changes whenever models are added or removed.
@@ -247,7 +249,7 @@ pub struct View3d {
     /// A view chosen before the camera existed; applied on the next frame.
     pending_view: Option<CameraView>,
     /// Bed the bed buffers were made for.
-    bed_sent: Option<[f64; 2]>,
+    bed_sent: Option<([f64; 2], bool)>,
     /// Plate the model buffers were made for.
     models_sent: Option<u64>,
     /// Uploaded again when it changes.
@@ -315,7 +317,11 @@ impl View3d {
         let rect = response.rect;
         // Two quick dabs of the brush are not a double click.
         let refit = response.double_clicked() && scene.paint.is_none();
-        if self.bed_sent.is_some_and(|bed| bed != scene.bed) || refit {
+        if self
+            .bed_sent
+            .is_some_and(|bed| bed != (scene.bed, scene.bed_round))
+            || refit
+        {
             self.camera = None;
             self.pending_view = None;
         }
@@ -929,12 +935,17 @@ impl View3d {
         let Ok(mut gpu) = self.gpu.lock() else {
             return;
         };
-        if self.bed_sent != Some(scene.bed) {
-            self.bed_sent = Some(scene.bed);
+        if self.bed_sent != Some((scene.bed, scene.bed_round)) {
+            self.bed_sent = Some((scene.bed, scene.bed_round));
             let rgba = |c: egui::Color32| [c.r(), c.g(), c.b(), 255];
             gpu.pending_bed = Some((
-                bed_plate(scene.bed),
-                bed_grid(scene.bed, rgba(theme::BED_GRID), rgba(theme::BED_BORDER)),
+                bed_plate(scene.bed, scene.bed_round),
+                bed_grid(
+                    scene.bed,
+                    scene.bed_round,
+                    rgba(theme::BED_GRID),
+                    rgba(theme::BED_BORDER),
+                ),
             ));
         }
         if self.models_sent != Some(scene.serial) {

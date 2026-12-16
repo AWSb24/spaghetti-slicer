@@ -30,6 +30,7 @@ slicer-fdm.workspace = true
 slicer-gcode.workspace = true
 slicer-formats.workspace = true
 slicer-profiles.workspace = true
+slicer-printers.workspace = true
 # The project file's own part (TOML); both are already used by
 # slicer-profiles.
 serde = { version = "1.0.229", features = ["derive"] }

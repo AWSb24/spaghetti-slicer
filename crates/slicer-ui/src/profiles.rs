@@ -27,13 +27,40 @@ pub fn builtin_path(sub: &str, id: &str) -> PathBuf {
     PathBuf::from(format!("{BUILTIN}{sub}/{id}"))
 }
 
+/// Start of the paths that stand for printer presets shipped with the
+/// program, given by the preset's name: `preset:<printer name>`.
+pub const PRESET: &str = "preset:";
+
+/// The path that stands for the printer preset `name`.
+pub fn preset_path(name: &str) -> PathBuf {
+    PathBuf::from(format!("{PRESET}{name}"))
+}
+
+/// The printer preset's name of a preset path, or `None` if `path` is not
+/// one.
+pub fn preset_name(path: &Path) -> Option<&str> {
+    path.to_str()?.strip_prefix(PRESET)
+}
+
 /// Role subfolder and identifier of a built-in profile's path.
 fn builtin_parts(path: &Path) -> Option<(&str, &str)> {
     path.to_str()?.strip_prefix(BUILTIN)?.split_once('/')
 }
 
-/// The settings file of a built-in profile, or `None` if `path` is a file.
+/// The settings file of a built-in profile or a printer preset, or `None`
+/// if `path` is a file.
 pub fn builtin_text(path: &Path) -> Option<Result<String, String>> {
+    if let Some(name) = preset_name(path) {
+        let Some(printer) = slicer_printers::printer(name) else {
+            return Some(Err(format!("{name}: no such printer preset")));
+        };
+        return Some(
+            printer
+                .settings()
+                .map(|settings| settings.to_toml())
+                .map_err(|error| error.diagnostic().message),
+        );
+    }
     let (sub, id) = builtin_parts(path)?;
     let text = match sub {
         "printers" => catalog::printer_by_id(id).map(|(printer, nozzle)| printer.toml(nozzle)),
@@ -268,9 +295,12 @@ impl ProfileSet {
     }
 }
 
-/// The name a profile is shown with: its file name without `.toml`, or
-/// the name of a built-in profile.
+/// The name a profile is shown with: its file name without `.toml`, the
+/// name of a built-in profile, or the printer's name of a preset path.
 pub fn profile_name(path: &Path) -> String {
+    if let Some(name) = preset_name(path) {
+        return name.to_owned();
+    }
     let builtin = builtin_parts(path).and_then(|(sub, id)| match sub {
         "printers" => catalog::printer_by_id(id).map(|(printer, nozzle)| printer.name(nozzle)),
         "materials" => catalog::material_by_id(id).map(catalog::Material::display_name),
@@ -283,17 +313,53 @@ pub fn profile_name(path: &Path) -> String {
     })
 }
 
+/// Whether `path` is a printer profile: a built-in printer or a file in a
+/// folder named `printers`.
+fn is_printer_profile(path: &Path) -> bool {
+    match builtin_parts(path) {
+        Some((sub, _)) => sub == ROLES[0].1,
+        None => path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|folder| folder == ROLES[0].1),
+    }
+}
+
 /// The settings files after the profile choice changed from `old` to
-/// `new`: the new profiles first, then the files loaded by hand.
+/// `new`: the new profiles first, then the files loaded by hand. A printer
+/// preset stands for the whole printer, so choosing a printer profile drops
+/// it; otherwise it stays in front of the new profiles, which then override
+/// what it sets.
 pub fn replace_profiles(current: &[PathBuf], old: &[PathBuf], new: &[PathBuf]) -> Vec<PathBuf> {
-    let mut files = new.to_vec();
+    let printer = new.iter().any(|path| is_printer_profile(path));
+    let mut files: Vec<PathBuf> = Vec::new();
+    if !printer {
+        files.extend(
+            current
+                .iter()
+                .filter(|path| preset_name(path).is_some())
+                .cloned(),
+        );
+    }
+    files.extend(new.iter().cloned());
     files.extend(
         current
             .iter()
             .filter(|path| !old.contains(path) && !new.contains(path))
+            // A preset was either put in front above or is dropped.
+            .filter(|path| preset_name(path).is_none())
             .cloned(),
     );
     files
+}
+
+/// `paths` without the printer preset paths among them.
+pub fn without_presets(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter(|path| preset_name(path).is_none())
+        .cloned()
+        .collect()
 }
 
 /// Orca Slicer profiles turned into one of our settings files.
@@ -525,6 +591,40 @@ mod tests {
     }
 
     #[test]
+    fn printer_presets_are_read_named_and_filtered() {
+        let name = "Bambu Lab A1 0.4 nozzle";
+        let path = preset_path(name);
+        assert_eq!(preset_name(&path), Some(name));
+        assert_eq!(profile_name(&path), name);
+        assert_eq!(preset_name(Path::new("a/pla.toml")), None);
+
+        let text = builtin_text(&path).unwrap().unwrap();
+        let settings = crate::settings::load_settings(&[crate::settings::SettingsFile {
+            name: format!("{name}.toml"),
+            text,
+        }])
+        .unwrap();
+        assert_eq!(settings.printer_preset, name);
+
+        let unknown = preset_path("No Such Printer");
+        assert!(builtin_text(&unknown).unwrap().is_err());
+        assert!(builtin_text(Path::new("a/pla.toml")).is_none());
+
+        let paths = [
+            path.clone(),
+            PathBuf::from("builtin:printers/bambu-lab-x1-carbon-0.4"),
+            PathBuf::from("own.toml"),
+        ];
+        assert_eq!(
+            without_presets(&paths),
+            [
+                PathBuf::from("builtin:printers/bambu-lab-x1-carbon-0.4"),
+                PathBuf::from("own.toml"),
+            ]
+        );
+    }
+
+    #[test]
     fn profiles_replace_profiles_and_keep_other_files() {
         let p = |name: &str| PathBuf::from(name);
         let current = [p("a.toml"), p("own.toml"), p("b.toml")];
@@ -533,6 +633,70 @@ mod tests {
             [p("c.toml"), p("own.toml")]
         );
         assert_eq!(replace_profiles(&[], &[], &[p("c.toml")]), [p("c.toml")]);
+    }
+
+    #[test]
+    fn a_preset_slices_in_the_app_with_the_settings_of_the_preset() {
+        use crate::settings::{CommonSettings, SettingsFile, load_settings};
+
+        for name in [
+            "Bambu Lab A1 0.4 nozzle",
+            "Bambu Lab X1 Carbon 0.4 nozzle",
+            "Voron 2.4 250 0.4 nozzle",
+        ] {
+            let path = preset_path(name);
+            let text = builtin_text(&path).unwrap().unwrap();
+            let base = load_settings(&[SettingsFile {
+                name: name.to_owned(),
+                text,
+            }])
+            .unwrap();
+            // What the side panel does with them before slicing.
+            let common = CommonSettings::from_settings(&base);
+            let used = crate::settings_list::SettingsEditor::default()
+                .build(&base, &common, "")
+                .unwrap();
+            let expected = slicer_printers::printer(name).unwrap().settings().unwrap();
+            assert_eq!(used, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_printer_profile_drops_the_preset_and_others_keep_it_in_front() {
+        let p = |name: &str| PathBuf::from(name);
+        let preset = preset_path("Bambu Lab A1 0.4 nozzle");
+        let current = [preset.clone(), p("own.toml")];
+
+        // A material or process profile leaves the preset in front, so that
+        // the new profile overrides what the preset sets.
+        let material = p("builtin:materials/generic-pla");
+        assert_eq!(
+            replace_profiles(&current, &[], std::slice::from_ref(&material)),
+            [preset.clone(), material.clone(), p("own.toml")]
+        );
+        let process = p("builtin:processes/standard-0.20");
+        assert_eq!(
+            replace_profiles(&current, &[], std::slice::from_ref(&process)),
+            [preset.clone(), process, p("own.toml")]
+        );
+
+        // A built-in printer or a file in a `printers` folder is a printer
+        // profile: the preset goes.
+        let builtin = p("builtin:printers/bambu-lab-x1-carbon-0.4");
+        assert_eq!(
+            replace_profiles(&current, &[], std::slice::from_ref(&builtin)),
+            [builtin, p("own.toml")]
+        );
+        let file = p("mine/printers/my-printer.toml");
+        assert_eq!(
+            replace_profiles(&current, &[], std::slice::from_ref(&file)),
+            [file, p("own.toml")]
+        );
+        // A file elsewhere is no printer profile.
+        assert_eq!(
+            replace_profiles(&current, &[], &[p("mine/my-printer.toml")]),
+            [preset, p("mine/my-printer.toml"), p("own.toml")]
+        );
     }
 
     #[test]

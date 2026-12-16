@@ -2732,6 +2732,7 @@ dependencies = [
  "slicer-fdm",
  "slicer-formats",
  "slicer-gcode",
+ "slicer-printers",
  "slicer-profiles",
  "slicer-send",
  "toml",

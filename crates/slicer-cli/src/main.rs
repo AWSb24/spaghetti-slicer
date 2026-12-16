@@ -292,22 +292,10 @@ fn io_error(code: &'static str, path: &Path, error: &std::io::Error) -> Diagnost
     Diagnostic::error(code, format!("{}: {error}", path.display())).with("path", path.display())
 }
 
-/// The names of the printer presets that hold all of `words`, in any case.
-fn matching_printers(words: &[String]) -> Vec<&'static str> {
-    let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
-    (slicer_printers::index().printers.iter())
-        .map(|entry| entry.1.as_str())
-        .filter(|name| {
-            let name = name.to_lowercase();
-            words.iter().all(|word| name.contains(word))
-        })
-        .collect()
-}
-
 fn list_printers(words: &[String]) {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
-    for name in matching_printers(words) {
+    for name in slicer_printers::search(&words.join(" ")) {
         // A closed pipe, such as `printers | head`, ends the list.
         if writeln!(out, "{name}").is_err() {
             break;
@@ -323,7 +311,7 @@ fn base_settings(name: Option<&str>) -> Result<Settings, Diagnostic> {
     };
     let Some(printer) = slicer_printers::printer(name) else {
         let words: Vec<String> = name.split_whitespace().take(2).map(str::to_owned).collect();
-        let close = matching_printers(&words);
+        let close: Vec<&str> = slicer_printers::search(&words.join(" ")).collect();
         let mut message = format!("no printer preset '{name}'; the `printers` command lists them");
         if !close.is_empty() {
             let close = &close[..close.len().min(5)];

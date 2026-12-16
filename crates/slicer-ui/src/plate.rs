@@ -771,6 +771,7 @@ impl Plate {
                     && a.overrides == b.overrides
                     && a.extruder == b.extruder
                     && a.ranges == b.ranges
+                    && a.layer_profile == b.layer_profile
                     && same_parts(a, b)
                     && same_volumes(a, b)
             })

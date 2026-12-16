@@ -92,6 +92,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Add settings file…" => "Einstellungsdatei hinzufügen…",
         "Added the part to the object" => "Das Teil wurde dem Objekt hinzugefügt",
         "Advanced" => "Erweitert",
+        "All printers" => "Alle Drucker",
+        "All printers…" => "Alle Drucker…",
         "All settings" => "Alle Einstellungen",
         "All settings…" => "Alle Einstellungen…",
         "Arrange" => "Anordnen",
@@ -123,6 +125,9 @@ fn german(text: &str) -> Option<&'static str> {
         "Choose your printers and filaments" => "Drucker und Filamente wählen",
         "Clear" => "Leeren",
         "Clear all" => "Alles leeren",
+        "Click to add a point, drag to move one, right-click to remove" => {
+            "Klick legt einen Punkt an, Ziehen verschiebt ihn, Rechtsklick entfernt ihn"
+        }
         "Close without changes" => "Ohne Änderungen schließen",
         "Colour" => "Farbe",
         "Colours, kinds, filament slots and flush volumes" => {
@@ -191,6 +196,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Generating paths" => "Pfade werden erzeugt",
         "Has settings of its own" => "Hat eigene Einstellungen",
         "Height" => "Höhe",
+        "Height above the bed in mm" => "Höhe über dem Bett in mm",
         "Height range" => "Höhenbereich",
         "Height ranges" => "Höhenbereiche",
         "Hide" => "Verbergen",
@@ -222,6 +228,14 @@ fn german(text: &str) -> Option<&'static str> {
         "Layer" => "Schicht",
         "Layer height" => "Schichthöhe",
         "Layer heights" => "Schichthöhen",
+        "Layer height in mm" => "Schichthöhe in mm",
+        "Layer profile" => "Schichtprofil",
+        "No points yet" => "Noch keine Punkte",
+        "Points" => "Punkte",
+        "Reset" => "Zurücksetzen",
+        "Select an object to edit its layer profile." => {
+            "Wähle ein Objekt, um sein Schichtprofil zu bearbeiten."
+        }
         "Combine" => "Verbinden",
         "Join" => "Vereinigen",
         "Keep what they have in common" => "Nur den gemeinsamen Teil behalten",
@@ -357,6 +371,7 @@ fn german(text: &str) -> Option<&'static str> {
         }
         "Scale" => "Skalierung",
         "Seam" => "Naht",
+        "Search" => "Suchen",
         "Search all printers" => "Alle Drucker durchsuchen",
         "Search names and descriptions" => "Namen und Beschreibungen durchsuchen",
         "Segments of this layer shown, in printing order" => {
