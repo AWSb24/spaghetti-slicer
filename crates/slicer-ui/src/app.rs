@@ -2612,8 +2612,9 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.add_space(8.0);
-                // Nothing to slice on the start page.
-                if self.tab != Tab::Home {
+                // Nothing to slice on the start page; a running slice can
+                // still be cancelled there.
+                if self.tab != Tab::Home || self.job.is_some() {
                     self.slice_controls(ui);
                 }
             });
@@ -4199,7 +4200,7 @@ fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Resp
 }
 
 /// How many projects the list of recent ones keeps.
-const RECENT_MAX: usize = 8;
+const RECENT_MAX: usize = 10;
 
 /// Puts `path` at the front of the recent projects.
 fn remember(recent: &mut Vec<PathBuf>, path: &Path) {
@@ -4444,19 +4445,19 @@ mod tests {
     #[test]
     fn remember_keeps_the_newest_first_without_duplicates() {
         let mut recent = Vec::new();
-        for index in 0..10 {
+        for index in 0..12 {
             remember(&mut recent, Path::new(&format!("project-{index}.3mf")));
         }
         assert_eq!(recent.len(), RECENT_MAX);
-        assert_eq!(recent[0], PathBuf::from("project-9.3mf"));
-        assert_eq!(recent[7], PathBuf::from("project-2.3mf"));
+        assert_eq!(recent[0], PathBuf::from("project-11.3mf"));
+        assert_eq!(recent[9], PathBuf::from("project-2.3mf"));
 
         // One already in the list moves to the front instead of repeating.
         remember(&mut recent, Path::new("project-5.3mf"));
         assert_eq!(recent.len(), RECENT_MAX);
         assert_eq!(recent[0], PathBuf::from("project-5.3mf"));
-        assert_eq!(recent[1], PathBuf::from("project-9.3mf"));
-        assert_eq!(recent[7], PathBuf::from("project-2.3mf"));
+        assert_eq!(recent[1], PathBuf::from("project-11.3mf"));
+        assert_eq!(recent[9], PathBuf::from("project-2.3mf"));
         assert_eq!(
             recent
                 .iter()
