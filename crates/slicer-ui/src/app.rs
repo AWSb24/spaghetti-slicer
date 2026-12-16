@@ -3667,6 +3667,7 @@ impl App {
             .collect();
         let scene = Scene {
             bed,
+            bed_round: settings.bed_round,
             height: settings.max_print_height,
             serial: self.plate.serial,
             models,

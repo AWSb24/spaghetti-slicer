@@ -300,32 +300,110 @@ fn ray_triangle(origin: [f32; 3], dir: [f32; 3], [a, b, c]: [[f32; 3]; 3]) -> Op
     (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0).then_some(t)
 }
 
+/// How many segments a round bed is drawn with: its border and the fan of
+/// the plate.
+const BED_SEGMENTS: usize = 72;
+
+/// The middle of the bed in view coordinates, where the origin stays the
+/// front left corner of the bed's bounding box.
+fn bed_centre(bed: [f64; 2]) -> [f64; 2] {
+    [bed[0] / 2.0, bed[1] / 2.0]
+}
+
+/// The points of the circle a round bed is drawn as, `BED_SEGMENTS` of them
+/// counter-clockwise from the front.
+fn bed_circle(bed: [f64; 2]) -> Vec<[f64; 2]> {
+    let centre = bed_centre(bed);
+    let radius = bed[0] / 2.0;
+    (0..BED_SEGMENTS)
+        .map(|i| {
+            let angle = i as f64 / BED_SEGMENTS as f64 * std::f64::consts::TAU;
+            [
+                centre[0] + radius * angle.cos(),
+                centre[1] + radius * angle.sin(),
+            ]
+        })
+        .collect()
+}
+
 /// The bed surface, just below Z = 0 so that the grid and the first
-/// layer stay visible on it.
-pub fn bed_plate(bed: [f64; 2]) -> Triangles {
-    let (x, y, z) = (bed[0] as f32, bed[1] as f32, -0.05);
+/// layer stay visible on it. A round bed is a circle of the diameter
+/// `bed[0]` around the middle of the bed, drawn as a fan of
+/// `BED_SEGMENTS` triangles.
+pub fn bed_plate(bed: [f64; 2], round: bool) -> Triangles {
+    let z = -0.05;
     let mut triangles = Triangles::default();
+    if round {
+        let centre = bed_centre(bed);
+        let middle = [centre[0] as f32, centre[1] as f32, z];
+        let circle = bed_circle(bed);
+        for i in 0..circle.len() {
+            let a = circle[i];
+            let b = circle[(i + 1) % circle.len()];
+            triangles.push([
+                middle,
+                [a[0] as f32, a[1] as f32, z],
+                [b[0] as f32, b[1] as f32, z],
+            ]);
+        }
+        return triangles;
+    }
+    let (x, y) = (bed[0] as f32, bed[1] as f32);
     triangles.push([[0.0, 0.0, z], [x, 0.0, z], [x, y, z]]);
     triangles.push([[0.0, 0.0, z], [x, y, z], [0.0, y, z]]);
     triangles
 }
 
 /// A grid on the bed every 10 mm and its border, in `grid` and `border`
-/// colours.
-pub fn bed_grid(bed: [f64; 2], grid: [u8; 4], border: [u8; 4]) -> Lines {
+/// colours. On a round bed the border is the circle and every grid line is
+/// cut to the chord of the circle.
+pub fn bed_grid(bed: [f64; 2], round: bool, grid: [u8; 4], border: [u8; 4]) -> Lines {
     let mut lines = Lines::default();
     let (x, y) = (bed[0] as f32, bed[1] as f32);
+    let centre = bed_centre(bed);
+    let radius = bed[0] / 2.0;
     for (axis, size) in bed.into_iter().enumerate() {
         let steps = (size / GRID_STEP).ceil() as usize;
         for step in 1..steps {
-            let at = (step as f64 * GRID_STEP) as f32;
-            let (a, b) = if axis == 0 {
-                ([at, 0.0, 0.0], [at, y, 0.0])
+            let at = step as f64 * GRID_STEP;
+            let (a, b): ([f64; 3], [f64; 3]) = if round {
+                // Half the length of the chord of the circle at `at`.
+                let offset = at - centre[axis];
+                let half = radius * radius - offset * offset;
+                if half <= 0.0 {
+                    continue;
+                }
+                let half = half.sqrt();
+                let (low, high) = (centre[1 - axis] - half, centre[1 - axis] + half);
+                if axis == 0 {
+                    ([at, low, 0.0], [at, high, 0.0])
+                } else {
+                    ([low, at, 0.0], [high, at, 0.0])
+                }
+            } else if axis == 0 {
+                ([at, 0.0, 0.0], [at, y as f64, 0.0])
             } else {
-                ([0.0, at, 0.0], [x, at, 0.0])
+                ([0.0, at, 0.0], [x as f64, at, 0.0])
             };
-            lines.push(a, b, grid);
+            lines.push(
+                [a[0] as f32, a[1] as f32, a[2] as f32],
+                [b[0] as f32, b[1] as f32, b[2] as f32],
+                grid,
+            );
         }
+    }
+    if round {
+        let circle = bed_circle(bed);
+        for i in 0..circle.len() {
+            let a = circle[i];
+            let b = circle[(i + 1) % circle.len()];
+            lines.push(
+                [a[0] as f32, a[1] as f32, 0.0],
+                [b[0] as f32, b[1] as f32, 0.0],
+                border,
+            );
+        }
+        return lines;
     }
     let corners = [[0.0, 0.0, 0.0], [x, 0.0, 0.0], [x, y, 0.0], [0.0, y, 0.0]];
     for i in 0..4 {
@@ -632,14 +710,38 @@ mod tests {
 
     #[test]
     fn bed_grid_and_plate() {
-        let lines = bed_grid([25.0, 20.0], [1, 1, 1, 255], [2, 2, 2, 255]);
+        let lines = bed_grid([25.0, 20.0], false, [1, 1, 1, 255], [2, 2, 2, 255]);
         // Lines at x = 10, 20 and y = 10, plus four border edges.
         assert_eq!(lines.positions.len(), 2 * (3 + 4));
         assert_eq!(lines.colors[0], [1, 1, 1, 255]);
         assert_eq!(lines.colors[13], [2, 2, 2, 255]);
-        let plate = bed_plate([25.0, 20.0]);
+        let plate = bed_plate([25.0, 20.0], false);
         assert_eq!(plate.positions.len(), 6);
         assert!(plate.normals.iter().all(|n| *n == [0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn round_bed_stays_inside_its_circle() {
+        let bed = [40.0, 40.0];
+        let centre = bed_centre(bed);
+        let radius = bed[0] / 2.0;
+        let inside = |p: [f32; 3]| {
+            let (dx, dy) = (p[0] as f64 - centre[0], p[1] as f64 - centre[1]);
+            (dx * dx + dy * dy).sqrt() <= radius + 1e-3
+        };
+        let plate = bed_plate(bed, true);
+        assert_eq!(plate.positions.len(), BED_SEGMENTS * 3);
+        assert!(plate.positions.iter().all(|p| inside(*p)));
+        assert!(plate.normals.iter().all(|n| *n == [0.0, 0.0, 1.0]));
+        let lines = bed_grid(bed, true, [1, 1, 1, 255], [2, 2, 2, 255]);
+        // Every grid line and every border segment ends on or in the circle.
+        assert!(lines.positions.iter().all(|p| inside(*p)));
+        // The border is the circle itself: its points sit on the radius.
+        let border = &lines.positions[lines.positions.len() - BED_SEGMENTS * 2..];
+        assert!(border.iter().all(|p| {
+            let (dx, dy) = (p[0] as f64 - centre[0], p[1] as f64 - centre[1]);
+            ((dx * dx + dy * dy).sqrt() - radius).abs() < 1e-3
+        }));
     }
 
     #[test]

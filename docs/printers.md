@@ -37,8 +37,7 @@ do not change how the model is sliced; custom G-code still sees them.
 - Bambu Lab's presets do not say what nozzle a printer comes with; it is set
   for the models of the built-in catalog only.
 - In the desktop and browser app "All printers…" in the printer section
-  chooses a preset. The 3D view draws every bed as a rectangle, also round
-  ones (`bed_round`).
+  chooses a preset.
 
 ## Done means
 

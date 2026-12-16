@@ -69,9 +69,9 @@ Voreinstellungen (`app/printer_picker.rs`). Ein Preset ist eine eingebaute
 Settings-Datei `preset:<Name>` (`slicer_ui::profiles`); Filament- und
 Prozessprofile liegen darüber, ein Druckerprofil ersetzt es.
 
-Offen: am Bildschirm ansehen. Runde Betten (`bed_round`) zeichnet die
-3D-Ansicht noch als Rechteck. Der Einrichtungsassistent bietet die Presets
-nicht an und lässt ein gewähltes unverändert.
+Offen: am Bildschirm ansehen, auch die runden Betten (`bed_round`), die die
+3D-Ansicht jetzt als Kreis zeichnet. Der Einrichtungsassistent bietet die
+Presets nicht an und lässt ein gewähltes unverändert.
 
 ## Nicht überschreiben
 
