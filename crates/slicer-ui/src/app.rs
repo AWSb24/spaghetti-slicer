@@ -4039,7 +4039,9 @@ fn read_text(path: &Path) -> Result<String, String> {
 }
 
 fn file_name(path: &Path) -> String {
-    if builtin_text(path).is_some() {
+    // A preset's name is in its path; building its settings text is not
+    // needed to show it.
+    if preset_name(path).is_some() || builtin_text(path).is_some() {
         return profile_name(path);
     }
     path.file_name().map_or_else(

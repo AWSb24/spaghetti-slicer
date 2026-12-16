@@ -228,6 +228,14 @@ fn german(text: &str) -> Option<&'static str> {
         "Layer" => "Schicht",
         "Layer height" => "Schichthöhe",
         "Layer heights" => "Schichthöhen",
+        "Layer height in mm" => "Schichthöhe in mm",
+        "Layer profile" => "Schichtprofil",
+        "No points yet" => "Noch keine Punkte",
+        "Points" => "Punkte",
+        "Reset" => "Zurücksetzen",
+        "Select an object to edit its layer profile." => {
+            "Wähle ein Objekt, um sein Schichtprofil zu bearbeiten."
+        }
         "Combine" => "Verbinden",
         "Join" => "Vereinigen",
         "Keep what they have in common" => "Nur den gemeinsamen Teil behalten",
