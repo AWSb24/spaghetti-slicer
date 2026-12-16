@@ -953,6 +953,11 @@ impl App {
                 self.notes.extend(result.warnings.iter().map(Note::from));
                 if let Ok(settings) = &self.current {
                     self.moves = None;
+                    // The first slice with several filaments opens in their
+                    // colours, as in Orca Slicer.
+                    if self.sliced.is_none() && result.output.stats.extruders.len() > 1 {
+                        self.color_by = ColorBy::Filament;
+                    }
                     self.sliced = Some(Sliced {
                         gcode: GcodeIndex::new(&result.output.gcode),
                         lengths: length_by_kind(&result.toolpaths.layers),
@@ -3144,6 +3149,8 @@ impl App {
                                     ui.label(format!("{:.1}", travel / total_time * 100.0));
                                     ui.end_row();
                                 });
+                        } else if self.color_by == ColorBy::Filament {
+                            legend_filaments(ui, stats, &sliced.settings);
                         } else if let Some((lo, hi)) = range {
                             color_scale(ui, lo, hi, self.color_by.unit());
                         }
@@ -3849,7 +3856,53 @@ fn volume_color(kind: VolumeKind, selected: bool) -> [u8; 3] {
     }
 }
 
-/// A colour bar from `lo` to `hi` with its ends and middle labelled.
+/// The filaments of the print with their colour, length, weight and time.
+fn legend_filaments(ui: &mut egui::Ui, stats: &slicer_gcode::Stats, settings: &Settings) {
+    // With one extruder the print has no list of them: it is the totals.
+    let rows: Vec<(u32, f64, f64, f64)> = if stats.extruders.is_empty() {
+        vec![(
+            0,
+            stats.filament_length_mm,
+            stats.filament_weight_g,
+            stats.print_time_s,
+        )]
+    } else {
+        stats
+            .extruders
+            .iter()
+            .map(|e| {
+                (
+                    e.extruder,
+                    e.filament_length_mm,
+                    e.filament_weight_g,
+                    e.print_time_s,
+                )
+            })
+            .collect()
+    };
+    egui::Grid::new("legend_filaments")
+        .num_columns(5)
+        .spacing([10.0, 3.0])
+        .show(ui, |ui| {
+            ui.label("");
+            for title in ["Filament", "Length", "Weight", "Time"] {
+                ui.label(RichText::new(tr(title)).strong());
+            }
+            ui.end_row();
+            for (extruder, length, weight, time) in rows {
+                let [r, g, b] = filaments::slot_colour(settings, extruder as usize);
+                let (swatch, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(swatch, 1.0, Color32::from_rgb(r, g, b));
+                ui.label((extruder + 1).to_string());
+                ui.label(format!("{:.2} m", length / 1000.0));
+                ui.label(format!("{weight:.2} g"));
+                ui.label(format_duration(time));
+                ui.end_row();
+            }
+        });
+}
+
 /// Shows time and filament usage for the currently shown layer.
 fn legend_layer_usage(ui: &mut egui::Ui, layer: usize, usage: Option<&Usage>) {
     let Some(u) = usage else { return };
@@ -3911,6 +3964,7 @@ fn legend_object_usage(ui: &mut egui::Ui, rows: &[(String, Usage)]) {
         });
 }
 
+/// A colour bar from `lo` to `hi` with its ends and middle labelled.
 fn color_scale(ui: &mut egui::Ui, lo: f64, hi: f64, unit: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(240.0, 14.0), Sense::hover());
     let steps = 48;

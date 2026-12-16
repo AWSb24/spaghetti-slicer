@@ -440,6 +440,7 @@ fn german(text: &str) -> Option<&'static str> {
             "Für dieses Objekt ist ein Filament festgelegt; gemalte Farben wirken nicht."
         }
         "Time" => "Zeit",
+        "Weight" => "Gewicht",
         "Title" => "Titel",
         "To" => "Bis",
         "Top" => "Oben",
