@@ -19,7 +19,7 @@ Das Schichtprofil des gewählten Objekts lässt sich in der Schichthöhen-Ansich
 bearbeiten (`slicer_ui::layer_edit`, `app/layer_plot.rs`,
 `app/layer_panel.rs`). Offen: am Bildschirm ansehen, vor allem die Höhe der
 Ansicht in einem kleinen Fenster. Bekannt: Der Schichtplan wird weiter im
-UI-Thread gerechnet, seit U6 nur noch bei losgelassener Maustaste.
+UI-Thread gerechnet, wie bisher erst bei losgelassener Maustaste.
 
 Arbeitsweise: Über `omniroute-flash` `run_agent` kannst du die Dateien selbst
 lesen und, mit `allow_write`, ändern. Gearbeitet wird auf einem eigenen Branch,
