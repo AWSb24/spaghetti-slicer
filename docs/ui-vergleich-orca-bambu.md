@@ -1,9 +1,11 @@
 # UI-Vergleich mit OrcaSlicer und Bambu Studio
 
-Stand 13.12.2026, Spaghetti Slicer auf `main` (Kern bei Commit `e3e0f89`, dazu
-Ctrl+A und die sechs Kameraansichten mit Commit `fd7993e`). Geprüft wurde `crates/slicer-ui` (rund 17.600 Zeilen) am Code;
-`cargo test --workspace`, `cargo fmt --check` und `cargo clippy -D warnings`
-liefen am 13.12. grün. Die Fenster und der Web-Build wurden nicht gestartet.
+Stand 16.12.2026. Die Fassung vom 13.12. wurde nach den Arbeiten bis zum
+Merge von `feature/move-only` an den betroffenen Stellen nachgeführt, anhand
+des Codes und der Tabelle in
+[Abschnitt 9.3 der Schnittstelle](ui-engine-interface.md#93-ui-wiring-phase-2);
+die übrigen Zeilen sind nicht neu geprüft. Die neuen Fenster und Werkzeuge sind
+am Bildschirm noch nicht abgenommen.
 Die erste Fassung vom 12.12. bezog sich auf Commit `714f360`.
 
 **Abgrenzung.** [vergleich-orca-bambu.md](vergleich-orca-bambu.md) vergleicht
@@ -11,8 +13,7 @@ Einstellungen und Slicer-Verhalten. Diese Datei vergleicht die Oberfläche und
 den Arbeitsablauf: was man sieht, wo man es bedient und was dabei fehlt. Beide
 Dokumente ergänzen sich; Einstellungszahlen stehen nur hier auf dem aktuellen
 Stand. Die Schnittstelle, die die Oberfläche vom Slicer-Kern erwartet, steht in
-[ui-engine-interface.md](ui-engine-interface.md); sie begründet die Lücken bei
-Malen, variabler Schichthöhe und Geometriewerkzeugen.
+[ui-engine-interface.md](ui-engine-interface.md).
 
 **Quellen und Maßstab.**
 
@@ -22,8 +23,7 @@ Malen, variabler Schichthöhe und Geometriewerkzeugen.
 - OrcaSlicer und Bambu Studio aus ihren öffentlichen Quellen und Dokumentationen
   (AGPL-3.0). Einzelne Funktionen sind aus der Oberfläche und den Handbüchern
   abgeleitet, nicht Zeile für Zeile portiert.
-- Spaghetti Slicer hat 251 Einstellungen in `docs/settings.md`, davon 109 in den
-  fünf Tabs der Seitenleiste (Quality, Strength, Speed, Support, Others). Orca
+- Spaghetti Slicer hat 258 Einstellungen in `docs/settings.md`. Orca
   zeigt für FDM rund 618 Optionen, Bambu Studio rund 795 (Orca insgesamt: 1029).
 - „Parität“ heißt hier: der Arbeitsablauf ist vorhanden und endet mit einem
   brauchbaren Ergebnis. Es heißt nicht, dass jeder Dialog und jeder Randfall
@@ -31,37 +31,28 @@ Malen, variabler Schichthöhe und Geometriewerkzeugen.
 
 ## Kurzfassung
 
-Die Fensterhülle, der Objektbaum und der Weg vom Modell zum G-code sind weit
-gediehen. Der größte Unterschied liegt nicht im Slicen, sondern im Vorbereiten:
-Orca und Bambu sind Geometrie- und Malwerkbänke mit mehreren Ebenen von
-Einstellungen; Spaghetti ist bisher ein schlanker Slicer mit gutem
-Projektformat.
-
-**Neu seit dem 12.12.:** Der Slicer-Kern liefert inzwischen alles, was die
-Oberfläche für Malen, Schichtplan, Geometriewerkzeuge, genaue Vorschau und
-weitere Formate braucht ([Schnittstelle, Abschnitt 9](ui-engine-interface.md#9-closure-of-phase-1)).
-Die Oberfläche ruft diese Funktionen aber noch nicht auf. Die meisten Lücken
-unten sind deshalb jetzt reine Oberflächenarbeit. Die Spalte „Kern“ zeigt das.
+Die Fensterhülle, der Objektbaum, die Geometrie- und Malwerkzeuge und der Weg
+vom Modell zum G-code sind weit gediehen. Die größten Unterschiede liegen bei
+der Breite der Einstellungen, der Plattenverwaltung, den Menüs und den Geräten.
 
 | Bereich | Oberfläche | Kern | Kurzurteil |
 |---|---|---|---|
 | Fensterhülle, Tabs, 3D-Ansicht | vorhanden | – | nah an beiden |
 | Objektbaum, Teile, Volumen, Höhenbereiche | vorhanden | vorhanden | nah an Orca |
 | Schneiden, Auf-Fläche-Legen, Ausrichten, Spiegeln | vorhanden | vorhanden | Kern abgedeckt |
-| Boolesch, Teilen, Messen | fehlt | bereit | nur noch Oberfläche |
-| Malen (Naht, Farbe, Stütze) | fehlt | bereit, inkl. Import | größte Lücke der Oberfläche |
-| Global-/Objekt-/Teil-Einstellungen | teilweise | Geltungsbereiche bereit | Objektwerte ja, Umschalter nein |
-| Variabler Schichthöhen-Editor | fehlt | Schichtplan bereit, kein Profil je Objekt | Anzeige möglich, Editor wartet auf F5 |
+| Boolesch, Teilen, Messen | vorhanden | vorhanden | Messen nur zwischen zwei Punkten |
+| Malen (Naht, Farbe, Stütze) | vorhanden | vorhanden, inkl. Import | Pinsel ohne Vorschau |
+| Global-/Objekt-/Teil-Einstellungen | teilweise | Geltungsbereiche vorhanden | Objektwerte ja, Umschalter nein |
+| Variabler Schichthöhen-Editor | vorhanden | Profil je Objekt vorhanden | Punkte bearbeiten, kein Glätten |
 | Plattenverwaltung | teilweise | – | mehrere Platten, aber wenig Verwaltung |
-| Vorschau-Analyse | teilweise | Werte je Pfad und Statistik bereit | Schichten und Linientypen, wenig Messwerte |
-| Einstellungsbreite und Profile | teilweise | – | 251 statt 618/795, Import vorhanden |
+| Vorschau-Analyse | teilweise | Werte je Pfad und Statistik vorhanden | Naht- und Rückzugsansicht fehlen |
+| Einstellungsbreite und Profile | teilweise | – | 258 statt 618/795, Import und Druckerwahl vorhanden |
 | Geräte und Drucken | teilweise | – | Moonraker/OctoPrint, kein Bambu-Netzwerk |
 | Kalibrierung | teilweise | – | Fenster vorhanden, weniger Drucke |
-| Dateiformate | teilweise | OBJ/AMF/SVG bereit, STEP abgelehnt | Dateidialog bietet nur STL/3MF |
+| Dateiformate | weitgehend | STEP abgelehnt | STL, 3MF, OBJ, AMF, SVG |
 | Web-Build | vorhanden | – | Orca/Bambu haben keinen Web-Slicer |
 
-„bereit“ heißt: Die Kernfunktion existiert und ist getestet, die Oberfläche
-nutzt sie noch nicht. F- und U-Nummern verweisen auf Abschnitt 9 der
+F- und U-Nummern verweisen auf Abschnitt 9 der
 [Schnittstelle](ui-engine-interface.md).
 
 ## Was heute umgesetzt ist
@@ -75,15 +66,16 @@ sind der Einstiegspunkt, keine vollständige Zeilenangabe.
 | Dateimenü | Projekt öffnen/speichern/speichern unter, Modelle und Einstellungsdateien hinzufügen, Setup-Assistent, G-code und `.gcode.3mf` exportieren | `app.rs` (`top_bar`) |
 | Objektbaum | Objekte, Teile, Modifikatoren, Negativvolumen, Stützblocker/-erzwinge, Höhenbereiche; Auswahl und Umbenennen | `app.rs` (`side_panel`), `plate.rs` |
 | Platzieren und Transformieren | Verschieben, Drehen, Skalieren, Kippen mit Ringen, Zentrieren, Duplizieren, Löschen, Rückgängig/Wiederholen | `app.rs` (`toolbar`), `view3d.rs` |
-| Geometrie-Werkzeuge | Auf Fläche legen, automatisch ausrichten, Spiegeln, Anordnen, Schneiden mit Neigung und Dübelbohrungen | `app.rs` (`object_menu`, `cut_window`), `plate.rs` |
+| Geometrie-Werkzeuge | Auf Fläche legen, automatisch ausrichten, Spiegeln, Anordnen, Schneiden mit Neigung und Dübelbohrungen, Vereinigen, Abziehen, Schnittmenge, Teilen, Messen zwischen zwei Punkten | `app.rs` (`object_menu`, `cut_window`), `plate.rs`, `scene::measure` |
+| Malen und Schichthöhe | Pinsel für Naht, Stütze und Farbe; Schichthöhen-Ansicht mit bearbeitbarem Profil je Objekt | `scene::pick`, `layer_edit.rs`, `app/layer_plot.rs` |
 | 3D-Navigation | Orbit, Pan, Zoom, ganzes Bett; sechs Ansichten über Ansicht-Menü, 3D-Schaltflächen und Tasten 1–6 | `camera.rs` (`CameraView`), `view3d.rs`, `app.rs` (`shortcuts`) |
 | Auswahl | Einzel- und Mehrfachauswahl mit Ctrl/Shift; Ctrl+A für alle Modelle | `plate.rs` (`select_all`), `app.rs` (`shortcuts`) |
 | Projektdatei | Eigenes 3MF mit Modellen, Platzierungen, Objektwerten, Volumen und Bereichen; Lesen und Schreiben. Naht- und Stützmalerei speichert der Kern im eigenen Namensraum mit | `project.rs`, `app.rs`, `slicer-formats/src/threemf.rs` |
-| Orca-/Bambu-Import | Einstellungen, Objekte, Höhenbereiche, Modifikatoren und Volumen. Naht-, Stütz- und Farbmalerei von Orca, Bambu und PrusaSlicer liest der Kern mit (teilweise bemalte Dreiecke als `model.paint_approximated`); in der Oberfläche ist sie weder sichtbar noch bearbeitbar | `project.rs` (`parse_3mf_plate_parts`), `orca.rs` |
+| Orca-/Bambu-Import | Einstellungen, Objekte, Höhenbereiche, Modifikatoren und Volumen. Naht-, Stütz- und Farbmalerei von Orca, Bambu und PrusaSlicer liest der Kern mit (teilweise bemalte Dreiecke als `model.paint_approximated`) | `project.rs` (`parse_3mf_plate_parts`), `orca.rs` |
 | Slicen | Start, Fortschritt, Abbrechen, mehrere Platten nacheinander; im Browser im Web Worker | `app.rs`, `job.rs`, `worker.rs` |
-| Vorschau | Schichtregler, Linientyp-Legende, G-code-Ansicht, Farbe nach Typ, Geschwindigkeit, Schichthöhe oder Linienbreite, Bewegungsregler | `app.rs` (`layer_slider`, `legend`, `gcode_view`), `view.rs` |
+| Vorschau | Schichtregler, Linientyp-Legende mit Zeit und Filament je Schicht und Objekt, G-code-Ansicht, Farbe nach Typ, Geschwindigkeit, Schichthöhe, Linienbreite, Fluss, Temperatur, Lüfter oder Beschleunigung, Bewegungsregler | `app.rs` (`layer_slider`, `legend`, `gcode_view`), `view.rs` |
 | Einstellungen | Fünf Tabs, Suche, Werteprüfung, alle Einstellungen, Objektwerte, Werte je Volumen und Bereich | `settings_list.rs`, `settings_ui.rs`, `app.rs` |
-| Profile | Setup-Assistent mit Druckern, Düsen und Filamenten; Prozessprofile; Orca-Profile importieren | `profiles.rs`, `wizard.rs`, `settings_ui.rs` |
+| Profile | Setup-Assistent mit Druckern, Düsen und Filamenten; „Alle Drucker…“ über 1215 Voreinstellungen; Prozessprofile; Orca-Profile importieren | `profiles.rs`, `wizard.rs`, `settings_ui.rs` |
 | Filamente | Plätze, Farben, Spülmengen, Werkzeugwechsel, extruderbezogene Werte | `filaments.rs`, `app.rs` |
 | Platten | Mehrere Platten mit Leiste, Wechsel und gemeinsamer Rückgängig-Historie | `plates.rs`, `app.rs` (`plate_bar`) |
 | Gerät | Moonraker/OctoPrint: hochladen, Status abfragen, Temperaturen und Fortschritt | `app/device.rs` |
@@ -101,26 +93,26 @@ Arbeitsablauf fehlt oder ist nur über Umwege erreichbar.
 |---|---|---|---|---|
 | Hauptfenster | Prepare/Preview/Device, Calibration, Projektseite; linke Leiste, 3D, untere Statusleiste | Prepare/Preview/Device, Kalibrierung im Menü; ähnliche Hülle | Prepare/Preview/Device/Project, linke Leiste, 3D, Meldungen | **nah**: Statusleiste, Preferences und Hilfe fehlen |
 | Datei-Lifecycle | Neu, Öffnen, Zuletzt geöffnet, Speichern, Speichern unter, Import, Export, Projekt zusammenführen | dito, plus Bambu-Cloud und Drucksendung | Öffnen, Speichern, Speichern unter, Import, Export | **nah**: „Neu“ und „Zuletzt geöffnet“ fehlen; Cloud bewusst nicht |
-| Prepare-Werkzeugleiste | Hinzufügen, Text, Messen, Teilen, Boolesch, Zusammenbauen, Schneiden, Malen, Stützen, mehr | ähnlich, mit Bambu-spezifischen Werkzeugen | Hinzufügen, Anordnen, Undo/Redo, Duplizieren, Auf Fläche, Auto-Ausrichten, Spiegeln, Schneiden, Zentrieren, Drehen, Löschen | **Lücke**: Text, Messen, Teilen, Boolesch, Zusammenbauen fehlen; für Boolesch, Teilen und Messen ist der Kern bereit (U7) |
-| Transformieren | Numerische Felder, Ringe, Platzieren auf Fläche, Sperren, „umbenennen“ | numerische Felder und Griffe | Ringe und Griffe, Positions-/Dreh-/Skalierfelder, Größe, Spiegel, Auto-Ausrichten | **nah**: absolute Werte und einige Sperren fehlen |
-| Geometrie | Schneiden mit Profil, Boolesch, Teilen, Messen, Reparieren, Vereinfachen, Text | ähnlich | Schneiden (auch geneigt, Dübel), Auf Fläche, Auto-Ausrichten, Spiegeln; im Kern zusätzlich Vereinigung, Differenz, Schnittmenge, Teilen in zusammenhängende Stücke, Strahltreffer und nächster Punkt | **nah** beim Schneiden, **Lücke** beim Rest; Boolesch/Teilen/Messen brauchen nur noch die Oberfläche |
-| Malen | Naht, Farbe, Stützblocker, Stützverstärker, Höhenbereich, Werkzeuggröße und Undo | gleiche Familie, Bambu-spezifische Farbzuordnung | keine Malwerkzeuge; Stützblocker und Volumen als Objekte. Der Kern hat Naht-, Stütz- und Farbmalerei je Dreieck, liest sie aus Orca-/Bambu-/Prusa-Projekten und behält sie bei Schneiden, Zusammenfügen, Reparatur und Boolesch | **Lücke**, größte Einzellücke der Oberfläche; Datenmodell und Import fertig (U5) |
-| Variable Schichthöhe | Interaktiver Profil-Editor, Glätten, adaptive Schichten, Bereichsgrenzen | interaktiver Editor und adaptive Schichten | adaptive Schichten und Höhenbereiche, kein visueller Editor; der Kern gibt mit `plan_layers` die Schichten aus, die gedruckt werden | **Lücke** beim Editor; Anzeige des Plans möglich (U6), ein Profil je Objekt fehlt noch im Kern (F5) |
-| Einstellungsumfang | 618 sichtbare FDM-Optionen, viele Untergruppen | 795 Optionen | 251 gesamt, 109 in fünf Tabs | **Lücke**: Breite und Tiefe, nicht nur Anzahl |
-| Einstellungsebenen | Global/Objekt/Teil, Vererbung und Overrides | Global/Objekt/Teil, AMS- und Prozesswerte | Plattenwerte, Objekt-Overrides, Werte je Volumen und Bereich; der Kern sagt mit `setting_entries` für jede Einstellung, wo sie gesetzt werden darf und welche Grenzen gelten | **nah** bei Objekt/Teil, **Lücke** beim Umschalter Global/Objekt/Teil; die Listen der Oberfläche sind noch fest im Code (U10) |
+| Prepare-Werkzeugleiste | Hinzufügen, Text, Messen, Teilen, Boolesch, Zusammenbauen, Schneiden, Malen, Stützen, mehr | ähnlich, mit Bambu-spezifischen Werkzeugen | Hinzufügen, Anordnen, Undo/Redo, Duplizieren, Nur verschieben, Drehen, Auf Fläche, Malen, Messen, Schichthöhen, Auto-Ausrichten, Spiegeln, Schneiden, Zentrieren, 90°-Drehen, Löschen; Boolesch und Teilen im Kontextmenü | **nah**: Text und Zusammenbauen fehlen |
+| Transformieren | Numerische Felder, Ringe, Platzieren auf Fläche, Sperren, „umbenennen“ | numerische Felder und Griffe | Ringe und Griffe (auch nur Verschieben oder Drehen), Positions-/Dreh-/Skalierfelder, Größe, Spiegel, Auto-Ausrichten | **nah**: absolute Werte und einige Sperren fehlen |
+| Geometrie | Schneiden mit Profil, Boolesch, Teilen, Messen, Reparieren, Vereinfachen, Text | ähnlich | Schneiden (auch geneigt, Dübel), Auf Fläche, Auto-Ausrichten, Spiegeln, Vereinigung, Differenz, Schnittmenge, Teilen in zusammenhängende Stücke, Messen zwischen zwei Punkten, Netzreparatur beim Slicen | **nah**: kürzester Abstand zweier Modelle, Vereinfachen und Text fehlen |
+| Malen | Naht, Farbe, Stützblocker, Stützverstärker, Höhenbereich, Werkzeuggröße und Undo | gleiche Familie, Bambu-spezifische Farbzuordnung | Pinsel für Naht, Stütze und Farbe je Dreieck; Malerei aus Orca-/Bambu-/Prusa-Projekten, erhalten bei Schneiden, Zusammenfügen, Reparatur und Boolesch; Höhenbereiche über den Objektbaum | **nah**: keine Pinselvorschau, der Pinsel überquert keine Kanten ab 90° |
+| Variable Schichthöhe | Interaktiver Profil-Editor, Glätten, adaptive Schichten, Bereichsgrenzen | interaktiver Editor und adaptive Schichten | adaptive Schichten, Höhenbereiche und Ansicht der geplanten Schichten mit Profil je Objekt (Punkte anlegen, ziehen, entfernen) | **nah**: Glätten fehlt |
+| Einstellungsumfang | 618 sichtbare FDM-Optionen, viele Untergruppen | 795 Optionen | 258 gesamt, ein Teil davon in fünf Tabs | **Lücke**: Breite und Tiefe, nicht nur Anzahl |
+| Einstellungsebenen | Global/Objekt/Teil, Vererbung und Overrides | Global/Objekt/Teil, AMS- und Prozesswerte | Plattenwerte, Objekt-Overrides, Werte je Volumen und Bereich; der Kern sagt mit `setting_entries` für jede Einstellung, wo sie gesetzt werden darf und welche Grenzen gelten | **nah** bei Objekt/Teil, **Lücke** beim Umschalter Global/Objekt/Teil |
 | Objektbaum | Objekte, Teile, Volumen, Bereiche, Malerei, Sichtbarkeit, Sperren | ähnlich | Objekte, Teile, vier Volumenarten, Höhenbereiche | **nah**: Sichtbarkeit, Sperren, Reihenfolge fehlen |
 | Platten | Vorschaubilder, Namen, Sperren, Reihenfolge, Hinzufügen/Entfernen, Druckfolge | ähnlich, AMS je Platte | Mehrere Platten, Leiste, Wechsel, gemeinsame Historie | **Lücke**: Vorschaubilder, Umbenennen, Sperren, Reihenfolge, Druckfolge |
-| Vorschau | Schichten, Linientypen, Geschwindigkeit, Fluss, Temperatur, Naht, Rückzug, Bereichsauswahl, Schätzungen | ähnlich, plus Bambu-spezifische Anzeigen | Schichtregler, Linientypen, G-code, Farbe nach Typ/Geschwindigkeit/Schichthöhe/Linienbreite, Bewegungsregler; die markierte G-code-Zeile ist noch geschätzt | **nah**: Fluss-, Temperatur-, Naht- und Rückzugsansicht, Bereichsauswahl und Kennzahlen fehlen. Der Kern liefert die genauen Zeilen und je Pfad Geschwindigkeit, Fluss, Temperatur, Lüfter und Beschleunigung, dazu Zeit und Filament je Schicht und Objekt (U1–U3, U9) |
-| Profile | System-/Benutzerprofile, Vererbung, Import/Export, Umbenennen, Löschen, Duplizieren | plus Cloud und AMS-Profile | Setup-Assistent, Prozessprofile, Orca-Import, Speichern | **nah**: Umbenennen/Löschen/Duplizieren und Profilbaum fehlen |
+| Vorschau | Schichten, Linientypen, Geschwindigkeit, Fluss, Temperatur, Naht, Rückzug, Bereichsauswahl, Schätzungen | ähnlich, plus Bambu-spezifische Anzeigen | Schichtregler, Linientypen, G-code, Farbe nach Typ/Geschwindigkeit/Schichthöhe/Linienbreite/Fluss/Temperatur/Lüfter/Beschleunigung, Bewegungsregler, Zeit und Filament je Schicht und Objekt | **nah**: Naht- und Rückzugsansicht und Bereichsauswahl fehlen |
+| Profile | System-/Benutzerprofile, Vererbung, Import/Export, Umbenennen, Löschen, Duplizieren | plus Cloud und AMS-Profile | Setup-Assistent, Druckerwahl über alle Voreinstellungen, Prozessprofile, Orca-Import, Speichern | **nah**: Umbenennen/Löschen/Duplizieren und Profilbaum fehlen |
 | Mehrmaterial | Werkzeugwechsel, Spülturm, Spülmengen, AMS-Mapping | AMS/AMS Lite, Spülen, Turm, dynamische Zuordnung | Filamentplätze, Spülmengen, Werkzeugwechsel, extruderbezogene Werte | **nah** beim Slicen, **Lücke** bei AMS-Bedienung und Profilen je Platz |
 | Kalibrierung | Fluss, Temperatur, Retraktion, Maximalfluss, Pressure Advance, Input Shaping, mehrere Modelle | ähnlich, Bambu-Drucke | Kalibrierfenster und G-code-Erzeugung | **teilweise**: weniger Verfahren und keine geführte Auswertung |
 | Gerät/Drucken | Orca-Netzwerk, PrusaLink, Klipper, OctoPrint, Kamera, Firmware | Bambu-Netzwerk, Cloud, Kamera, AMS, Firmware | Moonraker/OctoPrint, Status und Upload | **Lücke**: kein Bambu-Netzwerk (proprietäres Plugin), keine Kamera/Firmware |
-| Dateiformate | STL, 3MF, STEP, OBJ, AMF, SVG, G-code, Projekt | STL, 3MF, STEP, OBJ, AMF, SVG, G-code, Projekt | STL, 3MF, Orca-/Bambu-Projekt, G-code, `.gcode.3mf`; der Kern liest zusätzlich OBJ, AMF und SVG (extrudiert), STEP lehnt er mit `model.unsupported_format` ab | **nah** im Kern, **Lücke** in der Oberfläche: der Dateidialog bietet nur STL/3MF (U11); STEP bewusst offen |
+| Dateiformate | STL, 3MF, STEP, OBJ, AMF, SVG, G-code, Projekt | STL, 3MF, STEP, OBJ, AMF, SVG, G-code, Projekt | STL, 3MF, OBJ, AMF, SVG (extrudiert), Orca-/Bambu-Projekt, G-code, `.gcode.3mf`; STEP wird mit `model.unsupported_format` abgelehnt | **nah**: STEP bewusst offen |
 | Ansicht und Tastatur | Orbit/Pan/Zoom, orthografisch, viele Ansichten, Kamera-Menü, Shortcut-Übersicht, Mausbelegung | ähnlich | Orbit/Pan/Zoom, Fit, sechs Ansichten (1–6), Ctrl+A, Undo/Redo, Duplizieren, Löschen, Pfeiltasten | **nah**: Orthografie, Shortcut-Übersicht und Mausbelegung fehlen |
 | Erscheinungsbild/Sprache | Mehrere Themes, viele Sprachen, Skalierung | mehrere Themes und Sprachen | dunkles Theme, Deutsch/Englisch, Systemsprache beim Start | **Lücke**: helles Theme, weitere Sprachen, UI-Skalierung |
 | Projektmetadaten | Titel, Designer, Beschreibung, Lizenz, Notizen | ähnlich | Titel, Designer, Lizenz, Notizen, Modellliste | **gleich** für den vorgesehenen Umfang |
 | Undo/Redo | Für die meisten Bearbeitungen | für die meisten Bearbeitungen | Plattenzustand inklusive Objekte, Volumen, Bereiche | **nah**: Malerei und Einstellungsdialoge sind nicht vollständig abgedeckt |
-| Suche | Einstellungen und Profile | Einstellungen und Profile | Einstellungen nach Name und Beschreibung | **nah**: Profilsuche fehlt |
+| Suche | Einstellungen und Profile | Einstellungen und Profile | Einstellungen nach Name und Beschreibung, Druckervoreinstellungen nach Name | **nah**: Suche in Filament- und Prozessprofilen fehlt |
 | Menüs und Preferences | Datei, Bearbeiten, Ansicht, Hilfe, Preferences, Recent | ähnlich | Datei und Ansicht; Einstellungen in der Seitenleiste | **Lücke**: Bearbeiten/Hilfe/Preferences/Recent |
 | Web | kein Web-Slicer | kein Web-Slicer | WASM, Worker, lokale Profile | **Vorsprung** gegenüber beiden |
 
@@ -134,8 +126,8 @@ Arbeitsablauf fehlt oder ist nur über Umwege erreichbar.
 - Schneiden mit Neigung und Dübelbohrungen; Auf-Fläche-Legen, Auto-Ausrichten,
   Spiegeln, Anordnen und Rückgängig.
 - Eigenes 3MF-Projektformat mit Objektwerten, Volumen und Bereichen.
-- Import von Orca-/Bambu-Projekten für Einstellungen, Objekte, Bereiche und
-  Volumen; die Malerei liest der Kern mit, die Oberfläche zeigt sie noch nicht.
+- Import von Orca-/Bambu-Projekten für Einstellungen, Objekte, Bereiche,
+  Volumen und Malerei.
 - Suchbare, geprüfte Einstellungen und Objekt-Overrides.
 - Web-Build mit Slicen im Worker; das haben Orca und Bambu nicht.
 
@@ -200,27 +192,26 @@ vorhanden ist (heute gibt es keinen `egui_kittest`- oder Browser-UI-Test).
   Höhenbereiche: Pinselgröße, Undo, Sichtbarkeit der Malerei, Speichern im
   eigenen 3MF und Übernahme aus Orca-/Bambu-Projekten. Abnahmetest: ein
   zweifarbiges Objekt behält nach Speichern/Laden und nach erneutem Slicen
-  dieselben Farbgrenzen. *Kern bereit (UI-G04): Malerei je Dreieck, Import
-  und Speichern; offen sind die Werkzeuge (U5). Höhenbereich-Malerei gehört
-  nicht zum Kernumfang.*
+  dieselben Farbgrenzen. *Werkzeuge gebaut (U5); das Kriterium ist im Fenster
+  und im Web-Build noch nicht geprüft. Höhenbereich-Malerei gehört nicht zum
+  Kernumfang.*
 - [ ] **P2-2** Visueller Editor für variable Schichthöhen: Höhenprofil,
   Ziehen mit der Maus, Glätten, adaptive Schichten, Mindest-/Maximalhöhe und
   Rückgabe an den Slicer. Abnahmetest: die erzeugten Schichthöhen entsprechen
   dem Profil auf 0,001 mm; ein Projekt mit Profil lädt und slict identisch.
-  *Kern teilweise bereit (UI-G05): `plan_layers` liefert die gedruckten
-  Schichten; ein Profil je Objekt fehlt noch (F5), beim Raft weicht der Plan
-  in einem Randfall ab (F4).*
+  *Editor gebaut (U6, F5): Punkte anlegen, ziehen und entfernen. Glätten
+  fehlt; im Fenster noch nicht geprüft.*
 - [ ] **P2-3** Umschalter Global/Objekt/Teil mit Vererbungsanzeige, Suche und
   „auf geerbten Wert zurücksetzen“. Abnahmetest: ein Teilwert überschreibt den
   Objektwert, der Objektwert den Plattenwert; Zurücksetzen stellt jede Stufe
-  wieder her und wird gespeichert. *Kern bereit (UI-G10): `setting_entries`
-  nennt Geltungsbereich und Grenzen jeder Einstellung (U10).*
+  wieder her und wird gespeichert. *Die Listen der Oberfläche kommen aus der
+  Engine (U10); der Umschalter fehlt.*
 - [ ] **P2-4** Teilen in mehrere Objekte, Messen (Abstand, Winkel, Wanddicke),
   Text als Volumen und boolesche Vereinigung/Differenz/Schnitt. Jede Aktion ist
   rückgängig zu machen, erzeugt gültige geschlossene Netze und überlebt das
   eigene 3MF. Abnahmetest: Volumen und Wasserundurchlässigkeit bleiben erhalten.
-  *Kern bereit für Teilen, Messen und Boolesch (UI-G06), mit Tests auf
-  geschlossene Ergebnisse; Text als Volumen fehlt auch im Kern.*
+  *Teilen, Boolesch und Messen zwischen zwei Punkten sind gebaut (U7);
+  Winkel, Wanddicke, kürzester Abstand und Text als Volumen fehlen.*
 
 ### Phase 3: Platten, Vorschau und Formate
 
@@ -231,14 +222,14 @@ vorhanden ist (heute gibt es keinen `egui_kittest`- oder Browser-UI-Test).
 - [ ] **P3-2** Vorschau-Farben nach Geschwindigkeit, Fluss, Temperatur, Naht und
   Rückzug; Bereichsauswahl für Schichten; Kennzahlen für Zeit, Material und
   Kosten je Platte und gesamt. Abnahmetest: die Summen stimmen mit der
-  G-code-Ausgabe überein. *Kern bereit (UI-G02, G03, G09): genaue Zeilen,
-  Werte je Pfad, Zeit und Filament je Schicht und Objekt (U1–U3, U9).*
+  G-code-Ausgabe überein. *Gebaut: genaue Zeilen, Werte je Pfad, Zeit und
+  Filament je Schicht und Objekt (U1–U3, U9); Naht-, Rückzugsansicht,
+  Bereichsauswahl und Kosten fehlen.*
 - [ ] **P3-3** Import von STEP, OBJ, AMF und SVG; Export mindestens als STL, 3MF
   und G-code. Abnahmetest: jedes Format öffnet ein Modell mit erwarteter
   Größe, Ausrichtung und geschlossener Oberfläche; Fehler werden gemeldet, nicht
-  still ignoriert. *Kern bereit für OBJ, AMF und SVG (UI-G11), mit
-  `model.*`-Codes bei kaputten Dateien; STEP wird abgelehnt. Offen: Dateidialog
-  (U11).*
+  still ignoriert. *STL, 3MF, OBJ, AMF und SVG öffnen auch im
+  Dateidialog (U11); STEP wird abgelehnt.*
 
 ### Phase 4: Geräte, Mehrmaterial und Kalibrierung
 
@@ -267,20 +258,17 @@ vorhanden ist (heute gibt es keinen `egui_kittest`- oder Browser-UI-Test).
 1. **Shell zuerst** (Phase 1): Neu, Recent, Bearbeiten-/Hilfe-Menü, Preferences,
    helles Theme. Das ist wenig Risiko, macht die vorhandenen Funktionen aber
    erst auffindbar.
-2. **Kernfunktionen anbinden** (neu): Abbrechen beim G-code-Schreiben, genaue
-   G-code-Zeilen, Vorschauwerte und Vorabprüfung (U1–U4 der
-   [Schnittstelle](ui-engine-interface.md)). Der Kern ist fertig; das sind
-   kleine, gut testbare Schritte mit sofortigem Nutzen.
-3. **Malen und Schichthöhe** (Phase 2): Das sind die Funktionen, wegen denen
-   Nutzer heute zu Orca greifen. Datenmodell und Import der Malerei sind im Kern
-   fertig; es fehlen die Werkzeuge. Für den Schichthöhen-Editor fehlt im Kern
-   noch das Profil je Objekt (F5).
+2. **Am Bildschirm prüfen**: Die angebundenen Werkzeuge (Malen, Schichtprofil,
+   Messen, Druckerwahl, Modi) in Desktop- und Web-Build ansehen und die
+   Kriterien aus Phase 2 abhaken.
+3. **Rest der Prepare-Werkbank** (Phase 2): Glätten im Schichteditor,
+   Pinselvorschau, kürzester Abstand, Text.
 4. **Einstellungsebenen** (Phase 2): Global/Objekt/Teil ist die Voraussetzung
    dafür, dass Malerei und Variable Schichthöhe verständlich bleiben.
 5. **Platten und Vorschau** (Phase 3): sichtbarer Nutzen für Mehrplattenprojekte
    und die tägliche Kontrolle vor dem Druck.
-6. **Formate** (Phase 3): OBJ/AMF/SVG liest der Kern schon; es fehlt nur der
-   Dateidialog. STEP bleibt außen vor, bis über einen CAD-Kern entschieden ist.
+6. **Formate** (Phase 3): erledigt bis auf STEP, das außen vor bleibt, bis über
+   einen CAD-Kern entschieden ist.
 7. **Geräte, Mehrmaterial, Kalibrierung** (Phase 4): größter Aufwand und stärkste
    Abhängigkeit von Protokollen und Profilen.
 8. **Orca-Extras** (Phase 5): nur nach Entscheidung und nur, wenn der FDM-Kern
@@ -293,17 +281,13 @@ vorhanden ist (heute gibt es keinen `egui_kittest`- oder Browser-UI-Test).
   mit `-D warnings` und die Workspace-Tests grün (724 bestanden, 6
   Korpus-Tests übersprungen). Das Fenster und der Web-Build wurden nicht
   gestartet; deshalb sind P1-1 und P1-2 noch nicht abgehakt.
-- **Kern weiter als Oberfläche.** Die neuen Kernfunktionen sind getestet, aber
-  noch an keiner Stelle der Oberfläche angebunden. Bis dahin sieht der
-  Nutzer davon nichts. Eine Ausnahme dürfte importierte Malerei sein: Sie
-  kommt über den gemeinsamen 3MF-Leser mit dem Netz in die Platte und kann
-  damit beim Slicen wirken, ohne im Fenster sichtbar zu sein. Ein Test über
-  die Oberfläche hinweg fehlt dafür.
+- **Gebaut, aber nicht gesehen.** Die neueren Werkzeuge sind nur durch Tests
+  der Logik geprüft, nicht am Fenster.
 - **Keine UI-Snapshot-Tests.** Für neue Bedienabläufe fehlt eine automatische
   Prüfung der Oberfläche. Ein kleiner `egui_kittest`- oder Browser-Test für
   Auswahl, Kamera und Menüs sollte mit Phase 1 entstehen.
-- **Zahlen sind Momentaufnahmen.** 251 Einstellungen in `docs/settings.md` und
-  109 in der Seitenleiste wurden am aktuellen Stand gezählt; Orcas 618 und
+- **Zahlen sind Momentaufnahmen.** 258 Einstellungen in `docs/settings.md`
+  wurden am 16.12. gezählt; Orcas 618 und
   Bambus 795 sind gerundete Vergleichszahlen aus den öffentlichen Oberflächen.
 - **Bambu-Parität ist keine reine UI-Frage.** Cloud, AMS und Kamera hängen am
   proprietären Plugin. Wenn Bambu-Parität gewünscht ist, braucht es zuerst eine

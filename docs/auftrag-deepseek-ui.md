@@ -1,19 +1,21 @@
 # Auftrag an DeepSeek: Oberfläche und Bambu-Lab-Anbindung
 
-Stand: 15.12.2026
+Stand: 16.12.2026
 
 ## Zuständigkeit
 
 Du übernimmst die gesamte Oberfläche (`crates/slicer-ui`) einschließlich der
 Anbindung an Bambu-Lab-Drucker.
 
-## Stand (15.12.2026)
+## Stand (16.12.2026)
 
-`main` ist auf GitHub bei `001cb81`. Die Schichthöhen-Ansicht (U6, nur lesend)
-ist gemergt, F5 (Schichtprofil je Objekt, `bd50f21`) in der Engine auch.
-`feature/move-only` (PR 4) ist noch offen und gehört dir.
+Alles Folgende ist in `main` gemergt und auf GitHub, siehe
+[Stand 16.12.](stand-2026-12-16.md). Offene Zweige gibt es nicht. Dazu gehören
+die Modi „Nur verschieben“ (M) und „Drehen“ (R) aus `feature/move-only`; sie
+schalten beim Wählen auch das Messwerkzeug aus. Am Bildschirm sind sie noch
+nicht abgenommen.
 
-## U6: gebaut am 16.12.
+## U6: gebaut und gemergt am 16.12.
 
 Das Schichtprofil des gewählten Objekts lässt sich in der Schichthöhen-Ansicht
 bearbeiten (`slicer_ui::layer_edit`, `app/layer_plot.rs`,
@@ -62,7 +64,7 @@ Bambus Wiki geprüft) **keine öffentliche, offiziell dokumentierte API**.
 - Die PRD-Frage Q4 ist damit erst zum Teil beantwortet. Getestet wird an einer
   X1 Carbon mit AMS.
 
-## Druckerwahl mit den Voreinstellungen von Orca und Bambu: gebaut am 16.12.
+## Druckerwahl mit den Voreinstellungen von Orca und Bambu: gebaut und gemergt am 16.12.
 
 „Alle Drucker…“ in der Drucker-Sektion öffnet die Suche über alle 1215
 Voreinstellungen (`app/printer_picker.rs`). Ein Preset ist eine eingebaute
