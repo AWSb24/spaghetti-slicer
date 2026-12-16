@@ -3,12 +3,17 @@
 //! Shows the main entry points (new project, open project, add models), a list
 //! of recently opened projects and a few links to online resources.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, RichText};
 use slicer_ui::i18n::tr;
 
+use crate::icons::{self, Icon};
 use crate::theme;
+
+/// Edge length of a project picture in the list, in points.
+const PICTURE: f32 = 48.0;
 
 /// An action the user can trigger from the home page.
 pub enum HomeAction {
@@ -25,7 +30,11 @@ pub enum HomeAction {
 }
 
 /// Renders the home page and returns the action the user selected, if any.
-pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<HomeAction> {
+pub fn show(
+    ui: &mut egui::Ui,
+    recent: &[PathBuf],
+    pictures: &BTreeMap<PathBuf, Option<egui::TextureHandle>>,
+) -> Option<HomeAction> {
     let mut action = None;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -76,6 +85,7 @@ pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<HomeAction> {
                             ui.horizontal(|ui| {
                                 let name = file_name_of(path);
                                 let exists = path.exists();
+                                picture(ui, pictures.get(path).and_then(Option::as_ref));
 
                                 let clicked = if exists {
                                     ui.add(egui::Button::new(name)).clicked()
@@ -147,6 +157,26 @@ pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<HomeAction> {
     });
 
     action
+}
+
+/// Draws the picture of a project, or a page sign where it has none.
+fn picture(ui: &mut egui::Ui, texture: Option<&egui::TextureHandle>) {
+    let size = egui::Vec2::splat(PICTURE);
+    match texture {
+        Some(texture) => {
+            ui.add(egui::Image::new(texture).fit_to_exact_size(size));
+        }
+        None => {
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            ui.painter().rect_filled(rect, 4.0, theme::PANEL);
+            icons::paint(
+                ui.painter(),
+                rect.shrink(12.0),
+                Icon::Project,
+                theme::TEXT_WEAK,
+            );
+        }
+    }
 }
 
 /// Returns the display name of a path, falling back to the full path.

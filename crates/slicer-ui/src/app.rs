@@ -63,6 +63,7 @@ mod layer_plot;
 mod paint_panel;
 mod printer_picker;
 mod project_page;
+mod project_picture;
 
 use home_page::HomeAction;
 
@@ -356,6 +357,8 @@ pub struct App {
     info: ProjectInfo,
     /// The projects opened or saved last, newest first, for the Home tab.
     recent: Vec<PathBuf>,
+    /// The pictures of the recent projects, as far as they were read.
+    pictures: BTreeMap<PathBuf, Option<egui::TextureHandle>>,
     /// Whether the question about discarding the models of the plates is
     /// open, before a new project starts.
     confirm_new: bool,
@@ -437,6 +440,7 @@ impl App {
             ),
             info: ProjectInfo::default(),
             recent,
+            pictures: BTreeMap::new(),
             confirm_new: false,
             setup,
         };
@@ -641,6 +645,7 @@ impl App {
             Err(error) => return self.note(Level::Error, format!("{name}: {}", error.message)),
         };
         remember(&mut self.recent, path);
+        self.pictures.remove(path);
         let settings = project.settings;
         self.info = project.info;
         self.use_settings_files(settings.files.clone());
@@ -736,9 +741,28 @@ impl App {
             Ok(()) => {
                 self.project_path = Some(path.to_path_buf());
                 remember(&mut self.recent, path);
+                self.pictures.remove(path);
                 self.note(Level::Info, format!("Saved project {name}"));
             }
             Err(text) => self.note(Level::Error, text),
+        }
+    }
+
+    /// Reads the picture of one recent project that has none yet: one a
+    /// frame, so that large files do not stall the window all at once.
+    fn load_picture(&mut self, ctx: &egui::Context) {
+        // The browser cannot reopen files, and lists none.
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        let missing = self
+            .recent
+            .iter()
+            .find(|path| !self.pictures.contains_key(*path));
+        if let Some(path) = missing {
+            let picture = project_picture::load(ctx, path);
+            self.pictures.insert(path.clone(), picture);
+            ctx.request_repaint();
         }
     }
 
@@ -4274,7 +4298,8 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 if self.tab == Tab::Home {
                     let canvas = ui.available_rect_before_wrap();
-                    match home_page::show(ui, &self.recent) {
+                    self.load_picture(&ctx);
+                    match home_page::show(ui, &self.recent, &self.pictures) {
                         Some(HomeAction::New) => self.request_new_project(),
                         Some(HomeAction::Open) => self.pick_project(&ctx),
                         Some(HomeAction::AddModels) => self.pick_models(&ctx),
@@ -4402,6 +4427,9 @@ mod tests {
             app.notes
         );
         assert_eq!(app.project_path.as_deref(), Some(path.as_path()));
+        // It is listed as recent, with the picture the file carries.
+        assert_eq!(app.recent, std::slice::from_ref(&path));
+        assert!(project_picture::load(&egui::Context::default(), &path).is_some());
         let bytes = platform::read(&path).unwrap();
         assert!(is_project(&bytes));
         assert_eq!(load_project(&bytes).unwrap().0.plates[0].items.len(), 1);
