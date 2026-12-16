@@ -27,13 +27,40 @@ pub fn builtin_path(sub: &str, id: &str) -> PathBuf {
     PathBuf::from(format!("{BUILTIN}{sub}/{id}"))
 }
 
+/// Start of the paths that stand for printer presets shipped with the
+/// program, given by the preset's name: `preset:<printer name>`.
+pub const PRESET: &str = "preset:";
+
+/// The path that stands for the printer preset `name`.
+pub fn preset_path(name: &str) -> PathBuf {
+    PathBuf::from(format!("{PRESET}{name}"))
+}
+
+/// The printer preset's name of a preset path, or `None` if `path` is not
+/// one.
+pub fn preset_name(path: &Path) -> Option<&str> {
+    path.to_str()?.strip_prefix(PRESET)
+}
+
 /// Role subfolder and identifier of a built-in profile's path.
 fn builtin_parts(path: &Path) -> Option<(&str, &str)> {
     path.to_str()?.strip_prefix(BUILTIN)?.split_once('/')
 }
 
-/// The settings file of a built-in profile, or `None` if `path` is a file.
+/// The settings file of a built-in profile or a printer preset, or `None`
+/// if `path` is a file.
 pub fn builtin_text(path: &Path) -> Option<Result<String, String>> {
+    if let Some(name) = preset_name(path) {
+        let Some(printer) = slicer_printers::printer(name) else {
+            return Some(Err(format!("{name}: no such printer preset")));
+        };
+        return Some(
+            printer
+                .settings()
+                .map(|settings| settings.to_toml())
+                .map_err(|error| error.diagnostic().message),
+        );
+    }
     let (sub, id) = builtin_parts(path)?;
     let text = match sub {
         "printers" => catalog::printer_by_id(id).map(|(printer, nozzle)| printer.toml(nozzle)),
@@ -268,9 +295,12 @@ impl ProfileSet {
     }
 }
 
-/// The name a profile is shown with: its file name without `.toml`, or
-/// the name of a built-in profile.
+/// The name a profile is shown with: its file name without `.toml`, the
+/// name of a built-in profile, or the printer's name of a preset path.
 pub fn profile_name(path: &Path) -> String {
+    if let Some(name) = preset_name(path) {
+        return name.to_owned();
+    }
     let builtin = builtin_parts(path).and_then(|(sub, id)| match sub {
         "printers" => catalog::printer_by_id(id).map(|(printer, nozzle)| printer.name(nozzle)),
         "materials" => catalog::material_by_id(id).map(catalog::Material::display_name),
@@ -294,6 +324,15 @@ pub fn replace_profiles(current: &[PathBuf], old: &[PathBuf], new: &[PathBuf]) -
             .cloned(),
     );
     files
+}
+
+/// `paths` without the printer preset paths among them.
+pub fn without_presets(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter(|path| preset_name(path).is_none())
+        .cloned()
+        .collect()
 }
 
 /// Orca Slicer profiles turned into one of our settings files.
@@ -522,6 +561,40 @@ mod tests {
         let set = ProfileSet::scan(&shipped()).with_builtin(&builtin);
         assert_eq!(set.files[0][0], builtin[0][0]);
         assert!(set.files[0].len() > 1);
+    }
+
+    #[test]
+    fn printer_presets_are_read_named_and_filtered() {
+        let name = "Bambu Lab A1 0.4 nozzle";
+        let path = preset_path(name);
+        assert_eq!(preset_name(&path), Some(name));
+        assert_eq!(profile_name(&path), name);
+        assert_eq!(preset_name(Path::new("a/pla.toml")), None);
+
+        let text = builtin_text(&path).unwrap().unwrap();
+        let settings = crate::settings::load_settings(&[crate::settings::SettingsFile {
+            name: format!("{name}.toml"),
+            text,
+        }])
+        .unwrap();
+        assert_eq!(settings.printer_preset, name);
+
+        let unknown = preset_path("No Such Printer");
+        assert!(builtin_text(&unknown).unwrap().is_err());
+        assert!(builtin_text(Path::new("a/pla.toml")).is_none());
+
+        let paths = [
+            path.clone(),
+            PathBuf::from("builtin:printers/bambu-lab-x1-carbon-0.4"),
+            PathBuf::from("own.toml"),
+        ];
+        assert_eq!(
+            without_presets(&paths),
+            [
+                PathBuf::from("builtin:printers/bambu-lab-x1-carbon-0.4"),
+                PathBuf::from("own.toml"),
+            ]
+        );
     }
 
     #[test]
