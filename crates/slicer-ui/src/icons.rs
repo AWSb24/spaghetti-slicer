@@ -12,6 +12,8 @@ use crate::theme;
 /// An icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    /// The Home tab: a house.
+    Home,
     /// The Prepare tab: a cube.
     Prepare,
     /// The Preview tab: stacked layers.
@@ -191,6 +193,11 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.5, 0.65), (0.5, 0.95)]);
             line(&[(0.05, 0.5), (0.35, 0.5)]);
             line(&[(0.65, 0.5), (0.95, 0.5)]);
+        }
+        Icon::Home => {
+            line(&[(0.08, 0.52), (0.5, 0.12), (0.92, 0.52)]);
+            line(&[(0.2, 0.42), (0.2, 0.9), (0.8, 0.9), (0.8, 0.42)]);
+            line(&[(0.42, 0.9), (0.42, 0.62), (0.58, 0.62), (0.58, 0.9)]);
         }
         Icon::Project => {
             closed(&[

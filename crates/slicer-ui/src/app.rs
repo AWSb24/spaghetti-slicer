@@ -57,11 +57,14 @@ use crate::wizard::{Wizard, WizardEnd};
 
 mod calibrate;
 mod device;
+mod home_page;
 mod layer_panel;
 mod layer_plot;
 mod paint_panel;
 mod printer_picker;
 mod project_page;
+
+use home_page::HomeAction;
 
 /// How serious a message in the side panel is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +102,7 @@ const INFO_SECONDS: f64 = 6.0;
 /// What the central area shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Home,
     Plate,
     Preview,
     Device,
@@ -389,7 +393,11 @@ impl App {
             sliced: None,
             project_path: None,
             layer: 0,
-            tab: Tab::Plate,
+            tab: if paths.is_empty() {
+                Tab::Home
+            } else {
+                Tab::Plate
+            },
             notes: Vec::new(),
             view3d: View3d::default(),
             themed: false,
@@ -2567,6 +2575,7 @@ impl App {
             self.calibration_menu(ui);
             ui.add_space(8.0);
             for (tab, icon, name) in [
+                (Tab::Home, Icon::Home, "Home"),
                 (Tab::Plate, Icon::Prepare, "Prepare"),
                 (Tab::Preview, Icon::Preview, "Preview"),
                 (Tab::Device, Icon::Printer, "Device"),
@@ -2579,7 +2588,10 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.add_space(8.0);
-                self.slice_controls(ui);
+                // Nothing to slice on the start page.
+                if self.tab != Tab::Home {
+                    self.slice_controls(ui);
+                }
             });
         });
     }
@@ -3624,8 +3636,8 @@ impl App {
             }
             return;
         }
-        // The Device and Project tabs have no plate to edit.
-        if matches!(self.tab, Tab::Device | Tab::Project) {
+        // The Home, Device and Project tabs have no plate to edit.
+        if matches!(self.tab, Tab::Home | Tab::Device | Tab::Project) {
             return;
         }
         if command && self.tab == Tab::Plate && pressed(egui::Key::A) {
@@ -4211,14 +4223,16 @@ impl eframe::App for App {
         egui::Panel::top("top")
             .frame(egui::Frame::new().fill(theme::PANEL))
             .show(ui, |ui| self.top_bar(ui));
-        egui::Panel::left("side")
-            .resizable(true)
-            .default_size(350.0)
-            .min_size(300.0)
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
-            });
+        if self.tab != Tab::Home {
+            egui::Panel::left("side")
+                .resizable(true)
+                .default_size(350.0)
+                .min_size(300.0)
+                .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
+                });
+        }
         let usage = self.plate.extruder_usage();
         filament_window(
             &ctx,
@@ -4258,6 +4272,21 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::CANVAS))
             .show(ui, |ui| {
+                if self.tab == Tab::Home {
+                    let canvas = ui.available_rect_before_wrap();
+                    match home_page::show(ui, &self.recent) {
+                        Some(HomeAction::New) => self.request_new_project(),
+                        Some(HomeAction::Open) => self.pick_project(&ctx),
+                        Some(HomeAction::AddModels) => self.pick_models(&ctx),
+                        Some(HomeAction::Recent(path)) => self.open_paths(&[path]),
+                        Some(HomeAction::Forget(path)) => {
+                            self.recent.retain(|other| *other != path);
+                        }
+                        None => {}
+                    }
+                    self.notifications(&ctx, canvas, 0.0);
+                    return;
+                }
                 if self.tab == Tab::Device {
                     let canvas = ui.available_rect_before_wrap();
                     self.device_page(ui);
