@@ -149,6 +149,18 @@ fn variable_of(key: &str, value: &Json) -> Variable {
     }
 }
 
+/// The names of the printer presets that hold every word of `query`, in any
+/// case, in the order of [`index`].
+pub fn search(query: &str) -> impl Iterator<Item = &'static str> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    (index().printers.iter())
+        .map(|entry| entry.1.as_str())
+        .filter(move |name| {
+            let name = name.to_lowercase();
+            words.iter().all(|word| name.contains(word))
+        })
+}
+
 /// Every printer of one maker.
 #[must_use]
 pub fn vendor(name: &str) -> Vec<Printer> {
@@ -298,6 +310,17 @@ mod tests {
         "filament_start_gcode",
         "filament_end_gcode",
     ];
+
+    #[test]
+    fn search_takes_every_word_in_any_case() {
+        let found: Vec<&str> = crate::search("x1 CARBON 0.4").collect();
+        assert!(
+            found.contains(&"Bambu Lab X1 Carbon 0.4 nozzle"),
+            "{found:?}"
+        );
+        assert_eq!(crate::search("").count(), crate::index().printers.len());
+        assert_eq!(crate::search("no such printer").count(), 0);
+    }
 
     #[test]
     fn every_printer_of_the_index_is_there() {
