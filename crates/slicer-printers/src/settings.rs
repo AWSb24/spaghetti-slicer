@@ -166,6 +166,8 @@ impl Printer {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use crate::{index, vendor};
 
     #[test]

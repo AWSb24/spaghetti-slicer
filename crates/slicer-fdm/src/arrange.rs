@@ -197,7 +197,9 @@ pub fn arranges_outlines(settings: &Settings) -> bool {
 /// result depends only on the outlines, their order and the settings.
 pub fn arrange_outlines(outlines: &[Contour], settings: &Settings, gap: f64) -> Vec<Spot> {
     let hulls: Vec<Contour> = outlines.iter().map(|outline| hull_of(outline)).collect();
-    arrange_all(&hulls, None, settings, gap)
+    keeping_clear(&hulls, settings, |settings| {
+        arrange_all(&hulls, None, settings, gap)
+    })
 }
 
 /// Like [`arrange_outlines`], but packs the real outlines seen from above
@@ -219,7 +221,9 @@ pub fn arrange_footprints(footprints: &[Shapes], settings: &Settings, gap: f64) 
         })
         .collect();
     if settings.sequential_print {
-        return arrange_all(&hulls, None, settings, gap);
+        return keeping_clear(&hulls, settings, |settings| {
+            arrange_all(&hulls, None, settings, gap)
+        });
     }
     let half = crate::plate::spacing(settings, gap) / 2.0;
     let pieces: Vec<Vec<Contour>> = footprints
@@ -227,7 +231,28 @@ pub fn arrange_footprints(footprints: &[Shapes], settings: &Settings, gap: f64) 
         .zip(&hulls)
         .map(|(footprint, hull)| convex_pieces(footprint, hull, half))
         .collect();
-    arrange_all(&hulls, Some(&Real::new(&hulls, pieces)), settings, gap)
+    let real = Real::new(&hulls, pieces);
+    keeping_clear(&hulls, settings, |settings| {
+        arrange_all(&hulls, Some(&real), settings, gap)
+    })
+}
+
+/// The spots of `place` moved out of the excluded area of the bed (see
+/// [`crate::plate::keeping_out`]), for objects with the convex hulls `hulls`.
+fn keeping_clear(
+    hulls: &[Contour],
+    settings: &Settings,
+    place: impl Fn(&Settings) -> Vec<Spot>,
+) -> Vec<Spot> {
+    crate::plate::keeping_out(
+        settings,
+        place,
+        |spot: Spot, by| Spot {
+            offset: [spot.offset[0] + by[0], spot.offset[1] + by[1]],
+            ..spot
+        },
+        |i, spot| hulls[i].iter().map(|&p| spot.place(p)).collect(),
+    )
 }
 
 /// The real outlines of the objects for the runs that pack them: the
@@ -552,7 +577,7 @@ fn rows(
         .iter()
         .map(|(lo, hi)| [hi[0] - lo[0], hi[1] - lo[1]])
         .collect();
-    let corners = crate::plate::arrange(&sizes, settings, gap);
+    let corners = crate::plate::rows(&sizes, settings, gap);
     let mut placed = Vec::new();
     let spots = corners
         .iter()

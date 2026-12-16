@@ -104,6 +104,7 @@ mod tests {
                             key,
                             "thumbnails"
                                 | "flush_volumes"
+                                | "bed_exclude_area"
                                 | "filament_max_volumetric_speed"
                                 | "seam_points"
                                 | "pause_heights"
