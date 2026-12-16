@@ -36,6 +36,18 @@ use crate::theme;
 /// colour.
 const BELOW_DIM: f32 = 0.45;
 
+/// Which handles a selected model shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Turn ring, tilt rings and corner scale box.
+    #[default]
+    All,
+    /// No handles: a drag only moves.
+    Move,
+    /// Turn ring and tilt rings, no corner scale box.
+    Rotate,
+}
+
 /// What the 3D view shows in this frame.
 pub struct Scene<'a> {
     /// Bed size in millimetres.
@@ -66,6 +78,8 @@ pub struct Scene<'a> {
     pub measure: Option<Vec<[f64; 3]>>,
     /// Show the handles to turn and scale the selected model.
     pub handles: bool,
+    /// Which handles a selected model shows.
+    pub mode: Mode,
     /// The volume (an index into `volumes`) to show the arrow for that
     /// moves it up and down.
     pub lift: Option<usize>,
@@ -387,7 +401,7 @@ impl View3d {
             .models
             .iter()
             .position(|m| m.2)
-            .filter(|_| scene.handles && pickable && !scene.face_mode)
+            .filter(|_| scene.handles && pickable && !scene.face_mode && scene.mode != Mode::Move)
             .map(|index| {
                 let (model, placement, ..) = &scene.models[index];
                 let outline = placed_outline(model, placement);
@@ -402,7 +416,9 @@ impl View3d {
                     .filter_map(|i| project(on_ring(f64::from(i) / 72.0 * std::f64::consts::TAU)))
                     .collect();
                 let height = model.size[2] * placement.scale;
-                let corner = bounds_2d(outline).and_then(|(_, hi)| project([hi[0], hi[1], height]));
+                let corner = bounds_2d(outline)
+                    .filter(|_| scene.mode != Mode::Rotate)
+                    .and_then(|(_, hi)| project([hi[0], hi[1], height]));
                 let pivot = pivot_of(model, placement);
                 let upright = radius.max(height / 2.0 + 4.0);
                 let tilt = [0, 1].map(|axis| {

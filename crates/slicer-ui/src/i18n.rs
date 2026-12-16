@@ -277,6 +277,9 @@ fn german(text: &str) -> Option<&'static str> {
         "More settings, one key = value per line:" => {
             "Weitere Einstellungen, eine Zeile key = value:"
         }
+        "Move only: drag models to move them, never turn or scale (M or Esc to stop)" => {
+            "Nur verschieben: Ziehen verschiebt Modelle, dreht und skaliert nie (M oder Esc beendet)"
+        }
         "Move to plate" => "Auf Platte verschieben",
         "Move to the middle" => "In die Mitte setzen",
         "Move to the middle of the bed" => "In die Mitte des Betts setzen",
@@ -373,6 +376,9 @@ fn german(text: &str) -> Option<&'static str> {
         "Seam" => "Naht",
         "Search" => "Suchen",
         "Search all printers" => "Alle Drucker durchsuchen",
+        "Rotate: turn and tip a model with its rings, no scaling (R or Esc to stop)" => {
+            "Drehen: Modell mit den Ringen drehen und kippen, nicht skalieren (R oder Esc beendet)"
+        }
         "Search names and descriptions" => "Namen und Beschreibungen durchsuchen",
         "Segments of this layer shown, in printing order" => {
             "Gezeigte Abschnitte dieser Schicht, in Druckreihenfolge"
