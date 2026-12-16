@@ -330,6 +330,13 @@ pub struct Settings {
     /// The bed is a circle of the diameter `bed_size_x`, as on delta
     /// printers; a print that leaves it is refused.
     pub bed_round: bool,
+    /// Area of the bed nothing may be put into, such as the corner of the
+    /// filament cutter of the Bambu Lab X1 and P1: the corners of its outline
+    /// as `XxY` in mm, in G-code coordinates like `bed_origin_x`, and joined
+    /// by commas, such as `0x0,18x0,18x28,0x28`. Arranging keeps objects out
+    /// of it and slicing warns about one that reaches in. Empty, or an
+    /// outline without area, for none.
+    pub bed_exclude_area: String,
     /// Nozzle diameter.
     pub nozzle_diameter: f64,
     /// Maker and model of the printer, such as `Bambu Lab X1 Carbon`;
@@ -1330,6 +1337,7 @@ impl Default for Settings {
             bed_origin_x: 0.0,
             bed_origin_y: 0.0,
             bed_round: false,
+            bed_exclude_area: String::new(),
             nozzle_diameter: 0.4,
             printer_model: String::new(),
             printer_preset: String::new(),
@@ -1750,6 +1758,26 @@ pub fn colour_flush_volume(from: [u8; 3], to: [u8; 3]) -> f64 {
     BASE + LIGHTER * (lightness(b) - lightness(a)).max(0.0) + DIFFERENT * distance
 }
 
+/// The positions of a setting written as `XxY` and joined by commas.
+fn positions(key: &str, text: &str) -> Result<Vec<(f64, f64)>, SettingsError> {
+    let list = text.trim();
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    list.split(',')
+        .map(|entry| {
+            let parsed = entry.trim().split_once('x').and_then(|(x, y)| {
+                let x: f64 = x.trim().parse().ok()?;
+                let y: f64 = y.trim().parse().ok()?;
+                (x.is_finite() && y.is_finite()).then_some((x, y))
+            });
+            parsed.ok_or_else(|| {
+                SettingsError::Parse(format!("{key}: '{entry}' is not a position like 0x25"))
+            })
+        })
+        .collect()
+}
+
 impl Settings {
     /// Parses settings from TOML. Missing keys take their default value,
     /// unknown keys are rejected.
@@ -1885,6 +1913,7 @@ impl Settings {
         self.extruder_change_list()?;
         self.seam_point_list()?;
         self.extruder_offset_list()?;
+        self.bed_exclude_points()?;
         self.filament_max_external_volumetric_speeds()?;
         self.flush_matrix()?;
         Ok(())
@@ -1893,24 +1922,12 @@ impl Settings {
     /// The nozzle positions of `extruder_offsets`, in the order of the
     /// extruders.
     pub fn extruder_offset_list(&self) -> Result<Vec<(f64, f64)>, SettingsError> {
-        let list = self.extruder_offsets.trim();
-        if list.is_empty() {
-            return Ok(Vec::new());
-        }
-        list.split(',')
-            .map(|entry| {
-                let parsed = entry.trim().split_once('x').and_then(|(x, y)| {
-                    let x: f64 = x.parse().ok()?;
-                    let y: f64 = y.parse().ok()?;
-                    (x.is_finite() && y.is_finite()).then_some((x, y))
-                });
-                parsed.ok_or_else(|| {
-                    SettingsError::Parse(format!(
-                        "extruder_offsets: '{entry}' is not a position like 0x25"
-                    ))
-                })
-            })
-            .collect()
+        positions("extruder_offsets", &self.extruder_offsets)
+    }
+
+    /// The corners of `bed_exclude_area`, in G-code coordinates.
+    pub fn bed_exclude_points(&self) -> Result<Vec<(f64, f64)>, SettingsError> {
+        positions("bed_exclude_area", &self.bed_exclude_area)
     }
 
     /// The colours of `filament_colours` as red, green and blue, in the

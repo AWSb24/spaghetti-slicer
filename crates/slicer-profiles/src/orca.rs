@@ -62,6 +62,7 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     // Printer
     ("printable_area", "bed_size_x", Kind::BedArea),
     ("printable_height", "max_print_height", Kind::Number),
+    ("bed_exclude_area", "bed_exclude_area", Kind::List),
     ("nozzle_diameter", "nozzle_diameter", Kind::Number),
     ("retraction_length", "retraction_length", Kind::Number),
     ("use_firmware_retraction", "firmware_retraction", Kind::Flag),

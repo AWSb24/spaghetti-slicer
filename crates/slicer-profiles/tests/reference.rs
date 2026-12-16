@@ -143,6 +143,9 @@ fn settings_reference_is_current() {
                 "flush_volumes" => {
                     "`extruder_count`² numbers of at least 0 in mm³, empty for none".to_string()
                 }
+                "bed_exclude_area" => {
+                    "corners like `0x0,18x0,18x28,0x28`, empty for none".to_string()
+                }
                 "extruder_offsets" => {
                     "positions like `0x0,0x25`, one per extruder, empty for none".to_string()
                 }

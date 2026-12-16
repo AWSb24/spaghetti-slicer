@@ -182,6 +182,7 @@ pub const PRINTER_KEYS: &[&str] = &[
     "technology",
     "bed_size_x",
     "bed_size_y",
+    "bed_exclude_area",
     "max_print_height",
     "nozzle_diameter",
     "printer_model",
@@ -309,6 +310,13 @@ impl Printer {
                 String::new()
             },
             nozzle_type,
+            // The filament cutter of the X1 and P1 series.
+            bed_exclude_area: if bambu && matches!(self.model, "X1 Carbon" | "X1E" | "P1S" | "P1P")
+            {
+                "0x0,18x0,18x28,0x28".to_owned()
+            } else {
+                String::new()
+            },
             line_width: hundredths(nozzle * 1.125),
             min_layer_height: hundredths(nozzle * 0.2),
             max_layer_height: hundredths(nozzle * 0.75),

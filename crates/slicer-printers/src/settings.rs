@@ -25,6 +25,16 @@ fn points(printer: &Printer, key: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// Whether the points span an area, not all of them on one line.
+fn has_area(points: &[(f64, f64)]) -> bool {
+    let Some(&(x, y)) = points.first() else {
+        return false;
+    };
+    points.iter().any(|a| {
+        (points.iter()).any(|b| ((a.0 - x) * (b.1 - y) - (a.1 - y) * (b.0 - x)).abs() > 1e-9)
+    })
+}
+
 impl Printer {
     /// The settings to slice for this printer with its default process and
     /// filament: ours where Orca's and Bambu Studio's have a counterpart, and
@@ -93,6 +103,11 @@ impl Printer {
                     .all(|p| ((p.0 - middle.0).hypot(p.1 - middle.1) - radius).abs() < 1.0);
         }
 
+        // Most printers name the single point `0x0`: an outline without area.
+        if !has_area(&settings.bed_exclude_points()?) {
+            settings.bed_exclude_area.clear();
+        }
+
         // Several nozzles are several extruders; the filaments of a changer
         // on one nozzle are up to the print.
         let nozzles = match self.config.get("nozzle_diameter") {
@@ -152,6 +167,16 @@ impl Printer {
 #[cfg(test)]
 mod tests {
     use crate::{index, vendor};
+
+    #[test]
+    fn excluded_areas_come_with_the_preset() {
+        let x1c = crate::printer("Bambu Lab X1 Carbon 0.4 nozzle").unwrap();
+        let settings = x1c.settings().unwrap();
+        assert_eq!(settings.bed_exclude_area, "0x0,18x0,18x28,0x28");
+        // A printer that names the single point `0x0` has none.
+        let a1 = crate::printer("Bambu Lab A1 0.4 nozzle").unwrap();
+        assert_eq!(a1.settings().unwrap().bed_exclude_area, "");
+    }
 
     #[test]
     fn every_printer_gives_valid_settings() {

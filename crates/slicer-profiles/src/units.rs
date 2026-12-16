@@ -12,6 +12,7 @@
     ("bed_origin_x", "mm"),
     ("bed_origin_y", "mm"),
     ("bed_round", ""),
+    ("bed_exclude_area", "mm"),
     ("nozzle_diameter", "mm"),
     ("printer_model", ""),
     ("printer_preset", ""),
