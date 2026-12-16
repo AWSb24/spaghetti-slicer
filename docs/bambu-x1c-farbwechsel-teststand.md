@@ -135,7 +135,7 @@ Die MD5 des G-Codes ist in Test 4, 5 und 9 bis 18 identisch: `AE1E20AF035D2F5FE3
   Bambu Studio mit PLA Basic und 0,20 mm, nicht die des Drucks, auch bei PETG
   oder einer anderen Schichthöhe. Gedruckt wird nach dem G-Code.
 - Andere Drucker bekommen weiter nur die 35 Schlüssel. Für sie fehlt ein Export
-  aus Bambu Studio.
+  aus Bambu Studio. (Überholt durch `ecfd4eb`, siehe „Exports“ unten.)
 - Der G-Code von Test 19 weicht von Test 13 ab (MD5 `94F65EEA…`), weil er mit
   der Skirt-Änderung (Commit `2d78ab4`) erzeugt ist. Am Drucker bestätigt: Der Skirt läuft nur um das Druckobjekt.
 - Zeigt Test 19 kein Menü, zuerst hier suchen: Gegenüber Test 13 steht
@@ -189,8 +189,15 @@ Bambu Studio lässt sich auf dieser Maschine nicht starten (das AppImage braucht
    reines G-Code.
 4. Die Dateien nach `corpus/bambu-test/export-<drucker>.gcode.3mf` legen.
 
-Aus `Metadata/project_settings.config` jeder Datei lese ich die Schlüssel für den
-Writer (heute 35 statt 638 Schlüssel bei anderen Druckern als der X1C).
+**Stand 15.12.: offen.** Diese Exporte macht der Nutzer; es liegt noch keiner
+vor.
+
+Wozu (geprüft am 15.12.): Schlüssel fehlen dem Writer bei Bambu-Lab-Druckern
+nicht mehr. Seit `ecfd4eb` nimmt er sie aus der Voreinstellung; die Datei für den
+A1 (`--printer "Bambu Lab A1 0.4 nozzle"`) hat 650, darunter alle 638 des X1C.
+Die Exporte dienen nun dem Vergleich der Werte mit Bambu Studio. Nur der X1C ist
+am Drucker bestätigt, und zwar mit `profiles/printers/bambu-x1c.toml`, nicht mit
+`--printer`. Drucker anderer Hersteller bekommen weiter nur die 35 Schlüssel.
 
 Die Benchy-Eingabe entsteht mit `python3 -I tools/two-colour-benchy.py
 corpus/3dbenchy/3dbenchy.stl OUT.3mf [CUT_MM LOWER UPPER]` (Standard 20 mm,
