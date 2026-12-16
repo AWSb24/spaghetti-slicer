@@ -2613,6 +2613,30 @@ layer_height = 0.1";
     }
 
     #[test]
+    fn a_sliver_too_small_to_print_changes_no_tool() {
+        let settings = Settings {
+            extruder_count: 2,
+            prime_tower_width: 15.0,
+            ..Settings::default()
+        };
+        let objects = [cube(20.0)];
+        let (min, _) = objects[0].bounds().unwrap();
+        // The upper half goes to extruder 2, all but a strip of 0.05 mm
+        // along one side, which no line of extruder 1 fits into.
+        let mut volume = Mesh::cuboid(30.0, 30.0, 15.0);
+        volume.translate([min[0] + 0.05, min[1] - 5.0, 10.0]);
+        let mut upper = Modifier::new(volume);
+        upper.values.push((MODIFIER_EXTRUDER.into(), "2".into()));
+        let (toolpaths, _) =
+            slice_modifiers(&objects, &[vec![upper]], Placement::AsGiven, &settings);
+        let extruders: Vec<u32> = (toolpaths.layers.iter())
+            .flat_map(|layer| layer.paths.iter().map(|path| path.extruder))
+            .collect();
+        let changes = extruders.windows(2).filter(|w| w[0] != w[1]).count();
+        assert_eq!(changes, 1);
+    }
+
+    #[test]
     fn modifiers_change_the_infill_inside_them_only() {
         let settings = Settings {
             skirt_loops: 0,

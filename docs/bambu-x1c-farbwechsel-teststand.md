@@ -205,8 +205,10 @@ spaghetti-slicer slice corpus/bambu-test/benchy-two-colours-slots-1-4.3mf --keep
 ```
 
 Ein Farbwechsel mit Modifier (Benchy ganz auf einem Extruder, ein Quader ab 20 mm
-auf dem anderen) geht ebenfalls, plant aber auf jeder Schicht über 20 mm zwei
-Werkzeugwechsel (60 statt 1) und viel Turm. Das ist ein offener Befund der Engine.
+auf dem anderen) geht ebenfalls. Bis zum 16.12. plante er mit Primeturm 61
+Werkzeugwechsel statt 1: Ein Flächenrest, zu klein zum Drucken, zählte als
+Extruder auf der Schicht. Seit der Korrektur ist es ein Wechsel (nachgestellt mit
+der Benchy und dem X1C-Profil). Nicht am Drucker geprüft.
 
 ## Testdateien neu erzeugen
 
