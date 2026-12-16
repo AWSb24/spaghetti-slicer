@@ -171,8 +171,8 @@ vorhanden ist (heute gibt es keinen `egui_kittest`- oder Browser-UI-Test).
   Offen wie bei P1-1.*
 - [ ] **P1-3** Datei-Menü enthält Neu, Öffnen, Zuletzt geöffnet, Speichern,
   Speichern unter und Beenden. „Neu“ fragt bei ungespeicherten Änderungen nach
-  und setzt Platte, Auswahl, Historie und Vorschau zurück; die letzten zehn
-  Projekte werden gespeichert und fehlende Pfade still entfernt.
+  und setzt Platte, Auswahl, Historie und Vorschau zurück; die letzten 18
+  Projekte (wie Orca) werden gespeichert und fehlende Pfade still entfernt.
 - [ ] **P1-4** Bearbeiten-Menü enthält Rückgängig, Wiederholen, Ausschneiden,
   Kopieren, Einfügen, Löschen und Alles auswählen mit denselben Tastenkürzeln
   wie die 3D-Ansicht.
