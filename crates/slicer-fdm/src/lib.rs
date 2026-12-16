@@ -1754,7 +1754,12 @@ fn generate_together(
             thin |= region_thin;
             add_work(&mut groups, *e, with_widths(work, layer_settings));
         }
-        groups.retain(|(_, work)| !work.is_empty());
+        // A sliver of a region too small to print is no reason for a tool
+        // change, which the prime tower would have to be printed for too.
+        // The skirt and brim are laid later, so their places stay.
+        groups.retain(|(e, work)| {
+            work.iter().any(|w| !w.is_empty()) || (*e == extruder && adhesion > 0)
+        });
         (groups, thin, adhesion)
     });
     if stopped() {
