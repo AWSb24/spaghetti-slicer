@@ -250,6 +250,16 @@ pub enum SupportInterfacePattern {
     Grid,
 }
 
+/// In which order the extruders of a layer print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolchangeOrdering {
+    /// The one in the nozzle first, then by the least purge.
+    Default,
+    /// The same sequence on every layer.
+    Cyclic,
+}
+
 /// The wall around the prime tower.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1019,6 +1029,16 @@ pub struct Settings {
     pub prime_tower_cone_angle: f64,
     /// Turns the prime tower about its centre, in degrees counter-clockwise.
     pub prime_tower_rotation_angle: f64,
+    /// In which order the extruders of a layer print.
+    pub toolchange_ordering: ToolchangeOrdering,
+    /// The sequence of the cyclic order, extruders from 1 like `3,1,2`;
+    /// those not named follow in ascending order.
+    pub toolchange_cyclic_order: String,
+    /// The cyclic order holds on the first layer too.
+    pub toolchange_cyclic_first_layer: bool,
+    /// The sequence of the first layer, extruders from 1 like `2,1`; empty
+    /// leaves it to the order of the other layers.
+    pub first_layer_print_sequence: String,
     /// How much a tool change purges into the prime tower, in mm³ of
     /// filament, for every pair of extruders: `extruder_count` ×
     /// `extruder_count` numbers separated by commas, row by row, row i
@@ -1622,6 +1642,10 @@ impl Default for Settings {
             prime_tower_fillet_wall: true,
             prime_tower_cone_angle: 30.0,
             prime_tower_rotation_angle: 0.0,
+            toolchange_ordering: ToolchangeOrdering::Default,
+            toolchange_cyclic_order: String::new(),
+            toolchange_cyclic_first_layer: false,
+            first_layer_print_sequence: String::new(),
             flush_volumes: String::new(),
             flush_multiplier: 1.0,
             flush_from_colours: false,
@@ -2046,6 +2070,18 @@ impl Settings {
             range(key, value, min, max)?;
         }
         self.thumbnail_sizes()?;
+        number_list(
+            "toolchange_cyclic_order",
+            &self.toolchange_cyclic_order,
+            1.0,
+            16.0,
+        )?;
+        number_list(
+            "first_layer_print_sequence",
+            &self.first_layer_print_sequence,
+            1.0,
+            16.0,
+        )?;
         self.filament_colours()?;
         self.filament_types()?;
         self.filament_max_volumetric_speeds()?;

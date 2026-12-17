@@ -85,6 +85,10 @@ fn settings_reference_is_current() {
                 "z_hop_type" => "`normal`, `slope`, `spiral`".to_string(),
                 "ironing_type" => "`top`, `all`".to_string(),
                 "prime_tower_wall" => "`rectangle`, `rib`, `cone`".to_string(),
+                "toolchange_ordering" => "`default`, `cyclic`".to_string(),
+                "toolchange_cyclic_order" | "first_layer_print_sequence" => {
+                    "extruders like `3,1,2`, empty for none".to_string()
+                }
                 "extrusion_mode" => "`relative`, `absolute`".to_string(),
                 "nozzle_type" => "`none`, `stainless_steel`, `hardened_steel`".to_string(),
                 "bed_type" => {
@@ -120,6 +124,7 @@ fn settings_reference_is_current() {
                 | "flush_from_colours"
                 | "flush_into_support"
                 | "prime_tower_fillet_wall"
+                | "toolchange_cyclic_first_layer"
                 | "support_soluble"
                 | "support_on_build_plate_only"
                 | "firmware_retraction"

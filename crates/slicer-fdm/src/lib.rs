@@ -20,6 +20,7 @@ mod seam_paint;
 mod sequential;
 mod stacks;
 mod support_volumes;
+mod tool_order;
 mod tower_wall;
 mod tree;
 mod vase;
@@ -54,6 +55,7 @@ use slicer_profiles::{
 };
 
 use seam_paint::{NO_MARKS, SeamMarks};
+use tool_order::ToolOrder;
 
 /// Difference in Y below which two points count as equally far back when
 /// placing the seam, in millimetres.
@@ -1830,15 +1832,16 @@ fn generate_together(
     };
     let raft_extruders = raft::extruders(raft_settings, raft_tools, raft_count);
     // The extruder that finished a layer starts the next one; the others
-    // follow by the least purge (see `printing_order`).
+    // follow by the least purge, or as the settings ask (see [`ToolOrder`]).
     let flush = settings.flush_matrix().unwrap_or_default();
     let mut tool = extruder;
     let mut orders: Vec<Vec<u32>> = Vec::new();
     let listed = geometry
         .iter()
         .map(|(groups, _, _)| groups.iter().map(|(e, _)| *e).collect::<Vec<u32>>());
-    for order in raft_extruders.into_iter().chain(listed) {
-        let order = printing_order(order, tool, &flush);
+    let sequence = ToolOrder::new(settings);
+    for (index, order) in raft_extruders.into_iter().chain(listed).enumerate() {
+        let order = sequence.order(index, order, tool, &flush);
         tool = order.last().copied().unwrap_or(tool);
         orders.push(order);
     }
@@ -4200,38 +4203,6 @@ fn retraction_travel(settings: &Settings) -> f64 {
     settings.travel_speed
         * settings.retraction_length
         * (1.0 / settings.retraction_speed + 1.0 / deretraction_speed)
-}
-
-/// The extruders `order` of a layer (ascending) in printing order after
-/// `tool`, the extruder in use: `tool` first if the layer uses it, then
-/// each time the extruder the least purge changes to (`flush`, see
-/// `Settings::flush_matrix`; the lower one on a tie, so with equal or no
-/// purge volumes the others follow in ascending order).
-// ponytail: greedy, one change at a time; with many extruders a whole
-// order with less purge may exist.
-fn printing_order(mut order: Vec<u32>, tool: u32, flush: &[Vec<f64>]) -> Vec<u32> {
-    let purge = |from: u32, to: u32| {
-        let row = flush.get(from as usize);
-        row.and_then(|row| row.get(to as usize))
-            .copied()
-            .unwrap_or(0.0)
-    };
-    let mut out = Vec::with_capacity(order.len());
-    let mut at = tool;
-    if let Some(i) = order.iter().position(|&e| e == tool) {
-        out.push(order.remove(i));
-    }
-    while !order.is_empty() {
-        let mut next = 0;
-        for (i, &e) in order.iter().enumerate() {
-            if purge(at, e) < purge(at, order[next]) {
-                next = i;
-            }
-        }
-        at = order.remove(next);
-        out.push(at);
-    }
-    out
 }
 
 /// Whether at most a tenth of `shape` lies outside `area`.
@@ -6985,9 +6956,11 @@ fn push_centred(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
+    use super::tool_order::by_least_purge as printing_order;
     use super::*;
     use slicer_core::{SeamPaint, SupportPaint};
     use slicer_profiles::SurfacePattern;
+    use slicer_profiles::ToolchangeOrdering;
 
     fn extruded_length(layer: &Layer, kind: PathKind) -> f64 {
         layer
@@ -9305,6 +9278,32 @@ mod tests {
         for path in toolpaths.layers.iter().flat_map(|layer| &layer.paths) {
             assert!(path.points.iter().all(|p| p[0] >= 0.0));
         }
+    }
+
+    #[test]
+    fn tool_changes_can_keep_a_cyclic_order() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        let mesh = two_cubes(10.0, 1.0);
+        // The extruder every layer starts with.
+        let starts = |settings: &Settings| -> Vec<u32> {
+            let toolpaths = generate(&mesh, settings).unwrap();
+            (toolpaths.layers.iter())
+                .filter_map(|layer| layer.paths.first().map(|p| p.extruder))
+                .collect()
+        };
+        // By default the extruder in the nozzle starts, so they alternate.
+        assert_eq!(starts(&settings)[..4], [0, 1, 0, 1]);
+        settings.toolchange_ordering = ToolchangeOrdering::Cyclic;
+        assert_eq!(starts(&settings)[1..4], [0, 0, 0]);
+        settings.toolchange_cyclic_order = "2,1".to_owned();
+        // The first layer keeps the default order unless asked.
+        assert_eq!(starts(&settings)[..4], [0, 1, 1, 1]);
+        settings.toolchange_cyclic_first_layer = true;
+        assert_eq!(starts(&settings)[..4], [1, 1, 1, 1]);
+        settings.toolchange_cyclic_first_layer = false;
+        settings.first_layer_print_sequence = "2,1".to_owned();
+        assert_eq!(starts(&settings)[0], 1);
     }
 
     #[test]

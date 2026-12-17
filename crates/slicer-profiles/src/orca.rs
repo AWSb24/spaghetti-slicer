@@ -1006,6 +1006,40 @@ pub fn orca_plate_values(
             own.push((ours, value));
         }
     }
+    // The order of the tool changes. A list of numbers is a single 0 where
+    // none is set.
+    let sequence = |key: &str| {
+        let numbers: Vec<String> = match entries.get(key)? {
+            Value::Array(list) => list.iter().filter_map(text).collect(),
+            single => text(single)?.split(',').map(str::to_owned).collect(),
+        };
+        let numbers: Vec<String> = (numbers.iter())
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty() && n != "0")
+            .collect();
+        (!numbers.is_empty()).then(|| numbers.join(","))
+    };
+    for (ours, value) in [
+        ("toolchange_ordering", word(["toolchange_ordering"; 2])),
+        (
+            "toolchange_cyclic_order",
+            sequence("toolchange_cyclic_order"),
+        ),
+        (
+            "toolchange_cyclic_first_layer",
+            word(["toolchange_cyclic_first_layer"; 2]).map(flag),
+        ),
+        (
+            "first_layer_print_sequence",
+            sequence("first_layer_print_sequence"),
+        ),
+    ] {
+        if let Some(value) = value
+            && checked.set(ours, &value).is_ok()
+        {
+            own.push((ours, value));
+        }
+    }
     // Theirs is the front left corner, about which the tower is turned.
     let half = checked.prime_tower_width / 2.0;
     let (sin, cos) = checked.prime_tower_rotation_angle.to_radians().sin_cos();
@@ -1952,6 +1986,26 @@ mod tests {
         settings.set("extruder_count", "4").unwrap();
         import_orca(r##"{ "filament_colour": ["#000000"] }"##, &mut settings).unwrap();
         assert_eq!(settings.extruder_count, 4);
+    }
+
+    #[test]
+    fn the_order_of_tool_changes_comes_from_projects() {
+        let settings = Settings::default();
+        let json = r#"{ "toolchange_ordering": "cyclic",
+            "toolchange_cyclic_order": "3, 1,2", "toolchange_cyclic_first_layer": "1",
+            "first_layer_print_sequence": ["2", "1"] }"#;
+        assert_eq!(
+            orca_plate_values(json, 0, &settings),
+            [
+                ("toolchange_ordering", "cyclic".to_string()),
+                ("toolchange_cyclic_order", "3,1,2".to_string()),
+                ("toolchange_cyclic_first_layer", "true".to_string()),
+                ("first_layer_print_sequence", "2,1".to_string()),
+            ]
+        );
+        // Bambu Studio's placeholder for no sequence.
+        let none = r#"{ "first_layer_print_sequence": ["0"] }"#;
+        assert!(orca_plate_values(none, 0, &settings).is_empty());
     }
 
     #[test]

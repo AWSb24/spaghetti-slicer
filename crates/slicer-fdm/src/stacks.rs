@@ -326,7 +326,7 @@ impl Plate<'_> {
 
 /// With several extruders: every layer of the plate prints its extruders
 /// one after the other, in the order with the least purge from the one
-/// before (see [`crate::printing_order`]), each after its share of the
+/// before or as the settings ask (see [`crate::ToolOrder`]), each after its share of the
 /// prime tower planned for all layers, and every extruder its paths in
 /// their order. A path that no longer follows the one it followed before
 /// is travelled to straight, with a retraction. The tower, if any.
@@ -334,11 +334,12 @@ fn change_tools(layers: &mut [Layer], settings: &Settings) -> Option<PrimeTower>
     let flush = settings.flush_matrix().unwrap_or_default();
     let mut tool = layers.iter().flat_map(|l| &l.paths).next()?.extruder;
     let mut orders = Vec::with_capacity(layers.len());
-    for layer in layers.iter() {
+    let sequence = crate::ToolOrder::new(settings);
+    for (index, layer) in layers.iter().enumerate() {
         let mut used: Vec<u32> = layer.paths.iter().map(|p| p.extruder).collect();
         used.sort_unstable();
         used.dedup();
-        let order = crate::printing_order(used, tool, &flush);
+        let order = sequence.order(index, used, tool, &flush);
         tool = order.last().copied().unwrap_or(tool);
         orders.push(order);
     }
