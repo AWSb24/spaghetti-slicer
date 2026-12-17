@@ -187,6 +187,8 @@
     ("prime_tower_y", "mm"),
     ("prime_volume", "mm³"),
     ("flush_into_support", ""),
+    ("flush_into_infill", ""),
+    ("flush_into_objects", ""),
     ("prime_tower_brim_width", "mm"),
     ("prime_tower_wall", ""),
     ("prime_tower_rib_width", "mm"),

@@ -123,6 +123,8 @@ fn settings_reference_is_current() {
                 | "arrange_nonconvex"
                 | "flush_from_colours"
                 | "flush_into_support"
+                | "flush_into_infill"
+                | "flush_into_objects"
                 | "prime_tower_fillet_wall"
                 | "toolchange_cyclic_first_layer"
                 | "support_soluble"

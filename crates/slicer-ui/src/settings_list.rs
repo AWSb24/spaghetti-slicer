@@ -250,6 +250,8 @@ pub const PROCESS_TABS: [ProcessTab; 6] = [
                     "toolchange_cyclic_first_layer",
                     "first_layer_print_sequence",
                     "flush_into_support",
+                    "flush_into_infill",
+                    "flush_into_objects",
                 ],
             ),
         ],

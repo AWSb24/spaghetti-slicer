@@ -188,6 +188,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `prime_tower_y` | 190 | mm | 0 to 2000 * | Y of the centre of the prime tower on the bed. |
 | `prime_volume` | 45 | mm³ | 0 to 1000 | Where the tool change G-code purges by itself, as the printers that flush into a chute do (it then uses `flush_length`): how much every tool change primes into the tower, in mm³. The purge volumes (`flush_volumes`) go to that G-code alone there. |
 | `flush_into_support` | false |  | `true`, `false` | After a change of filament, print the support still to come on the layer first, with the new filament, and flush that much less. Only with a printer that flushes into its chute, and only support without a filament of its own. |
+| `flush_into_infill` | false |  | `true`, `false` | After a change of filament, print sparse infill of the layer first, with the new filament, and flush that much less. |
+| `flush_into_objects` | false |  | `true`, `false` | The object soaks up changes of filament as a whole, walls and all: its colours are those the changes leave it. |
 | `prime_tower_brim_width` | 0 | mm | 0 to 20 | Width of the brim around the foot of the prime tower, on its lowest layer, in mm; 0 prints none. |
 | `prime_tower_wall` | rectangle |  | `rectangle`, `rib`, `cone` | The wall around the prime tower. |
 | `prime_tower_rib_width` | 8 | mm | 0.5 to 50 | Width of the ribs of a rib wall in mm, at most half the side of the tower. |

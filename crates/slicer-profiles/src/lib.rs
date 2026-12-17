@@ -1012,6 +1012,12 @@ pub struct Settings {
     /// with a printer that flushes into its chute, and only support without
     /// a filament of its own.
     pub flush_into_support: bool,
+    /// After a change of filament, print sparse infill of the layer first,
+    /// with the new filament, and flush that much less.
+    pub flush_into_infill: bool,
+    /// The object soaks up changes of filament as a whole, walls and all:
+    /// its colours are those the changes leave it.
+    pub flush_into_objects: bool,
     /// Width of the brim around the foot of the prime tower, on its lowest
     /// layer, in mm; 0 prints none.
     pub prime_tower_brim_width: f64,
@@ -1639,6 +1645,8 @@ impl Default for Settings {
             prime_tower_y: 190.0,
             prime_volume: 45.0,
             flush_into_support: false,
+            flush_into_infill: false,
+            flush_into_objects: false,
             prime_tower_brim_width: 0.0,
             prime_tower_wall: TowerWall::Rectangle,
             prime_tower_rib_width: 8.0,

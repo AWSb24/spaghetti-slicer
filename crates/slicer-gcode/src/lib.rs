@@ -2562,9 +2562,16 @@ fn write_layer(
                 let mut values =
                     toolchange_values(theirs.as_ref().unwrap_or(context.values), previous, next);
                 // What the support printed next soaks up need not be flushed.
-                if settings.flush_into_support {
-                    let after = layer.paths.get(number..).unwrap_or_default();
-                    let soaked = slicer_fdm::soaked_up(after, layer.height, settings);
+                let after = layer.paths.get(number..).unwrap_or_default();
+                let soaked = slicer_fdm::soaked_up(after, layer.height, settings, |path| {
+                    let own = context.toolpaths.settings_on(path, layer, settings);
+                    slicer_fdm::Soak {
+                        support: own.flush_into_support,
+                        infill: own.flush_into_infill,
+                        object: own.flush_into_objects,
+                    }
+                });
+                if soaked > 0.0 {
                     values.insert(SOAKED_UP.to_owned(), soaked.to_string());
                 }
                 let name = "toolchange_gcode";

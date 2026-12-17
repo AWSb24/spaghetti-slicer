@@ -26,7 +26,7 @@ mod tree;
 mod vase;
 
 pub use arrange::{Spot, arrange_footprints, arrange_outlines, arranges_outlines};
-pub use flush::soaked_up;
+pub use flush::{Soak, soaked_up};
 pub use negatives::MAX_NEGATIVES;
 pub use objects::{
     HeightRange, MAX_MODIFIERS, MODIFIER_EXTRUDER, MODIFIER_SETTINGS, Modifier, OBJECT_SETTINGS,
@@ -2026,17 +2026,48 @@ fn generate_together(
         return Err(FdmError::Cancelled);
     }
     assign_objects(&mut layers, objects, placement, shift, &cut_heights);
-    // Support soaks up what a printer would otherwise flush into its chute.
-    if settings.flush_into_support
-        && settings.extruder_count > 1
-        && settings.toolchange_gcode.contains("flush_length")
-    {
+    // Support, sparse infill or whole objects soak up what a change would
+    // otherwise flush: into the chute, or on the tower.
+    let chute = settings.toolchange_gcode.contains("flush_length");
+    let flushes = std::iter::once(plate_settings)
+        .chain(&object_settings)
+        .any(|s| s.flush_into_support || s.flush_into_infill || s.flush_into_objects);
+    if flushes && settings.extruder_count > 1 {
         let matrix = settings.flush_matrix().unwrap_or_default();
-        flush::into_support(&mut layers, settings, |from, to| {
-            (matrix.get(from as usize))
-                .and_then(|row| row.get(to as usize))
-                .map_or(0.0, |volume| volume * settings.flush_multiplier)
-        });
+        let multiplier = if chute {
+            settings.flush_multiplier
+        } else {
+            1.0
+        };
+        let soaked = flush::into_parts(
+            &mut layers,
+            settings,
+            |path| {
+                let own = settings_of(&object_settings, path, plate_settings);
+                Soak {
+                    support: own.flush_into_support,
+                    infill: own.flush_into_infill,
+                    object: own.flush_into_objects,
+                }
+            },
+            |from, to| {
+                (matrix.get(from as usize))
+                    .and_then(|row| row.get(to as usize))
+                    .map_or(0.0, |volume| volume * multiplier)
+            },
+        );
+        if let Some(tower) = tower.as_ref().filter(|_| !chute) {
+            for of_layer in soaked.chunk_by(|a, b| a.layer == b.layer) {
+                let Some(index) = of_layer.first().map(|s| s.layer) else {
+                    continue;
+                };
+                let soaked: Vec<(u32, f64)> =
+                    of_layer.iter().map(|s| (s.extruder, s.volume)).collect();
+                if let Some(layer) = layers.get_mut(index) {
+                    tower.reflow(raft_count + index, &soaked, settings, &mut layer.paths);
+                }
+            }
+        }
     }
     // Every wall is split with the overhang speeds of its object and the
     // height range of its layer.
@@ -2505,6 +2536,10 @@ struct PrimeTower {
     /// For every layer of the tower, the extruder that prints its wall and
     /// brim: the first of its shares, or the one named for the tower.
     drawers: Vec<Option<u32>>,
+    /// The purges of every layer with tool changes, one per share, and the
+    /// volume a millimetre of line holds there.
+    volumes: Vec<Vec<f64>>,
+    sections: Vec<f64>,
     /// With `flush_volumes`, for every layer with tool changes: the line
     /// each share prints, in the order of `shares`. `None` for a layer
     /// whose solid fill the shares split line by line.
@@ -2619,6 +2654,7 @@ impl PrimeTower {
         let footprint = vec![vec![square]];
         let width = settings.line_width;
         let mut purges = vec![None; layers];
+        let mut sections = vec![0.0; layers];
         let mut short: Option<Shortfall> = None;
         if !matrix.is_empty() || flushes_itself {
             for (index, volume) in volumes.iter().enumerate().take(layers) {
@@ -2632,6 +2668,7 @@ impl PrimeTower {
                 let outlined = drawers[index] == shares[index].first().copied();
                 let (lines, held) = purge_fill(&footprint, width, section, index, volume, outlined);
                 purges[index] = Some(lines);
+                sections[index] = section;
                 let wanted: f64 = volume.iter().sum();
                 if let Some(held) = held {
                     // The fill needed, plus the outline and the gap to it.
@@ -2687,6 +2724,8 @@ impl PrimeTower {
             plain,
             shares,
             drawers,
+            volumes,
+            sections,
             purges,
             short,
             layers,
@@ -2738,6 +2777,45 @@ impl PrimeTower {
     /// Whether the tower stands on layer `index`.
     fn prints(&self, index: usize) -> bool {
         (self.start..self.layers).contains(&index)
+    }
+
+    /// Lays the purges of layer `index` again among its `paths`, each less
+    /// by what `soaked` says other paths took after the change to that
+    /// extruder; at least `prime_volume` of a purge stays on the tower.
+    fn reflow(&self, index: usize, soaked: &[(u32, f64)], settings: &Settings, paths: &mut [Path]) {
+        let (Some(Some(_)), Some(shares)) = (self.purges.get(index), self.shares.get(index)) else {
+            return;
+        };
+        let mut volumes = self.volumes.get(index).cloned().unwrap_or_default();
+        for &(extruder, taken) in soaked {
+            let share = shares.iter().position(|&e| e == extruder);
+            if let Some(volume) = share.and_then(|share| volumes.get_mut(share)) {
+                *volume = (*volume - taken).max(volume.min(settings.prime_volume));
+            }
+        }
+        let outlined = self.drawers.get(index) == Some(&shares.first().copied());
+        let section = self.sections.get(index).copied().unwrap_or_default();
+        let (lines, _) = purge_fill(
+            &self.footprint,
+            self.width,
+            section,
+            index,
+            &volumes,
+            outlined,
+        );
+        for (&extruder, mut line) in shares.iter().zip(lines) {
+            let purge = paths
+                .iter_mut()
+                .find(|p| p.kind == PathKind::PrimeTower && !p.closed && p.extruder == extruder);
+            if let Some(path) = purge.filter(|_| line.len() > 1) {
+                for point in &mut line {
+                    *point = tower_wall::turned(*point, self.centre, self.angle);
+                }
+                path.points = line;
+                path.travel.clear();
+                path.travel_inside = false;
+            }
+        }
     }
 
     /// Appends the share of the tower that `extruder` prints on layer
@@ -9369,6 +9447,55 @@ mod tests {
                     .any(|p| p.extruder != 2 && p.kind == PathKind::PrimeTower && p.closed)
             );
         }
+    }
+
+    #[test]
+    fn what_the_infill_takes_need_not_go_into_the_tower() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 40.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        settings.prime_volume = 5.0;
+        settings.flush_volumes = "0,60,60,0".to_owned();
+        let mesh = two_cubes(10.0, 4.0);
+        let plain = generate(&mesh, &settings).unwrap();
+        let of = settings.clone();
+        let tower = |toolpaths: &Toolpaths| tower_volumes(toolpaths, &of).iter().sum::<f64>();
+        // What the sparse infill of the first extruder prints after a
+        // change to the second.
+        let moved = |toolpaths: &Toolpaths| {
+            (toolpaths.layers.iter().flat_map(|l| &l.paths))
+                .filter(|p| p.kind == PathKind::SparseInfill && p.extruder == 1)
+                .filter(|p| p.points.iter().all(|q| q[0] < 118.0))
+                .count()
+        };
+        assert_eq!(moved(&plain), 0);
+
+        settings.flush_into_infill = true;
+        let flushed = generate(&mesh, &settings).unwrap();
+        assert!(moved(&flushed) > 0);
+        // The little infill of these cubes takes a few mm³ per change.
+        assert!(
+            tower(&flushed) < tower(&plain) - 10.0,
+            "{} {}",
+            tower(&flushed),
+            tower(&plain)
+        );
+        // Every path is still printed once.
+        let count = |t: &Toolpaths, kind| {
+            (t.layers.iter().flat_map(|l| &l.paths))
+                .filter(|p| p.kind == kind)
+                .count()
+        };
+        for kind in [PathKind::SparseInfill, PathKind::OuterWall] {
+            assert_eq!(count(&plain, kind), count(&flushed, kind), "{kind:?}");
+        }
+        // A printer that flushes into its chute only primes on the tower.
+        settings.toolchange_gcode = "; {flush_length}".to_owned();
+        let chute = generate(&mesh, &settings).unwrap();
+        settings.flush_into_infill = false;
+        assert_eq!(tower(&chute), tower(&generate(&mesh, &settings).unwrap()));
     }
 
     #[test]
