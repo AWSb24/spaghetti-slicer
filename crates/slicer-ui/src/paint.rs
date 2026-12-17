@@ -6,6 +6,7 @@ use slicer_core::{Mesh, SeamPaint, SupportPaint};
 
 use crate::camera::Mat4;
 use crate::plate::{Item, Plate};
+use crate::refine;
 use crate::scene::Triangles;
 
 /// Colour of triangles that enforce a seam or support.
@@ -109,10 +110,74 @@ pub fn paint(item: &mut Item, triangles: &[usize], brush: Brush) -> bool {
     true
 }
 
+/// The shortest edge in mm on the bed that the rim of a brush splits.
+const FINEST_EDGE: f64 = 0.2;
+
+/// Splits the triangles at the rim of the brush, in the mesh of `item` and in
+/// those of its parts, so that the stroke is finer than the model's
+/// triangles (see [`refine::refine`]).
+fn refine_rim(
+    item: &mut Item,
+    normal: [f64; 3],
+    point: [f64; 3],
+    radius: f64,
+    resolution: f64,
+    brush: Brush,
+) {
+    let listed: usize = item
+        .parts
+        .iter()
+        .map(|part| part.mesh.triangles.len())
+        .sum();
+    // Parts that do not match the model could not be split with it.
+    if !item.parts.is_empty() && listed != item.model.mesh.triangles.len() {
+        return;
+    }
+    let passes = refine::refine(
+        &mut Arc::make_mut(&mut item.model).mesh,
+        normal,
+        point,
+        radius,
+        resolution,
+        &|mesh, index| differs(mesh, index, brush),
+    );
+    for masks in passes {
+        let mut offset = 0;
+        for part in &mut item.parts {
+            let count = part.mesh.triangles.len();
+            if let Some(own) = masks.get(offset..offset + count)
+                && own.iter().any(|&mask| mask != 0)
+            {
+                refine::split_edges(Arc::make_mut(&mut part.mesh), own);
+            }
+            offset += count;
+        }
+    }
+}
+
+/// The triangles a brush paints once its rim is fine: those facing the way of
+/// `normal` whose middle lies within `radius` of `point`, and those `point`
+/// lies on.
+fn within_brush(mesh: &Mesh, normal_hit: [f64; 3], point: [f64; 3], radius: f64) -> Vec<usize> {
+    (0..mesh.triangles.len())
+        .filter(|&index| {
+            corners(mesh, index).is_some_and(|triangle| {
+                let [a, b, c] = triangle;
+                let middle = [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0);
+                let gap = sub(middle, point);
+                dot(normal(triangle), normal_hit) > 0.0
+                    && (dot(gap, gap) <= radius * radius
+                        || distance_to_triangle(point, triangle) <= 1e-6)
+            })
+        })
+        .collect()
+}
+
 /// One step of a brush stroke on model `index` of the plate: the brush of
 /// `radius` mm on the bed touches triangle `hit` at `point` (model
-/// coordinates). Returns whether anything changed; the plate then counts as
-/// changed.
+/// coordinates). Triangles at the rim of the brush are split first; a radius
+/// of 0 paints the triangle `hit` as it is. Returns whether anything changed;
+/// the plate then counts as changed.
 pub fn stroke(
     plate: &mut Plate,
     index: usize,
@@ -124,8 +189,26 @@ pub fn stroke(
     let Some(item) = plate.items.get_mut(index) else {
         return false;
     };
-    let radius = radius / item.placement.scale.max(1e-6);
-    let triangles = brush_triangles(&item.model.mesh, hit, point, radius);
+    if matches!(brush, Brush::Colour(_)) && colour_locked(item) {
+        return false;
+    }
+    let scale = item.placement.scale.max(1e-6);
+    let radius = radius / scale;
+    let mesh = &item.model.mesh;
+    let reach = brush_triangles(mesh, hit, point, radius);
+    // Splitting is only worth it where the stroke changes something.
+    if !reach.iter().any(|&i| differs(mesh, i, brush)) {
+        return false;
+    }
+    let triangles = match corners(mesh, hit) {
+        Some(touched) if radius > 0.0 => {
+            let toward = normal(touched);
+            let resolution = (radius / 4.0).max(FINEST_EDGE / scale);
+            refine_rim(item, toward, point, radius, resolution, brush);
+            within_brush(&item.model.mesh, toward, point, radius)
+        }
+        _ => reach,
+    };
     let changed = paint(item, &triangles, brush);
     if changed {
         plate.serial += 1;
@@ -210,7 +293,7 @@ fn normal([a, b, c]: [[f64; 3]; 3]) -> [f64; 3] {
 }
 
 /// The distance between `point` and a triangle.
-fn distance_to_triangle(point: [f64; 3], triangle: [[f64; 3]; 3]) -> f64 {
+pub(crate) fn distance_to_triangle(point: [f64; 3], triangle: [[f64; 3]; 3]) -> f64 {
     let gap = sub(closest_point(point, triangle), point);
     dot(gap, gap).sqrt()
 }
@@ -255,17 +338,17 @@ fn closest_point(p: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> [f64; 3] {
 }
 
 /// `a - b`.
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|i| a[i] - b[i])
 }
 
 /// The dot product.
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// The cross product.
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -381,6 +464,48 @@ mod tests {
     }
 
     #[test]
+    fn a_stroke_colours_only_the_stroke() {
+        let mut plate = Plate::default();
+        let mut item = item();
+        item.add_part("second", cube());
+        plate.items.push(item);
+        let mesh = &plate.items[0].model.mesh;
+        let top = at_height(mesh, 10.0)[0];
+        let point = [0.0, 0.0, 10.0];
+        assert!(stroke(&mut plate, 0, top, point, 2.0, Brush::Colour(1)));
+        let item = &mut plate.items[0];
+        let mesh = item.model.mesh.clone();
+        let area = |index: usize| {
+            let [a, b, c] = corners(&mesh, index).unwrap();
+            let n = cross(sub(b, a), sub(c, a));
+            dot(n, n).sqrt() / 2.0
+        };
+        let painted: f64 = (0..mesh.triangles.len())
+            .filter(|&i| mesh.extruder(i) == 1)
+            .map(area)
+            .sum();
+        // A disc of 2 mm radius, on triangles of 50 mm² before. Both cubes
+        // lie on each other, the stroke goes to both.
+        let disc = std::f64::consts::PI * 4.0;
+        assert!(painted > disc && painted < 3.0 * disc, "{painted}");
+        for index in (0..mesh.triangles.len()).filter(|&i| mesh.extruder(i) == 1) {
+            let corners = corners(&mesh, index).unwrap();
+            assert!(
+                corners.iter().all(|c| c[0].hypot(c[1]) < 3.0),
+                "{corners:?}"
+            );
+        }
+        // The parts are split the same way: building the model from them
+        // again gives the same triangles.
+        item.rebuild();
+        let rebuilt = &item.model.mesh;
+        assert_eq!(rebuilt.extruders, mesh.extruders);
+        for index in 0..mesh.triangles.len() {
+            assert_eq!(corners(rebuilt, index), corners(&mesh, index));
+        }
+    }
+
+    #[test]
     fn a_stroke_marks_the_plate_as_changed_and_scales_the_brush() {
         let mut plate = Plate::default();
         let mut item = item();
@@ -447,6 +572,55 @@ mod tests {
         let colours = overlay(&mesh, Brush::Colour(0), &[[1, 2, 3]]);
         assert_eq!(colours.len(), 1);
         assert_eq!(colours[0].1.positions.len(), 3 * mesh.triangles.len());
+    }
+
+    #[test]
+    fn a_fine_stroke_keeps_the_mesh_closed_and_survives_the_project_file() {
+        // Read from a file, as users' models are: STL lists corners per
+        // triangle, the reader joins them.
+        let mesh =
+            slicer_formats::parse_stl(include_bytes!("../../../examples/cube_20mm.stl")).unwrap();
+        let before = mesh.triangles.len();
+        let mut item = item();
+        item.model = Arc::new(Model::from_mesh("cube", mesh).unwrap());
+        let mut plate = Plate::default();
+        plate.items.push(item);
+        let mesh = &plate.items[0].model.mesh;
+        let top = at_height(mesh, 20.0)[0];
+        let [a, b, c] = corners(mesh, top).unwrap();
+        let point = [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0);
+        assert!(stroke(&mut plate, 0, top, point, 3.0, Brush::Colour(1)));
+
+        let mesh = plate.items[0].model.mesh.clone();
+        assert!(mesh.triangles.len() > before);
+        let edges: std::collections::HashSet<(u32, u32)> = (mesh.triangles.iter())
+            .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+            .collect();
+        assert_eq!(edges.len(), 3 * mesh.triangles.len(), "an edge twice");
+        assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))), "open");
+
+        let slice = Settings::default();
+        let settings = ProjectSettings {
+            files: Vec::new(),
+            common: CommonSettings::from_settings(&slice),
+            edits: Default::default(),
+            overrides: String::new(),
+        };
+        let bytes = save_project(&[&plate], &settings, &ProjectInfo::default(), &slice).unwrap();
+        let (loaded, _) = load_project(&bytes).unwrap();
+        let back = &loaded.plates[0].items[0].model.mesh;
+        assert_eq!(back.triangles.len(), mesh.triangles.len());
+        let painted = |mesh: &Mesh| {
+            let mut middles: Vec<[i64; 3]> = (0..mesh.triangles.len())
+                .filter(|&i| mesh.extruder(i) == 1)
+                .filter_map(|i| corners(mesh, i))
+                .map(|[a, b, c]| [0, 1, 2].map(|i| ((a[i] + b[i] + c[i]) * 1000.0).round() as i64))
+                .collect();
+            middles.sort_unstable();
+            middles
+        };
+        assert!(!painted(&mesh).is_empty());
+        assert_eq!(painted(back), painted(&mesh));
     }
 
     #[test]

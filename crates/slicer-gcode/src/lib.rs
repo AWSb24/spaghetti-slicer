@@ -1206,6 +1206,14 @@ struct Writer<'a> {
     object: u32,
     /// Filament pushed through for each object so far, in millimetres.
     object_filament: BTreeMap<u32, f64>,
+    /// Per extruder, its filament density over `filament_density`: 1
+    /// without `filament_densities`.
+    densities: Vec<f64>,
+    /// The filament of [`Writer::filament`], of the tower and of each
+    /// object, each millimetre times the density factor of its extruder.
+    mass: f64,
+    tower_mass: f64,
+    object_mass: BTreeMap<u32, f64>,
     /// Where the nozzle of each extruder sits (`extruder_offsets`).
     offsets: Vec<(f64, f64)>,
 }
@@ -1331,6 +1339,8 @@ struct Context<'a> {
     /// The bed temperatures of the first layer and of the others: the
     /// highest of the filaments that print.
     bed: [f64; 2],
+    /// The number of the last layer every extruder prints on.
+    last_use: BTreeMap<u32, usize>,
 }
 
 impl Context<'_> {
@@ -1374,6 +1384,10 @@ impl<'a> Writer<'a> {
             layer: self.layer,
             object: self.object,
             object_filament: BTreeMap::new(),
+            densities: self.densities.clone(),
+            mass: self.mass,
+            tower_mass: self.tower_mass,
+            object_mass: BTreeMap::new(),
             offsets: self.offsets.clone(),
         }
     }
@@ -1552,6 +1566,14 @@ impl<'a> Writer<'a> {
     fn use_filament(&mut self, amount: f64) {
         self.filament[self.tool] += amount;
         *self.object_filament.entry(self.object).or_default() += amount;
+        let mass = amount * self.density_factor(self.tool);
+        self.mass += mass;
+        *self.object_mass.entry(self.object).or_default() += mass;
+    }
+
+    /// The density of the filament of `tool` over `filament_density`.
+    fn density_factor(&self, tool: usize) -> f64 {
+        self.densities.get(tool).copied().unwrap_or(1.0)
     }
 
     /// Records a move of `length` mm at `speed` for the time estimate; `axes`
@@ -1708,6 +1730,7 @@ impl<'a> Writer<'a> {
         self.use_filament(e);
         if kind == PathKind::PrimeTower {
             self.tower += e;
+            self.tower_mass += e * self.density_factor(self.tool);
         }
     }
 
@@ -2529,6 +2552,38 @@ fn write_layer(
                 } else {
                     w.retract();
                 }
+                // With a nozzle per extruder the one put away cools down
+                // while it waits, and is off once it has printed its last.
+                // Orca's `OozePrevention` (`GCode.cpp`).
+                let cools = settings.ooze_prevention && !settings.single_extruder_multi_material;
+                let after = layer.paths.get(number..).unwrap_or_default();
+                if cools {
+                    let again = context.last_use.get(&previous) > Some(&carry.number)
+                        || after.iter().any(|p| p.extruder == previous);
+                    let delta = settings.standby_temperature_delta;
+                    let temperature = if !again {
+                        Some(0.0)
+                    } else if delta != 0.0 {
+                        let put_away = settings.for_filament(previous);
+                        let printing = if index == 0 && !carry.later {
+                            put_away.nozzle_temp_first_layer
+                        } else {
+                            put_away.nozzle_temp
+                        };
+                        Some((printing + delta).max(0.0))
+                    } else {
+                        None
+                    };
+                    if let Some(t) = temperature {
+                        // RepRapFirmware holds a tool that is not selected
+                        // at its standby temperature (`R`).
+                        w.command(if settings.dialect == Dialect::RepRapFirmware {
+                            format!("G10 P{previous} R{t} S{t}\n")
+                        } else {
+                            format!("M104 T{previous} S{t}\n")
+                        });
+                    }
+                }
                 // Templates see the values of the filament changed to.
                 let own = settings.for_filament(next);
                 let theirs = settings.has_filament_values().then(|| {
@@ -2541,9 +2596,15 @@ fn write_layer(
                 let mut values =
                     toolchange_values(theirs.as_ref().unwrap_or(context.values), previous, next);
                 // What the support printed next soaks up need not be flushed.
-                if settings.flush_into_support {
-                    let after = layer.paths.get(number..).unwrap_or_default();
-                    let soaked = slicer_fdm::soaked_up(after, layer.height, settings);
+                let soaked = slicer_fdm::soaked_up(after, layer.height, settings, |path| {
+                    let own = context.toolpaths.settings_on(path, layer, settings);
+                    slicer_fdm::Soak {
+                        support: own.flush_into_support,
+                        infill: own.flush_into_infill,
+                        object: own.flush_into_objects,
+                    }
+                });
+                if soaked > 0.0 {
                     values.insert(SOAKED_UP.to_owned(), soaked.to_string());
                 }
                 let name = "toolchange_gcode";
@@ -2576,16 +2637,20 @@ fn write_layer(
                     w.command(pressure_advance(settings, own.pressure_advance));
                 }
                 // Heated to the temperature of the new filament before it
-                // purges and prints.
-                if settings.has_filament_values() {
+                // purges and prints; one that waited cooled down is always
+                // waited for.
+                let waited = cools && settings.standby_temperature_delta != 0.0;
+                if settings.has_filament_values() || waited {
                     let temperature = if index == 0 && !carry.later {
                         own.nozzle_temp_first_layer
                     } else {
                         own.nozzle_temp
                     };
-                    if temperature != carry.nozzle {
+                    if waited || temperature != carry.nozzle {
                         w.command(if settings.dialect == Dialect::RepRapFirmware {
                             format!("G10 P{next} S{temperature}\nM116\n")
+                        } else if waited {
+                            format!("M109 T{next} S{temperature}\n")
                         } else {
                             format!("M109 S{temperature}\n")
                         });
@@ -3837,6 +3902,10 @@ fn write_parts(
         layer: 0,
         object: NO_OBJECT,
         object_filament: BTreeMap::new(),
+        densities: settings.density_factors(),
+        mass: 0.0,
+        tower_mass: 0.0,
+        object_mass: BTreeMap::new(),
         offsets: settings.extruder_offset_list().unwrap_or_default(),
     };
     if settings.emit_machine_limits {
@@ -3881,7 +3950,11 @@ fn write_parts(
     }
     filament_gcode(&mut w, "filament_start_gcode", initial, &values, preset)?;
 
+    let last_use = (toolpaths.layers.iter().enumerate())
+        .flat_map(|(number, layer)| layer.paths.iter().map(move |p| (p.extruder, number)))
+        .collect();
     let context = Context {
+        last_use,
         values: &values,
         filament_area,
         several,
@@ -3907,6 +3980,7 @@ fn write_parts(
     let mut index = 0;
     let mut below = f64::NEG_INFINITY;
     let mut layer_filament = Vec::with_capacity(toolpaths.layers.len());
+    let mut layer_mass = Vec::with_capacity(toolpaths.layers.len());
     for (number, layer) in toolpaths.layers.iter().enumerate() {
         if layer.z <= below + 1e-9 {
             index = 0;
@@ -3916,17 +3990,20 @@ fn write_parts(
         context.check()?;
         w.layer = number;
         let before: f64 = w.filament.iter().sum();
+        let mass_before = w.mass;
         let (slow, time) = slowdown(&w, carry, layer, index, &context)?;
         write_layer(&mut w, &mut carry, layer, index, &context, (slow, time))?;
         if let Some(spill) = &mut spill {
             spill.take(&mut w.out, &mut w.paths)?;
         }
         layer_filament.push(w.filament.iter().sum::<f64>() - before);
+        layer_mass.push(w.mass - mass_before);
         progress.advance();
         index += 1;
     }
     context.check()?;
     let after_layers: f64 = w.filament.iter().sum();
+    let mass_after_layers = w.mass;
     let last = carry.selected.unwrap_or(initial);
     if let Some(preset) = preset {
         preset.set_position(w.gcode_position());
@@ -3952,7 +4029,8 @@ fn write_parts(
                 extruder: tool as u32,
                 filament_length_mm: used[tool],
                 filament_volume_cm3: volume(used[tool]),
-                filament_weight_g: volume(used[tool]) * settings.filament_density,
+                filament_weight_g: volume(used[tool] * w.density_factor(tool))
+                    * settings.filament_density,
                 print_time_s: (w.moves.iter().zip(&times))
                     .filter(|(m, _)| m.tool == tool)
                     .map(|(_, t)| t)
@@ -4008,6 +4086,9 @@ fn write_parts(
             .collect::<Vec<_>>(),
     );
     let total: f64 = used.iter().sum();
+    let total_mass: f64 = (used.iter().enumerate())
+        .map(|(tool, length)| length * w.density_factor(tool))
+        .sum();
     let moving: f64 = times.iter().sum();
     // What the last layer left pulled back is not consumed: given back to
     // the last layer and object.
@@ -4016,10 +4097,14 @@ fn write_parts(
     }
     let given_back = total - w.filament.iter().sum::<f64>();
     *w.object_filament.entry(w.object).or_default() += given_back;
-    let usage = |time: f64, length: f64| Usage {
+    if let Some(last) = layer_mass.last_mut() {
+        *last += total_mass - mass_after_layers;
+    }
+    *w.object_mass.entry(w.object).or_default() += total_mass - w.mass;
+    let usage = |time: f64, length: f64, mass: f64| Usage {
         print_time_s: time,
         filament_length_mm: length,
-        filament_weight_g: volume(length) * settings.filament_density,
+        filament_weight_g: volume(mass) * settings.filament_density,
     };
     let mut layer_times = vec![0.0; layer_filament.len()];
     let mut object_times: BTreeMap<u32, f64> = BTreeMap::new();
@@ -4029,8 +4114,8 @@ fn write_parts(
         }
         *object_times.entry(m.object).or_default() += time;
     }
-    let layer_stats = (layer_times.iter().zip(&layer_filament))
-        .map(|(&time, &length)| usage(time, length))
+    let layer_stats = (layer_times.iter().zip(&layer_filament).zip(&layer_mass))
+        .map(|((&time, &length), &mass)| usage(time, length, mass))
         .collect();
     let mut objects: BTreeMap<u32, ObjectUsage> = BTreeMap::new();
     for (&object, &time) in &object_times {
@@ -4038,7 +4123,7 @@ fn write_parts(
             .entry(object)
             .or_insert(ObjectUsage {
                 object: Some(object).filter(|&o| o != NO_OBJECT),
-                usage: usage(0.0, 0.0),
+                usage: usage(0.0, 0.0, 0.0),
             })
             .usage
             .print_time_s = time;
@@ -4046,22 +4131,23 @@ fn write_parts(
     for (&object, &length) in &w.object_filament {
         let entry = objects.entry(object).or_insert(ObjectUsage {
             object: Some(object).filter(|&o| o != NO_OBJECT),
-            usage: usage(0.0, 0.0),
+            usage: usage(0.0, 0.0, 0.0),
         });
-        entry.usage = usage(entry.usage.print_time_s, length);
+        let mass = w.object_mass.get(&object).copied().unwrap_or(length);
+        entry.usage = usage(entry.usage.print_time_s, length, mass);
     }
     let stats = Stats {
         layers: toolpaths.layers.len(),
         filament_length_mm: total,
         filament_volume_cm3: volume(total),
-        filament_weight_g: volume(total) * settings.filament_density,
+        filament_weight_g: volume(total_mass) * settings.filament_density,
         print_time_s: moving + estimate.motion + estimate.toolchange + estimate.heating,
         time_start_end_s: estimate.motion,
         time_heating_s: estimate.heating,
         time_toolchange_s: estimate.toolchange,
         extruders,
         flush_volume_cm3: volume(w.tower),
-        flush_weight_g: volume(w.tower) * settings.filament_density,
+        flush_weight_g: volume(w.tower_mass) * settings.filament_density,
         times: by_kind,
         layer_filaments,
         layer_stats,
@@ -5329,6 +5415,34 @@ mod tests {
         assert!(samples.iter().any(|&s| s > 0.0 && s < 1.0));
         assert_eq!(progress.step(), Step::Done);
         assert_eq!(output, slice(&mesh, &settings));
+    }
+
+    #[test]
+    fn each_filament_is_weighed_with_its_own_density() {
+        let mesh = Mesh::cuboid(10.0, 10.0, 2.0);
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "2").unwrap();
+        // The second extruder prints the walls.
+        settings.set("outer_wall_extruder", "2").unwrap();
+        settings.set("filament_density", "1.2").unwrap();
+        let single = slice(&mesh, &settings).stats;
+        settings.set("filament_densities", "1.2,2.4").unwrap();
+        let both = slice(&mesh, &settings).stats;
+        assert_eq!(single.filament_length_mm, both.filament_length_mm);
+        // What the second extruder used counts twice.
+        let second = |stats: &Stats| stats.extruders[1].filament_weight_g;
+        assert!((second(&both) - 2.0 * second(&single)).abs() < 1e-9);
+        let grown = both.filament_weight_g - single.filament_weight_g;
+        assert!((grown - second(&single)).abs() < 1e-9);
+        assert_eq!(
+            both.extruders[0].filament_weight_g,
+            single.extruders[0].filament_weight_g
+        );
+        // Layers and objects add up to the same weight.
+        let layers: f64 = both.layer_stats.iter().map(|u| u.filament_weight_g).sum();
+        let objects: f64 = both.objects.iter().map(|o| o.usage.filament_weight_g).sum();
+        assert!((layers - objects).abs() < 1e-9, "{layers} {objects}");
+        assert!(layers > single.filament_weight_g);
     }
 
     #[test]
@@ -6828,6 +6942,43 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         other.set_extruder(0, 1);
         mesh.merge(&other);
         mesh
+    }
+
+    #[test]
+    fn ooze_prevention_cools_the_extruder_that_waits() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.skirt_loops = 0;
+        settings.prime_tower_width = 0.0;
+        settings.nozzle_temp_first_layer = 215.0;
+        settings.nozzle_temp = 210.0;
+        settings.ooze_prevention = true;
+        settings.nozzle_heat_rate = 2.0;
+        // One nozzle for all filaments: nothing to put away.
+        let single = slice(&two_cubes(), &settings);
+        assert!(!single.gcode.contains("M104 T"));
+
+        settings.single_extruder_multi_material = false;
+        let output = slice(&two_cubes(), &settings);
+        let gcode = &output.gcode;
+        let at = |text: &str| gcode.find(text).unwrap_or_else(|| panic!("no {text}"));
+        assert!(at("M104 T0 S210\n") < at("\nT1\n"));
+        assert!(at("\nT1\n") < at("M109 T1 S215\n"));
+        // Later layers print and wait colder.
+        assert!(gcode.contains("M104 T1 S205\n"));
+        assert!(gcode.contains("M109 T0 S210\n"));
+        // Off once each, after the last use; the extruder that ends the
+        // print is left to the end G-code.
+        assert_eq!(gcode.matches("M104 T0 S0\n").count(), 1);
+        assert!(!gcode.contains("M104 T1 S0\n"));
+        assert!(at("M104 T0 S0\n") > gcode.rfind("M109 T0 ").unwrap_or(0));
+        assert!(output.stats.time_heating_s > single.stats.time_heating_s);
+
+        // Without a difference in temperature only the last use is left.
+        settings.standby_temperature_delta = 0.0;
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        assert_eq!(gcode.matches("M104 T").count(), 1);
+        assert!(!gcode.contains("M109 T"));
     }
 
     #[test]

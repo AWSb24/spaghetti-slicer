@@ -250,6 +250,28 @@ pub enum SupportInterfacePattern {
     Grid,
 }
 
+/// In which order the extruders of a layer print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolchangeOrdering {
+    /// The one in the nozzle first, then by the least purge.
+    Default,
+    /// The same sequence on every layer.
+    Cyclic,
+}
+
+/// The wall around the prime tower.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TowerWall {
+    /// Along the sides of the square.
+    Rectangle,
+    /// With ribs along both diagonals, which hold a tall tower down.
+    Rib,
+    /// With a round bulge on two sides that narrows upwards.
+    Cone,
+}
+
 /// Which top surfaces are ironed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -399,6 +421,9 @@ pub struct Settings {
     pub filament_diameter: f64,
     /// Filament density in g/cm³, used for the weight estimate.
     pub filament_density: f64,
+    /// Filament density in g/cm³ per extruder, separated by commas, in
+    /// place of `filament_density`; empty prints all with that one.
+    pub filament_densities: String,
     /// Multiplier on the extruded amount.
     pub flow_ratio: f64,
     /// Nozzle temperature after the first layer.
@@ -987,9 +1012,63 @@ pub struct Settings {
     /// with a printer that flushes into its chute, and only support without
     /// a filament of its own.
     pub flush_into_support: bool,
+    /// After a change of filament, print sparse infill of the layer first,
+    /// with the new filament, and flush that much less.
+    pub flush_into_infill: bool,
+    /// The object soaks up changes of filament as a whole, walls and all:
+    /// its colours are those the changes leave it.
+    pub flush_into_objects: bool,
+    /// The printer has one nozzle that all filaments go through (AMS,
+    /// MMU); off for printers with a nozzle per extruder.
+    pub single_extruder_multi_material: bool,
+    /// Keeps the extruders that are not printing from oozing: each one
+    /// cools by `standby_temperature_delta` when it is put away, is heated
+    /// again before it prints, and is switched off after its last use.
+    /// Only for printers with a nozzle per extruder
+    /// (`single_extruder_multi_material` off); it does nothing otherwise.
+    pub ooze_prevention: bool,
+    /// How much warmer an extruder that waits is than while it prints, in
+    /// °C: negative to cool it, 0 to leave it until its last use.
+    pub standby_temperature_delta: f64,
+    /// How far the colour painted on a side reaches into the model, in mm;
+    /// 0 for as deep as the walls (`wall_loops` × `line_width`). Orca's
+    /// key of the same name, whose 0 means up to the middle of the model.
+    pub mmu_segmented_region_max_width: f64,
+    /// On every other layer, starting with the first, painted colours reach
+    /// this deep instead, in mm, so that the colours interlock; 0 turns it
+    /// off.
+    pub mmu_segmented_region_interlocking_depth: f64,
     /// Width of the brim around the foot of the prime tower, on its lowest
     /// layer, in mm; 0 prints none.
     pub prime_tower_brim_width: f64,
+    /// The wall around the prime tower.
+    pub prime_tower_wall: TowerWall,
+    /// Width of the ribs of a rib wall in mm, at most half the side of the
+    /// tower.
+    pub prime_tower_rib_width: f64,
+    /// How much longer than the diagonal the ribs of a rib wall are at the
+    /// foot of the tower, in mm; they shorten towards its top.
+    pub prime_tower_extra_rib_length: f64,
+    /// Rounds the corners of a rib wall.
+    pub prime_tower_fillet_wall: bool,
+    /// Opening angle of the cone of a cone wall in degrees.
+    pub prime_tower_cone_angle: f64,
+    /// Turns the prime tower about its centre, in degrees counter-clockwise.
+    pub prime_tower_rotation_angle: f64,
+    /// The extruder that prints the wall of the prime tower, from 1; it
+    /// takes part in every layer of the tower. 0 leaves the wall to the
+    /// extruders that change there.
+    pub prime_tower_extruder: u32,
+    /// In which order the extruders of a layer print.
+    pub toolchange_ordering: ToolchangeOrdering,
+    /// The sequence of the cyclic order, extruders from 1 like `3,1,2`;
+    /// those not named follow in ascending order.
+    pub toolchange_cyclic_order: String,
+    /// The cyclic order holds on the first layer too.
+    pub toolchange_cyclic_first_layer: bool,
+    /// The sequence of the first layer, extruders from 1 like `2,1`; empty
+    /// leaves it to the order of the other layers.
+    pub first_layer_print_sequence: String,
     /// How much a tool change purges into the prime tower, in mm³ of
     /// filament, for every pair of extruders: `extruder_count` ×
     /// `extruder_count` numbers separated by commas, row by row, row i
@@ -1456,6 +1535,7 @@ impl Default for Settings {
             filament_min_layer_time: String::new(),
             filament_pressure_advance: String::new(),
             filament_retraction_length: String::new(),
+            filament_densities: String::new(),
             max_external_volumetric_speed: 0.0,
             filament_max_external_volumetric_speed: String::new(),
             max_volumetric_extrusion_rate_slope: 0.0,
@@ -1585,7 +1665,25 @@ impl Default for Settings {
             prime_tower_y: 190.0,
             prime_volume: 45.0,
             flush_into_support: false,
+            flush_into_infill: false,
+            flush_into_objects: false,
+            single_extruder_multi_material: true,
+            ooze_prevention: false,
+            standby_temperature_delta: -5.0,
+            mmu_segmented_region_max_width: 0.0,
+            mmu_segmented_region_interlocking_depth: 0.0,
             prime_tower_brim_width: 0.0,
+            prime_tower_wall: TowerWall::Rectangle,
+            prime_tower_rib_width: 8.0,
+            prime_tower_extra_rib_length: 0.0,
+            prime_tower_fillet_wall: true,
+            prime_tower_cone_angle: 30.0,
+            prime_tower_rotation_angle: 0.0,
+            prime_tower_extruder: 0,
+            toolchange_ordering: ToolchangeOrdering::Default,
+            toolchange_cyclic_order: String::new(),
+            toolchange_cyclic_first_layer: false,
+            first_layer_print_sequence: String::new(),
             flush_volumes: String::new(),
             flush_multiplier: 1.0,
             flush_from_colours: false,
@@ -2010,6 +2108,18 @@ impl Settings {
             range(key, value, min, max)?;
         }
         self.thumbnail_sizes()?;
+        number_list(
+            "toolchange_cyclic_order",
+            &self.toolchange_cyclic_order,
+            1.0,
+            16.0,
+        )?;
+        number_list(
+            "first_layer_print_sequence",
+            &self.first_layer_print_sequence,
+            1.0,
+            16.0,
+        )?;
         self.filament_colours()?;
         self.filament_types()?;
         self.filament_max_volumetric_speeds()?;
@@ -2120,7 +2230,7 @@ impl Settings {
 
     /// The settings that differ from filament to filament: key, text, the
     /// single value they take the place of, and its limits.
-    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 11] {
+    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 12] {
         [
             (
                 "filament_nozzle_temp",
@@ -2199,6 +2309,13 @@ impl Settings {
                 0.0,
                 20.0,
             ),
+            (
+                "filament_densities",
+                &self.filament_densities,
+                self.filament_density,
+                0.1,
+                20.0,
+            ),
         ]
     }
 
@@ -2227,6 +2344,7 @@ impl Settings {
             layer_time,
             pressure_advance,
             retraction,
+            density,
         ] = self.filament_lists().map(|(key, text, single, min, max)| {
             let list = number_list(key, text, min, max).unwrap_or_default();
             list.get(tool as usize).copied().unwrap_or(single)
@@ -2245,7 +2363,18 @@ impl Settings {
         own.min_layer_time = layer_time;
         own.pressure_advance = pressure_advance;
         own.retraction_length = retraction;
+        own.filament_density = density;
         Cow::Owned(own)
+    }
+
+    /// For every extruder with an entry in `filament_densities`, its
+    /// density over `filament_density`.
+    pub fn density_factors(&self) -> Vec<f64> {
+        let list = number_list("filament_densities", &self.filament_densities, 0.1, 20.0)
+            .unwrap_or_default();
+        list.into_iter()
+            .map(|density| density / self.filament_density)
+            .collect()
     }
 
     /// The entry of `filament_flow_ratio` of extruder `tool`, if it has one.
@@ -2859,16 +2988,64 @@ impl Settings {
                 0.0,
                 16.0,
             ),
+            (
+                "prime_tower_extruder",
+                f64::from(self.prime_tower_extruder),
+                0.0,
+                16.0,
+            ),
             ("brim_extruder", f64::from(self.brim_extruder), 0.0, 16.0),
             ("prime_tower_width", self.prime_tower_width, 0.0, 100.0),
             ("prime_tower_x", self.prime_tower_x, tower_x.0, tower_x.1),
             ("prime_tower_y", self.prime_tower_y, tower_y.0, tower_y.1),
             ("prime_volume", self.prime_volume, 0.0, 1000.0),
             (
+                "standby_temperature_delta",
+                self.standby_temperature_delta,
+                -500.0,
+                500.0,
+            ),
+            (
+                "mmu_segmented_region_max_width",
+                self.mmu_segmented_region_max_width,
+                0.0,
+                100.0,
+            ),
+            (
+                "mmu_segmented_region_interlocking_depth",
+                self.mmu_segmented_region_interlocking_depth,
+                0.0,
+                100.0,
+            ),
+            (
                 "prime_tower_brim_width",
                 self.prime_tower_brim_width,
                 0.0,
                 20.0,
+            ),
+            (
+                "prime_tower_rib_width",
+                self.prime_tower_rib_width,
+                0.5,
+                50.0,
+            ),
+            (
+                "prime_tower_extra_rib_length",
+                self.prime_tower_extra_rib_length,
+                -300.0,
+                300.0,
+            ),
+            (
+                "prime_tower_cone_angle",
+                self.prime_tower_cone_angle,
+                0.0,
+                90.0,
+            ),
+            (
+                "prime_tower_rotation_angle",
+                self.prime_tower_rotation_angle,
+                -360.0,
+                360.0,
             ),
             ("flush_multiplier", self.flush_multiplier, 0.0, 10.0),
             ("outer_wall_speed", self.outer_wall_speed, 1.0, 1000.0),

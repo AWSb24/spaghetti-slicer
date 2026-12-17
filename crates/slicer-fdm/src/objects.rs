@@ -47,6 +47,8 @@ pub const OBJECT_SETTINGS: &[&str] = &[
     "infill_overlap",
     "infill_combination",
     "infill_combination_max_layer_height",
+    "flush_into_infill",
+    "flush_into_objects",
     "outer_wall_line_width",
     "inner_wall_line_width",
     "sparse_infill_line_width",
@@ -97,8 +99,8 @@ pub const OBJECT_SETTINGS: &[&str] = &[
 ];
 
 /// Settings that an object may also set for a range of its height (see
-/// [`HeightRange`]): those of [`OBJECT_SETTINGS`] but adaptive layers and
-/// their limits (walls and their seam, top and bottom shells, sparse
+/// [`HeightRange`]): those of [`OBJECT_SETTINGS`] but flushing into the
+/// object and adaptive layers and their limits (walls and their seam, top and bottom shells, sparse
 /// infill, whether it gets supports, XY compensation, the layer height, and
 /// the speeds, accelerations, fan, flow ratio, retraction and scarf joint
 /// that the G-code writer takes for every path by its object and layer,
@@ -612,6 +614,8 @@ pub fn object_settings(plate: &Settings, own: &Settings) -> Settings {
         infill_overlap: own.infill_overlap,
         infill_combination: own.infill_combination,
         infill_combination_max_layer_height: own.infill_combination_max_layer_height,
+        flush_into_infill: own.flush_into_infill,
+        flush_into_objects: own.flush_into_objects,
         outer_wall_line_width: own.outer_wall_line_width,
         inner_wall_line_width: own.inner_wall_line_width,
         sparse_infill_line_width: own.sparse_infill_line_width,
@@ -1709,6 +1713,8 @@ mod tests {
             adaptive_layers: true,
             adaptive_layer_quality: 50.0,
             layer_height_max_change: 20.0,
+            flush_into_infill: true,
+            flush_into_objects: true,
             brim_width: 5.0,
             first_layer_speed: 10.0,
             travel_speed: 100.0,
@@ -2456,8 +2462,10 @@ layer_height = 0.1";
             object.travel_speed
         );
         // Every key of an object may be set per range but adaptive layers
-        // and their limits.
+        // and their limits, and what soaks up changes of filament.
         let adaptive = [
+            "flush_into_infill",
+            "flush_into_objects",
             "adaptive_layers",
             "adaptive_layer_quality",
             "layer_height_max_change",

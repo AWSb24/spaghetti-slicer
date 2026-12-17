@@ -2,28 +2,50 @@
 //!
 //! After a filament change the nozzle still holds a mixture of the old and the
 //! new filament. Instead of dumping that mixture into a prime tower or an
-//! infill-only purge object, support paths that are still to be printed on the
-//! current layer can be printed first, with the new filament. They soak up the
-//! mixed colour and are hidden inside the support structure anyway.
+//! infill-only purge object, paths that are still to be printed on the current
+//! layer can be printed first, with the new filament. They soak up the mixed
+//! colour and are hidden inside the support structure, the sparse infill or the
+//! object itself.
 //!
-//! This module provides the volume estimate used to decide how much support is
-//! needed and the reordering pass that moves those support paths directly
-//! behind the filament change.
+//! This module provides the volume estimate used to decide how much has to be
+//! soaked up and the reordering pass that moves those paths directly behind the
+//! filament change.
+//!
+//! Which paths may soak follows `WipingExtrusions` of Orca Slicer (AGPL-3.0),
+//! src/libslic3r/GCode/ToolOrdering.cpp, commit
+//! 73b509bae6e2c43388be1c17ec69117b35bbc3fa; the moving of the paths is our
+//! own.
 
 use crate::{Layer, Path, PathKind};
 use slicer_profiles::Settings;
 
-/// Returns true if the given path is printed with a filament that has no
-/// extruder of its own, so it may be used to soak up a filament change.
+/// What of a path may soak up a filament change, from the settings of its
+/// object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Soak {
+    /// Support and support interface paths may soak.
+    pub support: bool,
+    /// Sparse infill paths may soak.
+    pub infill: bool,
+    /// All paths of the object may soak.
+    pub object: bool,
+}
+
+/// Returns true if the given path may soak up a filament change.
 ///
-/// Support paths soak when no dedicated support extruder is configured, and
-/// support interface paths soak when no dedicated support interface extruder is
-/// configured.
-fn soaks(path: &Path, settings: &Settings) -> bool {
+/// Prime tower, skirt and brim paths never soak. Support paths soak when
+/// `soak.support` is set and no dedicated support extruder is configured, and
+/// support interface paths soak when `soak.support` is set and no dedicated
+/// support interface extruder is configured. Sparse infill soaks when
+/// `soak.infill` or `soak.object` is set, every other path soaks when
+/// `soak.object` is set.
+fn soaks(path: &Path, settings: &Settings, soak: Soak) -> bool {
     match path.kind {
-        PathKind::Support => settings.support_extruder == 0,
-        PathKind::SupportInterface => settings.support_interface_extruder == 0,
-        _ => false,
+        PathKind::PrimeTower | PathKind::Skirt | PathKind::Brim => false,
+        PathKind::Support => soak.support && settings.support_extruder == 0,
+        PathKind::SupportInterface => soak.support && settings.support_interface_extruder == 0,
+        PathKind::SparseInfill => soak.infill || soak.object,
+        _ => soak.object,
     }
 }
 
@@ -60,13 +82,18 @@ fn volume(path: &Path, layer_height: f64, line_width: f64) -> f64 {
     length * section
 }
 
-/// Returns the volume of support that soaks up the filament change.
+/// Returns the volume of the paths that soak up the filament change.
 ///
 /// `paths` are the paths that follow a filament change, in print order.
 /// Leading prime tower paths are skipped, then the volumes of the consecutive
 /// paths that soak are added up. The sum stops at the first path that does not
-/// soak.
-pub fn soaked_up(paths: &[Path], layer_height: f64, settings: &Settings) -> f64 {
+/// soak. `soak_of` gives the soak settings of the object a path belongs to.
+pub fn soaked_up(
+    paths: &[Path],
+    layer_height: f64,
+    settings: &Settings,
+    soak_of: impl Fn(&Path) -> Soak,
+) -> f64 {
     let mut total = 0.0;
     let mut started = false;
     for path in paths {
@@ -74,7 +101,7 @@ pub fn soaked_up(paths: &[Path], layer_height: f64, settings: &Settings) -> f64 
             continue;
         }
         started = true;
-        if !soaks(path, settings) {
+        if !soaks(path, settings, soak_of(path)) {
             break;
         }
         total += volume(path, layer_height, settings.line_width);
@@ -82,25 +109,46 @@ pub fn soaked_up(paths: &[Path], layer_height: f64, settings: &Settings) -> f64 
     total
 }
 
-/// Moves support paths behind filament changes so they soak up the mixed
-/// colour.
+/// A change that paths were moved behind.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Soaked {
+    /// Index of the layer the change happened on.
+    pub layer: usize,
+    /// The extruder the change went to.
+    pub extruder: u32,
+    /// The volume of the paths that were moved behind the change.
+    pub volume: f64,
+}
+
+/// Moves paths behind filament changes so they soak up the mixed colour.
 ///
 /// All paths of all layers are walked in print order while remembering the
 /// extruder of the previous path across layer boundaries. Whenever the
-/// extruder changes, the support paths that follow the change (after any prime
-/// tower paths printed with the new filament) are moved directly behind the
-/// change, assigned to the new extruder and stripped of their travel moves,
-/// until the volume needed by `purge` is reached. `purge` is called with the
-/// previous and the new extruder and returns the volume that has to be flushed.
-pub(crate) fn into_support(
+/// extruder changes, the paths that may soak up the change are moved directly
+/// behind the change, assigned to the new extruder and stripped of their
+/// travel moves, until the volume needed by `purge` is reached. `purge` is
+/// called with the previous and the new extruder and returns the volume that
+/// has to be flushed. `soak_of` gives the soak settings of the object a path
+/// belongs to.
+///
+/// The candidates are taken in the order they stand in the layer: first the
+/// paths before the change that soak and were not moved by an earlier change,
+/// then the paths behind the change that soak, except sparse infill of an
+/// object that may not soak as a whole, because that infill would print before
+/// its walls. Returns one [`Soaked`] entry for every change that moved
+/// something.
+pub(crate) fn into_parts(
     layers: &mut [Layer],
     settings: &Settings,
+    soak_of: impl Fn(&Path) -> Soak,
     purge: impl Fn(u32, u32) -> f64,
-) {
+) -> Vec<Soaked> {
     let mut previous: Option<u32> = None;
+    let mut soaked = Vec::new();
 
-    for layer in layers.iter_mut() {
+    for (index, layer) in layers.iter_mut().enumerate() {
         let layer_height = layer.height;
+        let mut moved = vec![false; layer.paths.len()];
         let mut i = 0;
         while i < layer.paths.len() {
             let e = layer.paths[i].extruder;
@@ -124,29 +172,79 @@ pub(crate) fn into_support(
 
             let need = purge(from, e);
             if need > 0.0 {
-                let mut moved = 0usize;
+                // The candidates, in the order they stand in the layer.
+                let mut candidates: Vec<usize> = Vec::new();
+                for (j, path) in layer.paths.iter().enumerate().take(i) {
+                    if !moved[j] && soaks(path, settings, soak_of(path)) {
+                        candidates.push(j);
+                    }
+                }
+                for (j, path) in layer.paths.iter().enumerate().skip(at) {
+                    let soak = soak_of(path);
+                    if path.kind == PathKind::SparseInfill && !soak.object {
+                        continue;
+                    }
+                    if soaks(path, settings, soak) {
+                        candidates.push(j);
+                    }
+                }
+
+                let mut chosen: Vec<usize> = Vec::new();
                 let mut sum = 0.0;
-                let mut scan = at;
-                while scan < layer.paths.len() && sum < need {
-                    if soaks(&layer.paths[scan], settings) {
-                        let mut path = layer.paths.remove(scan);
+                for j in candidates {
+                    if sum >= need {
+                        break;
+                    }
+                    sum += volume(&layer.paths[j], layer_height, settings.line_width);
+                    chosen.push(j);
+                }
+
+                if !chosen.is_empty() {
+                    let mut taken: Vec<Path> = Vec::with_capacity(chosen.len());
+                    for &j in chosen.iter().rev() {
+                        taken.push(layer.paths.remove(j));
+                        moved.remove(j);
+                    }
+                    taken.reverse();
+                    for path in &mut taken {
                         path.extruder = e;
                         path.travel.clear();
                         path.travel_inside = false;
-                        sum += volume(&path, layer_height, settings.line_width);
-                        layer.paths.insert(at + moved, path);
-                        moved += 1;
                     }
-                    scan += 1;
-                }
 
-                // The path that now follows the moved block starts a new
-                // extrusion run, so its travel moves are stale as well.
-                if moved > 0
-                    && let Some(next) = layer.paths.get_mut(at + moved)
-                {
-                    next.travel.clear();
-                    next.travel_inside = false;
+                    let before = chosen.iter().filter(|&&j| j < at).count();
+                    let insert = at - before;
+                    let count = taken.len();
+                    for (offset, path) in taken.into_iter().enumerate() {
+                        layer.paths.insert(insert + offset, path);
+                        moved.insert(insert + offset, true);
+                    }
+
+                    // The paths that now directly follow a gap left by a
+                    // removal, and the path following the inserted block, start
+                    // a new extrusion run, so their travel moves are stale.
+                    for &j in &chosen {
+                        let gap = if j < at { j } else { j - before };
+                        if let Some(next) = layer.paths.get_mut(gap) {
+                            next.travel.clear();
+                            next.travel_inside = false;
+                        }
+                    }
+                    if let Some(next) = layer.paths.get_mut(insert + count) {
+                        next.travel.clear();
+                        next.travel_inside = false;
+                    }
+
+                    soaked.push(Soaked {
+                        layer: index,
+                        extruder: e,
+                        volume: sum,
+                    });
+
+                    // Continue behind the inserted block.
+                    previous = Some(e);
+                    i = insert + count;
+                    continue;
                 }
             }
 
@@ -154,6 +252,8 @@ pub(crate) fn into_support(
             i += 1;
         }
     }
+
+    soaked
 }
 
 #[cfg(test)]
@@ -190,6 +290,14 @@ mod tests {
         }
     }
 
+    /// Soak settings that allow only support paths to soak.
+    fn support_only() -> impl Fn(&Path) -> Soak {
+        |_: &Path| Soak {
+            support: true,
+            ..Soak::default()
+        }
+    }
+
     #[test]
     fn support_moves_behind_the_change_after_the_prime_tower() {
         let mut settings = Settings::default();
@@ -203,7 +311,7 @@ mod tests {
             path(PathKind::Support, 1, 10.0),
         ])];
 
-        into_support(&mut layers, &settings, |_, _| 1.0);
+        into_parts(&mut layers, &settings, support_only(), |_, _| 1.0);
 
         let kinds: Vec<PathKind> = layers[0].paths.iter().map(|p| p.kind).collect();
         assert_eq!(
@@ -243,7 +351,7 @@ mod tests {
 
         // Enough for exactly one of the three support paths.
         let one = volume(&path(PathKind::Support, 1, 10.0), 0.2, 0.4);
-        into_support(&mut layers, &settings, |_, _| one);
+        into_parts(&mut layers, &settings, support_only(), |_, _| one);
 
         let moved: Vec<u32> = layers[0]
             .paths
@@ -270,7 +378,7 @@ mod tests {
             path(PathKind::Support, 1, 10.0),
         ])];
 
-        into_support(&mut layers, &settings, |_, _| 100.0);
+        into_parts(&mut layers, &settings, support_only(), |_, _| 100.0);
 
         let kinds: Vec<PathKind> = layers[0].paths.iter().map(|p| p.kind).collect();
         assert_eq!(kinds, vec![PathKind::OuterWall, PathKind::Support]);
@@ -295,7 +403,87 @@ mod tests {
 
         let expected = volume(&path(PathKind::Support, 2, 10.0), 0.2, 0.4)
             + volume(&path(PathKind::SupportInterface, 2, 10.0), 0.2, 0.4);
-        let got = soaked_up(&paths, 0.2, &settings);
+        let got = soaked_up(&paths, 0.2, &settings, support_only());
         assert!((got - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sparse_infill_moves_behind_the_change() {
+        let mut settings = Settings::default();
+        settings.line_width = 0.4;
+
+        let mut layers = vec![layer(vec![
+            path(PathKind::OuterWall, 1, 10.0),
+            path(PathKind::SparseInfill, 1, 10.0),
+            path(PathKind::OuterWall, 2, 10.0),
+        ])];
+
+        let infill_only = |_: &Path| Soak {
+            infill: true,
+            ..Soak::default()
+        };
+        into_parts(&mut layers, &settings, infill_only, |_, _| 100.0);
+
+        let kinds: Vec<PathKind> = layers[0].paths.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PathKind::OuterWall,
+                PathKind::SparseInfill,
+                PathKind::OuterWall,
+            ]
+        );
+        let extruders: Vec<u32> = layers[0].paths.iter().map(|p| p.extruder).collect();
+        assert_eq!(extruders, vec![1, 2, 2]);
+    }
+
+    #[test]
+    fn sparse_infill_after_the_change_is_not_pulled_before_the_walls() {
+        let mut settings = Settings::default();
+        settings.line_width = 0.4;
+
+        let mut layers = vec![layer(vec![
+            path(PathKind::OuterWall, 1, 10.0),
+            path(PathKind::OuterWall, 2, 10.0),
+            path(PathKind::SparseInfill, 2, 10.0),
+        ])];
+
+        let infill_only = |_: &Path| Soak {
+            infill: true,
+            ..Soak::default()
+        };
+        into_parts(&mut layers, &settings, infill_only, |_, _| 100.0);
+
+        let kinds: Vec<PathKind> = layers[0].paths.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PathKind::OuterWall,
+                PathKind::OuterWall,
+                PathKind::SparseInfill,
+            ]
+        );
+        let extruders: Vec<u32> = layers[0].paths.iter().map(|p| p.extruder).collect();
+        assert_eq!(extruders, vec![1, 2, 2]);
+    }
+
+    #[test]
+    fn whole_object_soaks_and_defers_the_wall_before_the_change() {
+        let mut settings = Settings::default();
+        settings.line_width = 0.4;
+
+        let mut layers = vec![layer(vec![
+            path(PathKind::OuterWall, 1, 10.0),
+            path(PathKind::OuterWall, 2, 10.0),
+        ])];
+
+        let whole_object = |_: &Path| Soak {
+            object: true,
+            ..Soak::default()
+        };
+        into_parts(&mut layers, &settings, whole_object, |_, _| 100.0);
+
+        let extruders: Vec<u32> = layers[0].paths.iter().map(|p| p.extruder).collect();
+        assert_eq!(extruders, vec![2, 2]);
     }
 }

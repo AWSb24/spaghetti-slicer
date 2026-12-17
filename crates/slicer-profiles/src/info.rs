@@ -117,6 +117,7 @@ mod tests {
                                 | "filament_min_layer_time"
                                 | "filament_pressure_advance"
                                 | "filament_retraction_length"
+                                | "filament_densities"
                                 | "seam_points"
                                 | "pause_heights"
                                 | "colour_change_heights"

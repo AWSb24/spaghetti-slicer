@@ -32,18 +32,24 @@ Die verbreiteten Open-Source-Slicer (Orca Slicer, Bambu Studio, PrusaSlicer) sin
 | G4 | **Leichter Server-Betrieb.** Der Container braucht keine GUI-Bibliotheken, keinen X-Server, keine GPU. | Image ≤ 50 MB (Ziel), startet in < 1 s, läuft als Nicht-Root. |
 | G5 | **Konkurrenzfähige Geschwindigkeit.** Slicing der Referenzmodelle dauert nicht länger als in Orca bei vergleichbaren Einstellungen. | Benchmark-Suite in CI, Vergleichswerte dokumentiert. |
 
-G1–G4 sind Nutzerziele. Projektziel (statt Geschäftsziel): eine Codebasis, die eine Einzelperson warten kann und in die Außenstehende einsteigen können.
+| G6 | **Alle Drucker von Orca Slicer und Bambu Studio.** Deren Druckervorlagen (Maße, Start-, Wechsel- und End-G-Code, Dateiformat) lassen sich wählen und erzeugen den G-Code, den der Drucker erwartet. | `slicer-printers` führt die Vorlagen beider Programme (Auswahl „Alle Drucker…“ in der Oberfläche); je Drucker eine Abnahme am Gerät, bisher nur am X1C. |
+| G7 | **Mehrfarb- und Mehrmaterialdruck wie in Orca.** Werkzeugwechsel, Wischturm (Rechteck, Rippen, Kegel, Drehung), Spülen in Füllung, Objekte und Stützen, Reihenfolge der Wechsel, Filamentprofile je Platz, Bemalen feiner als ganze Dreiecke, Bambu-Projekte mit mehreren Platten. | Abnahme je Paket im [Auftrag](docs/auftrag-deepseek-mehrfarbe.md); Turm- und Wechsel-G-Code gilt bis zu einem Druck am Drucker als ungeprüft. |
+| G8 | **Herkunft nachweisen.** Aus Orca, Bambu Studio und anderen verträglich lizenzierten Slicern darf Code und Daten übernommen werden (AGPL-3.0-or-later, [Entscheidung 0003](docs/decisions/0003-license-agpl.md)). | Jede übernommene Datei nennt Quelle und Commit im Kopf und steht in der Herkunftstabelle von `CONTRIBUTING.md`. |
+
+G1–G4 sind Nutzerziele, G6 und G7 Ziele für Nutzer von Bambu- und Orca-Druckern. Projektziel (statt Geschäftsziel): eine Codebasis, die eine Einzelperson warten kann und in die Außenstehende einsteigen können.
+
+*Ziele und Nicht-Ziele zuletzt angepasst am 2026-12-17; der übrige Text stammt vom Stand 2026-11-11.*
 
 ## 3. Non-Goals
 
 | Nicht-Ziel | Begründung |
 |---|---|
-| **Feature-Parität mit Orca in v1** | Orca enthält viele Personenjahre Arbeit. v1 beweist den Kern, nicht die Vollständigkeit. |
-| **Portierung von Orca/libslic3r-Code** | Entscheidung für Clean-Room; AGPL-Code würde die Lizenz des Projekts festlegen. |
+| **Vollständige Feature-Parität mit Orca** | Orca enthält viele Personenjahre Arbeit. Gebaut werden die Bereiche der Ziele G6 und G7; alles andere nur bei Bedarf. |
+| **Übernommener Code ohne Herkunftsangabe** | Übernehmen ist erlaubt (G8), aber nur mit Quelle, Commit und Eintrag in `CONTRIBUTING.md`. Code aus GPL-2.0-only, ohne Lizenz oder proprietär (etwa Bambus Netzwerk-Plugin) bleibt ausgeschlossen. |
 | **Hersteller-Cloud-Anbindung** (Bambu Cloud, MakerWorld, Prusa Connect) | Proprietäre, instabile Schnittstellen; kein Beitrag zum Kernproblem. |
-| **Drucker-Fernsteuerung und Farm-Management** (Warteschlangen über Drucker, Kamera, Überwachung) | Eigene Produktkategorie; dafür existieren Werkzeuge, die den Slicer per API ansprechen können. |
+| **Drucker-Fernsteuerung und Farm-Management** (Warteschlangen über Drucker, Kamera, Überwachung) | Eigene Produktkategorie; dafür existieren Werkzeuge, die den Slicer per API ansprechen können. Das Senden einer fertigen Datei an Moonraker und OctoPrint (`slicer-send`) gehört dazu nicht. |
 | **Benutzerverwaltung und Mandantenfähigkeit im Server** | Der Server ist ein Dienst hinter einem Reverse-Proxy bzw. im vertrauenswürdigen Netz. Nur einfache Token-Authentifizierung. |
-| **Modellieren und Mesh-Bearbeitung** über Platzieren/Skalieren/Drehen hinaus (Schneiden, Boolesche Operationen, Bemalen) | Großer Aufwand, für den Kernnutzen nicht nötig. Kandidat für später. |
+| **Modellieren und Mesh-Bearbeitung** über Platzieren/Skalieren/Drehen und das Bemalen von Farbe, Naht und Stützen hinaus (Schneiden, Boolesche Operationen) | Großer Aufwand, für den Kernnutzen nicht nötig. Das Bemalen ist gebaut, weil Mehrfarbdruck (G7) es braucht. |
 
 ## 4. Personas und User Stories
 
@@ -223,7 +229,7 @@ Zielwerte sind **Hypothesen** und werden nach den ersten Messungen angepasst.
 | Q13 | In welcher Dateiform nimmt der X1C fremden G-Code von der SD-Karte an (reine `.gcode`-Datei oder `.gcode.3mf`-Container), und welche Start-/Endsequenz braucht er mindestens (Aufheizen, Homing, Bettnivellierung)? Die Sequenz muss selbst erarbeitet oder aus eigenen Nutzerprofilen stammen, nicht aus AGPL-Quellen kopiert werden. | Engineering (Versuch am Gerät) | **Ja, für Phase 1** – Zeitbox: wenige Tage |
 | Q14 | Soll für die Hardware-Abnahme von Marlin/Klipper ein günstiger Zweitdrucker beschafft werden, oder reicht Verifikation durch die Community? | Projektinhaber | Nein |
 | Q2 | ~~Polygon-Operationen: vorhandenes Rust-Crate oder Eigenbau?~~ **Beantwortet:** Crate `i_overlay` auf festem 10-nm-Raster, kein Eigenbau. Begründung und Messwerte in `docs/decisions/0001-polygon-library.md`. | Engineering | Erledigt |
-| Q3 | ~~Lizenz endgültig: MIT/Apache-2.0 oder bewusst Copyleft?~~ **Beantwortet:** MIT oder Apache-2.0 (Doppellizenz). Clean-Room-Regeln stehen in `CONTRIBUTING.md`. | Projektinhaber | Erledigt |
+| Q3 | ~~Lizenz endgültig: MIT/Apache-2.0 oder bewusst Copyleft?~~ **Beantwortet:** zuerst MIT oder Apache-2.0, seit 2026-12-12 AGPL-3.0-or-later ([Entscheidung 0003](docs/decisions/0003-license-agpl.md)). Die Clean-Room-Regel entfällt; die Herkunftsregeln stehen in `CONTRIBUTING.md`. | Projektinhaber | Erledigt |
 | Q4 | Was ist an Bambu-Druckern ohne das proprietäre Netzwerk-Plugin möglich (LAN-Modus), und wie stabil ist das angesichts der Firmware- und Autorisierungsänderungen des Herstellers? | Engineering (Recherche) | Ja, für Phase 4 |
 | Q5 | UI-Technik bestätigen: Reicht egui für eine Oberfläche mit sehr vielen Einstellungen, und ist die 3D-Leistung im Browser (WebGPU/WebGL-Fallback) ausreichend? | Engineering | Ja, für Phase 2 – Prototyp |
 | Q6 | Dürfen die mit Orca ausgelieferten Druckerprofile übernommen werden, oder nur der Import von Nutzerprofilen? | Recht/Lizenz | Nein (betrifft R27) |
@@ -251,7 +257,7 @@ Zielwerte sind **Hypothesen** und werden nach den ersten Messungen angepasst.
 
 - **Umfang für eine Person (größtes Risiko).** Der Gesamtumfang entspricht einem mehrjährigen Vorhaben. Gegenmaßnahme: Jede Phase liefert für sich Nutzen; nach Phase 1 existiert ein eigenständig brauchbares Produkt (Slicing-API/CLI). Phase 4 und 5 sind die ersten Streichkandidaten.
 - **Geometrische Robustheit.** Reale Modelle sind fehlerhaft; die meisten Slicer-Fehler entstehen hier. Gegenmaßnahme: Testkorpus und Fuzzing ab Phase 0.
-- **Clean-Room-Disziplin.** Wer zum Nachschlagen in AGPL-Quelltext schaut, gefährdet die Lizenzwahl. Gegenmaßnahme: Regel in den Beitragsrichtlinien, Quellenangaben für Algorithmen.
+- **Herkunft und Lizenzverträglichkeit.** Übernommener Code aus einer nicht verträglichen Lizenz (GPL-2.0-only, ohne Lizenz, proprietär) oder ohne Herkunftsangabe gefährdet die AGPL-Lizenzierung. Gegenmaßnahme: Quelle und Commit im Dateikopf, Eintrag in der Herkunftstabelle von `CONTRIBUTING.md`, Prüfung im Review.
 - **Bambu als bewegliches Ziel.** Der Hersteller kann Schnittstellen jederzeit ändern (Q4). Weil der X1C die einzige Referenzhardware ist, trifft das bereits das MVP: Die Abnahme von Phase 1 hängt daran, dass der Drucker fremden G-Code von der SD-Karte annimmt (Q13).
 - **Marlin/Klipper ohne Hardware-Abnahme.** Die generischen Flavors können Fehler enthalten, die erst an einem echten Gerät auffallen. Gegenmaßnahme: klare Kennzeichnung im Release, Prüfung durch Community-Tester oder Zweitdrucker (Q14).
 - **Scope Creep.** Regel: Jede Ergänzung zu P0 braucht eine Streichung in P0 oder wandert nach P1. Ideen landen im Parkplatz unten.

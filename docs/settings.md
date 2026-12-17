@@ -30,6 +30,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `extruder_offsets` |  |  | positions like `0x0,0x25`, one per extruder, empty for none | Where the nozzle of each extruder sits, as `XxY` in mm and joined by commas, such as `0x0,0x25`; it is taken from the coordinates of the moves with that extruder. Empty for none. |
 | `filament_diameter` | 1.75 | mm | 1 to 3.5 | Filament diameter. |
 | `filament_density` | 1.24 | g/cm³ | 0.1 to 20 | Filament density in g/cm³, used for the weight estimate. |
+| `filament_densities` |  | g/cm³ | numbers from 0.1 to 20 like `1.24,1.27`, one per extruder, empty for none | Filament density in g/cm³ per extruder, separated by commas, in place of `filament_density`; empty prints all with that one. |
 | `flow_ratio` | 1 |  | 0.5 to 2 | Multiplier on the extruded amount. |
 | `nozzle_temp` | 210 | °C | 0 to 500 | Nozzle temperature after the first layer. |
 | `nozzle_temp_first_layer` | 215 | °C | 0 to 500 | Nozzle temperature on the first layer. |
@@ -187,7 +188,25 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `prime_tower_y` | 190 | mm | 0 to 2000 * | Y of the centre of the prime tower on the bed. |
 | `prime_volume` | 45 | mm³ | 0 to 1000 | Where the tool change G-code purges by itself, as the printers that flush into a chute do (it then uses `flush_length`): how much every tool change primes into the tower, in mm³. The purge volumes (`flush_volumes`) go to that G-code alone there. |
 | `flush_into_support` | false |  | `true`, `false` | After a change of filament, print the support still to come on the layer first, with the new filament, and flush that much less. Only with a printer that flushes into its chute, and only support without a filament of its own. |
+| `flush_into_infill` | false |  | `true`, `false` | After a change of filament, print sparse infill of the layer first, with the new filament, and flush that much less. |
+| `flush_into_objects` | false |  | `true`, `false` | The object soaks up changes of filament as a whole, walls and all: its colours are those the changes leave it. |
+| `single_extruder_multi_material` | true |  | `true`, `false` | The printer has one nozzle that all filaments go through (AMS, MMU); off for printers with a nozzle per extruder. |
+| `ooze_prevention` | false |  | `true`, `false` | Keeps the extruders that are not printing from oozing: each one cools by `standby_temperature_delta` when it is put away, is heated again before it prints, and is switched off after its last use. Only for printers with a nozzle per extruder (`single_extruder_multi_material` off); it does nothing otherwise. |
+| `standby_temperature_delta` | -5 | °C | -500 to 500 | How much warmer an extruder that waits is than while it prints, in °C: negative to cool it, 0 to leave it until its last use. |
+| `mmu_segmented_region_max_width` | 0 | mm | 0 to 100 | How far the colour painted on a side reaches into the model, in mm; 0 for as deep as the walls (`wall_loops` × `line_width`). Orca's key of the same name, whose 0 means up to the middle of the model. |
+| `mmu_segmented_region_interlocking_depth` | 0 | mm | 0 to 100 | On every other layer, starting with the first, painted colours reach this deep instead, in mm, so that the colours interlock; 0 turns it off. |
 | `prime_tower_brim_width` | 0 | mm | 0 to 20 | Width of the brim around the foot of the prime tower, on its lowest layer, in mm; 0 prints none. |
+| `prime_tower_wall` | rectangle |  | `rectangle`, `rib`, `cone` | The wall around the prime tower. |
+| `prime_tower_rib_width` | 8 | mm | 0.5 to 50 | Width of the ribs of a rib wall in mm, at most half the side of the tower. |
+| `prime_tower_extra_rib_length` | 0 | mm | -300 to 300 | How much longer than the diagonal the ribs of a rib wall are at the foot of the tower, in mm; they shorten towards its top. |
+| `prime_tower_fillet_wall` | true |  | `true`, `false` | Rounds the corners of a rib wall. |
+| `prime_tower_cone_angle` | 30 | ° | 0 to 90 | Opening angle of the cone of a cone wall in degrees. |
+| `prime_tower_rotation_angle` | 0 | ° | -360 to 360 | Turns the prime tower about its centre, in degrees counter-clockwise. |
+| `prime_tower_extruder` | 0 |  | 0 to 16 | The extruder that prints the wall of the prime tower, from 1; it takes part in every layer of the tower. 0 leaves the wall to the extruders that change there. |
+| `toolchange_ordering` | default |  | `default`, `cyclic` | In which order the extruders of a layer print. |
+| `toolchange_cyclic_order` |  |  | extruders like `3,1,2`, empty for none | The sequence of the cyclic order, extruders from 1 like `3,1,2`; those not named follow in ascending order. |
+| `toolchange_cyclic_first_layer` | false |  | `true`, `false` | The cyclic order holds on the first layer too. |
+| `first_layer_print_sequence` |  |  | extruders like `3,1,2`, empty for none | The sequence of the first layer, extruders from 1 like `2,1`; empty leaves it to the order of the other layers. |
 | `flush_volumes` |  | mm³ | `extruder_count`² numbers of at least 0 in mm³, empty for none | How much a tool change purges into the prime tower, in mm³ of filament, for every pair of extruders: `extruder_count` × `extruder_count` numbers separated by commas, row by row, row i being the change from extruder i (counted from 0) and column j the change to extruder j, such as `0,50,200,0` for two extruders; a `;` may end a row (`0,50;200,0`). The diagonal is ignored. With one extruder any square table is accepted and not used. Empty: every tool change shares the solid tower layer with the other changes of its layer. |
 | `flush_multiplier` | 1 |  | 0 to 10 | Factor on every value of `flush_volumes`, also on the volumes that `flush_from_colours` derives. |
 | `flush_from_colours` | false |  | `true`, `false` | Whether, while `flush_volumes` is empty and there is more than one extruder, the purge volumes are derived from `filament_colours`, which then needs a colour for every extruder. A change from colour A to colour B purges 50 + 500 × max(0, L(B) − L(A)) + 100 × D mm³ (times `flush_multiplier`), where L is the lightness of a colour from 0 (black) to 1 (white), the square root of 0.2126 r² + 0.7152 g² + 0.0722 b² with r, g, b from 0 to 1, and D the distance of the two colours from 0 (same) to 1 (black and white), the square root of the mean of the squared differences of r, g and b. So black to white purges 650 mm³, white to black 150 and a change between equal colours 50: a dark colour shows through a light one. Own rule of thumb, not measured. |

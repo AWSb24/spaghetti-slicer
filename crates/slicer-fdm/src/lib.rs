@@ -20,11 +20,13 @@ mod seam_paint;
 mod sequential;
 mod stacks;
 mod support_volumes;
+mod tool_order;
+mod tower_wall;
 mod tree;
 mod vase;
 
 pub use arrange::{Spot, arrange_footprints, arrange_outlines, arranges_outlines};
-pub use flush::soaked_up;
+pub use flush::{Soak, soaked_up};
 pub use negatives::MAX_NEGATIVES;
 pub use objects::{
     HeightRange, MAX_MODIFIERS, MODIFIER_EXTRUDER, MODIFIER_SETTINGS, Modifier, OBJECT_SETTINGS,
@@ -49,10 +51,11 @@ use slicer_core::slice::{slice_mesh, slice_mesh_counting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
     BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
-    SupportPattern, SupportStyle, WallGenerator, WallOrder,
+    SupportPattern, SupportStyle, TowerWall, WallGenerator, WallOrder,
 };
 
 use seam_paint::{NO_MARKS, SeamMarks};
+use tool_order::ToolOrder;
 
 /// Difference in Y below which two points count as equally far back when
 /// placing the seam, in millimetres.
@@ -1582,7 +1585,12 @@ fn generate_together(
         // colours per triangle) goes to the one with most of its surface;
         // the others take the walls and shells under their triangles.
         let depths = painted::Depths {
-            side: f64::from(settings.wall_loops) * settings.line_width,
+            side: if settings.mmu_segmented_region_max_width > 0.0 {
+                settings.mmu_segmented_region_max_width
+            } else {
+                f64::from(settings.wall_loops) * settings.line_width
+            },
+            interlocking: settings.mmu_segmented_region_interlocking_depth,
             top: f64::from(settings.top_layer_count().max(1)) * settings.layer_height,
             bottom: f64::from(settings.bottom_layer_count().max(1)) * settings.layer_height,
         };
@@ -1829,17 +1837,37 @@ fn generate_together(
     };
     let raft_extruders = raft::extruders(raft_settings, raft_tools, raft_count);
     // The extruder that finished a layer starts the next one; the others
-    // follow by the least purge (see `printing_order`).
+    // follow by the least purge, or as the settings ask (see [`ToolOrder`]).
     let flush = settings.flush_matrix().unwrap_or_default();
     let mut tool = extruder;
     let mut orders: Vec<Vec<u32>> = Vec::new();
     let listed = geometry
         .iter()
         .map(|(groups, _, _)| groups.iter().map(|(e, _)| *e).collect::<Vec<u32>>());
-    for order in raft_extruders.into_iter().chain(listed) {
-        let order = printing_order(order, tool, &flush);
+    let sequence = ToolOrder::new(settings);
+    let listed: Vec<Vec<u32>> = raft_extruders.into_iter().chain(listed).collect();
+    for (index, order) in listed.iter().enumerate() {
+        let order = sequence.order(index, order.clone(), tool, &flush);
         tool = order.last().copied().unwrap_or(tool);
         orders.push(order);
+    }
+    // The extruder named for the prime tower prints its wall on every layer
+    // of the tower, so it takes part in all of them.
+    if let Some(wall) = tower_extruder(settings)
+        && let Some(last) = last_change(&orders)
+    {
+        let mut tool = extruder;
+        for (index, (order, listed)) in orders.iter_mut().zip(&listed).enumerate() {
+            let mut used = listed.clone();
+            if (raft_count..=last).contains(&index) && !used.contains(&wall) {
+                used.push(wall);
+                if let Some((groups, _, _)) = geometry.get_mut(index - raft_count) {
+                    groups.push((wall, Vec::new()));
+                }
+            }
+            *order = sequence.order(index, used, tool, &flush);
+            tool = order.last().copied().unwrap_or(tool);
+        }
     }
     // The prime tower stands on the raft, or goes down through it to the
     // bed where the raft changes tools itself.
@@ -1861,7 +1889,7 @@ fn generate_together(
     // The raft goes under everything the first layer prints.
     let mut first: Vec<&Shapes> = vec![&slices[0]];
     first.extend(supports.first().map(|(area, _)| area));
-    first.extend(tower.as_ref().map(|tower| &tower.footprint));
+    first.extend(tower.as_ref().map(|tower| &tower.base));
     let raft_footprint = match raft_settings.raft_layers {
         0 => Shapes::new(),
         _ => raft::footprint(&first, raft_settings),
@@ -1870,7 +1898,7 @@ fn generate_together(
     // around the objects and their supports, unless it would run over the
     // tower. On a raft the raft's lowest layer prints the skirt around it
     // instead of the model's first layer.
-    let tower_area = (tower.as_ref().map(|tower| &tower.footprint))
+    let tower_area = (tower.as_ref().map(|tower| &tower.base))
         .or(Some(&shared.tower).filter(|area| !area.is_empty()));
     let skirt_base = if !raft_footprint.is_empty() {
         Some((&raft_footprint, None, skirt.around.clone()))
@@ -1910,7 +1938,7 @@ fn generate_together(
         let overlap = slices
             .iter()
             .take(tower.layers.saturating_sub(raft_count))
-            .any(|slice| !polygon::intersection(slice, &tower.footprint).is_empty());
+            .any(|slice| !polygon::intersection(slice, &tower.base).is_empty());
         tower.report(overlap, settings, diagnostics);
     }
     // Every layer is counted twice: once in order, once for the travels.
@@ -2003,17 +2031,48 @@ fn generate_together(
         return Err(FdmError::Cancelled);
     }
     assign_objects(&mut layers, objects, placement, shift, &cut_heights);
-    // Support soaks up what a printer would otherwise flush into its chute.
-    if settings.flush_into_support
-        && settings.extruder_count > 1
-        && settings.toolchange_gcode.contains("flush_length")
-    {
+    // Support, sparse infill or whole objects soak up what a change would
+    // otherwise flush: into the chute, or on the tower.
+    let chute = settings.toolchange_gcode.contains("flush_length");
+    let flushes = std::iter::once(plate_settings)
+        .chain(&object_settings)
+        .any(|s| s.flush_into_support || s.flush_into_infill || s.flush_into_objects);
+    if flushes && settings.extruder_count > 1 {
         let matrix = settings.flush_matrix().unwrap_or_default();
-        flush::into_support(&mut layers, settings, |from, to| {
-            (matrix.get(from as usize))
-                .and_then(|row| row.get(to as usize))
-                .map_or(0.0, |volume| volume * settings.flush_multiplier)
-        });
+        let multiplier = if chute {
+            settings.flush_multiplier
+        } else {
+            1.0
+        };
+        let soaked = flush::into_parts(
+            &mut layers,
+            settings,
+            |path| {
+                let own = settings_of(&object_settings, path, plate_settings);
+                Soak {
+                    support: own.flush_into_support,
+                    infill: own.flush_into_infill,
+                    object: own.flush_into_objects,
+                }
+            },
+            |from, to| {
+                (matrix.get(from as usize))
+                    .and_then(|row| row.get(to as usize))
+                    .map_or(0.0, |volume| volume * multiplier)
+            },
+        );
+        if let Some(tower) = tower.as_ref().filter(|_| !chute) {
+            for of_layer in soaked.chunk_by(|a, b| a.layer == b.layer) {
+                let Some(index) = of_layer.first().map(|s| s.layer) else {
+                    continue;
+                };
+                let soaked: Vec<(u32, f64)> =
+                    of_layer.iter().map(|s| (s.extruder, s.volume)).collect();
+                if let Some(layer) = layers.get_mut(index) {
+                    tower.reflow(raft_count + index, &soaked, settings, &mut layer.paths);
+                }
+            }
+        }
     }
     // Every wall is split with the overhang speeds of its object and the
     // height range of its layer.
@@ -2463,11 +2522,29 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>, marks: &S
 /// purges of the layer needs ([`purge_fill`]).
 // ponytail: a layer without tool changes stays solid.
 struct PrimeTower {
-    /// The square on the bed.
+    /// The square on the bed, before it is turned: what the fill and the
+    /// purges lie in.
     footprint: Shapes,
+    /// The wall of every layer before it is turned, where it is not the
+    /// square itself.
+    walls: Vec<Shapes>,
+    /// What the foot of the tower covers on the bed.
+    base: Shapes,
+    /// The centre the tower is turned about, and by how many degrees.
+    centre: Point,
+    angle: f64,
+    /// Whether ribs, cone or rotation were left out to stay on the bed.
+    plain: bool,
     /// For every layer of the tower, the extruders that print a share of
     /// it, in printing order. The first one also prints the outline.
     shares: Vec<Vec<u32>>,
+    /// For every layer of the tower, the extruder that prints its wall and
+    /// brim: the first of its shares, or the one named for the tower.
+    drawers: Vec<Option<u32>>,
+    /// The purges of every layer with tool changes, one per share, and the
+    /// volume a millimetre of line holds there.
+    volumes: Vec<Vec<f64>>,
+    sections: Vec<f64>,
     /// With `flush_volumes`, for every layer with tool changes: the line
     /// each share prints, in the order of `shares`. `None` for a layer
     /// whose solid fill the shares split line by line.
@@ -2531,6 +2608,8 @@ impl PrimeTower {
         };
         let mut tool = orders.iter().flatten().next().copied()?;
         let mut shares = Vec::new();
+        let mut drawers = Vec::new();
+        let wall = tower_extruder(settings);
         let mut volumes = Vec::new();
         let mut layers = 0;
         for (index, order) in orders.iter().enumerate() {
@@ -2548,20 +2627,26 @@ impl PrimeTower {
                     });
                 }
             }
+            let named = wall.filter(|wall| order.contains(wall));
             if changed.is_empty() {
-                shares.push(order.first().copied().into_iter().collect());
+                shares.push(named.or(order.first().copied()).into_iter().collect());
             } else {
                 layers = index + 1;
                 shares.push(changed);
             }
+            drawers.push(named.or_else(|| shares.last().and_then(|s| s.first().copied())));
             volumes.push(volume);
         }
         if layers == 0 {
             return None;
         }
         shares.truncate(layers);
+        drawers.truncate(layers);
         for below in shares.iter_mut().take(start) {
             below.clear();
+        }
+        for below in drawers.iter_mut().take(start) {
+            *below = None;
         }
         let half = settings.prime_tower_width / 2.0;
         let (x, y) = (settings.prime_tower_x, settings.prime_tower_y);
@@ -2574,6 +2659,7 @@ impl PrimeTower {
         let footprint = vec![vec![square]];
         let width = settings.line_width;
         let mut purges = vec![None; layers];
+        let mut sections = vec![0.0; layers];
         let mut short: Option<Shortfall> = None;
         if !matrix.is_empty() || flushes_itself {
             for (index, volume) in volumes.iter().enumerate().take(layers) {
@@ -2582,8 +2668,12 @@ impl PrimeTower {
                 }
                 let height = heights.get(index).copied().unwrap_or(settings.layer_height);
                 let section = width * height * flow_ratio;
-                let (lines, held) = purge_fill(&footprint, width, section, index, volume);
+                // The wall counts towards the purge of the change that
+                // prints it.
+                let outlined = drawers[index] == shares[index].first().copied();
+                let (lines, held) = purge_fill(&footprint, width, section, index, volume, outlined);
                 purges[index] = Some(lines);
+                sections[index] = section;
                 let wanted: f64 = volume.iter().sum();
                 if let Some(held) = held {
                     // The fill needed, plus the outline and the gap to it.
@@ -2601,18 +2691,46 @@ impl PrimeTower {
                 }
             }
         }
+        let centre = [x, y];
+        let mut angle = settings.prime_tower_rotation_angle;
+        let mut walls = tower_walls(settings, centre, heights, layers);
+        let turned_shapes = |shapes: &Shapes, angle: f64| -> Shapes {
+            let mut shapes = shapes.clone();
+            for point in shapes.iter_mut().flatten().flatten() {
+                *point = tower_wall::turned(*point, centre, angle);
+            }
+            shapes
+        };
+        // What the foot covers, and how far that stays from the edges of
+        // the bed.
+        let foot = |walls: &[Shapes], angle: f64| {
+            let base = turned_shapes(walls.get(start).unwrap_or(&footprint), angle);
+            let room = (base.iter().flatten().flatten())
+                .flat_map(|&[px, py]| [px, settings.bed_size_x - px, py, settings.bed_size_y - py])
+                .fold(f64::INFINITY, f64::min);
+            (base, room)
+        };
+        let (mut base, mut room) = foot(&walls, angle);
+        // The settings keep the square on the bed, not what reaches past it.
+        let plain = room < -1e-9 && (!walls.is_empty() || angle != 0.0);
+        if plain {
+            angle = 0.0;
+            walls.clear();
+            (base, room) = foot(&walls, angle);
+        }
         // The brim ends at the edge of the bed.
-        let brim = [
-            x - half,
-            settings.bed_size_x - x - half,
-            y - half,
-            settings.bed_size_y - y - half,
-        ]
-        .into_iter()
-        .fold(settings.prime_tower_brim_width, f64::min);
+        let brim = room.min(settings.prime_tower_brim_width);
         Some(Self {
             footprint,
+            walls,
+            base,
+            centre,
+            angle,
+            plain,
             shares,
+            drawers,
+            volumes,
+            sections,
             purges,
             short,
             layers,
@@ -2625,6 +2743,12 @@ impl PrimeTower {
     /// Warns where the tower stands on the model (`overlap`) and where its
     /// purges do not fit.
     fn report(&self, overlap: bool, settings: &Settings, diagnostics: &mut Diagnostics) {
+        if self.plain {
+            diagnostics.push(Diagnostic::warning(
+                "slicing.prime_tower_off_bed",
+                "the wall or the rotation of the prime tower would reach off the bed; it is printed as a plain square. Move it further from the edge",
+            ));
+        }
         if overlap {
             diagnostics.push(
                 Diagnostic::warning(
@@ -2660,23 +2784,86 @@ impl PrimeTower {
         (self.start..self.layers).contains(&index)
     }
 
+    /// Lays the purges of layer `index` again among its `paths`, each less
+    /// by what `soaked` says other paths took after the change to that
+    /// extruder; at least `prime_volume` of a purge stays on the tower.
+    fn reflow(&self, index: usize, soaked: &[(u32, f64)], settings: &Settings, paths: &mut [Path]) {
+        let (Some(Some(_)), Some(shares)) = (self.purges.get(index), self.shares.get(index)) else {
+            return;
+        };
+        let mut volumes = self.volumes.get(index).cloned().unwrap_or_default();
+        for &(extruder, taken) in soaked {
+            let share = shares.iter().position(|&e| e == extruder);
+            if let Some(volume) = share.and_then(|share| volumes.get_mut(share)) {
+                *volume = (*volume - taken).max(volume.min(settings.prime_volume));
+            }
+        }
+        let outlined = self.drawers.get(index) == Some(&shares.first().copied());
+        let section = self.sections.get(index).copied().unwrap_or_default();
+        let (lines, _) = purge_fill(
+            &self.footprint,
+            self.width,
+            section,
+            index,
+            &volumes,
+            outlined,
+        );
+        for (&extruder, mut line) in shares.iter().zip(lines) {
+            let purge = paths
+                .iter_mut()
+                .find(|p| p.kind == PathKind::PrimeTower && !p.closed && p.extruder == extruder);
+            if let Some(path) = purge.filter(|_| line.len() > 1) {
+                for point in &mut line {
+                    *point = tower_wall::turned(*point, self.centre, self.angle);
+                }
+                path.points = line;
+                path.travel.clear();
+                path.travel_inside = false;
+            }
+        }
+    }
+
     /// Appends the share of the tower that `extruder` prints on layer
     /// `index`, if any: its stretch of the purge zig-zag, or every n-th
     /// line of a solid fill when n extruders share the layer.
     fn push(&self, index: usize, extruder: u32, position: &mut Point, paths: &mut Vec<Path>) {
+        let shares = self.shares.get(index);
+        if !shares.is_some_and(|shares| shares.contains(&extruder))
+            && self.drawers.get(index) != Some(&Some(extruder))
+        {
+            return;
+        }
+        // Laid out straight and turned afterwards.
+        let from = paths.len();
+        *position = tower_wall::turned(*position, self.centre, -self.angle);
+        self.push_straight(index, extruder, position, paths);
+        for point in paths[from..].iter_mut().flat_map(|path| &mut path.points) {
+            *point = tower_wall::turned(*point, self.centre, self.angle);
+        }
+        *position = tower_wall::turned(*position, self.centre, self.angle);
+    }
+
+    /// [`PrimeTower::push`] for a tower that is not turned.
+    fn push_straight(
+        &self,
+        index: usize,
+        extruder: u32,
+        position: &mut Point,
+        paths: &mut Vec<Path>,
+    ) {
+        let wall = self.walls.get(index).unwrap_or(&self.footprint);
         let Some(shares) = self.shares.get(index) else {
             return;
         };
-        let Some(share) = shares.iter().position(|&e| e == extruder) else {
-            return;
-        };
+        let share = shares.iter().position(|&e| e == extruder);
+        let draws = self.drawers.get(index) == Some(&Some(extruder));
         let width = self.width;
         // The brim goes down first, from the outside in.
-        if share == 0 && index == self.start {
+        if draws && index == self.start {
             for ring in (1..=self.brim).rev() {
                 let out = (f64::from(ring) - 0.5) * width;
                 push_loops(
-                    contours(&polygon::offset(&self.footprint, out)),
+                    contours(&polygon::offset(wall, out)),
                     PathKind::PrimeTower,
                     width,
                     SeamPosition::Nearest,
@@ -2686,8 +2873,8 @@ impl PrimeTower {
                 );
             }
         }
-        if share == 0 {
-            let outline = contours(&polygon::offset(&self.footprint, -0.5 * width));
+        if draws {
+            let outline = contours(&polygon::offset(wall, -0.5 * width));
             let kind = PathKind::PrimeTower;
             push_loops(
                 outline,
@@ -2699,6 +2886,9 @@ impl PrimeTower {
                 paths,
             );
         }
+        let Some(share) = share else {
+            return;
+        };
         if let Some(Some(lines)) = self.purges.get(index) {
             let line = lines.get(share).cloned().unwrap_or_default();
             push_lines(vec![line], PathKind::PrimeTower, 0.0, position, paths);
@@ -2722,6 +2912,61 @@ impl PrimeTower {
     }
 }
 
+/// The extruder that `prime_tower_extruder` names to print the wall of the
+/// prime tower, counted from 0; `None` without a tower or for a number the
+/// printer does not have.
+fn tower_extruder(settings: &Settings) -> Option<u32> {
+    let number = settings.prime_tower_extruder;
+    let tower = settings.extruder_count > 1 && settings.prime_tower_width > 0.0;
+    (tower && number > 0 && number <= settings.extruder_count).then(|| number - 1)
+}
+
+/// The last layer of `orders` with a tool change.
+fn last_change(orders: &[Vec<u32>]) -> Option<usize> {
+    let mut tool = orders.iter().flatten().next().copied()?;
+    let mut last = None;
+    for (index, order) in orders.iter().enumerate() {
+        for &e in order {
+            if std::mem::replace(&mut tool, e) != e {
+                last = Some(index);
+            }
+        }
+    }
+    last
+}
+
+/// The walls of the layers of a prime tower about `centre`, before it is
+/// turned; none where the wall is the square itself.
+fn tower_walls(settings: &Settings, centre: Point, heights: &[f64], layers: usize) -> Vec<Shapes> {
+    if settings.prime_tower_wall == TowerWall::Rectangle {
+        return Vec::new();
+    }
+    let layer_height = |i| heights.get(i).copied().unwrap_or(settings.layer_height);
+    let height: f64 = (0..layers).map(layer_height).sum();
+    let side = settings.prime_tower_width;
+    let rib = tower_wall::RibWall {
+        rib_width: settings.prime_tower_rib_width,
+        extra_rib_length: settings.prime_tower_extra_rib_length,
+        fillet: settings.prime_tower_fillet_wall,
+    };
+    let mut z = 0.0;
+    (0..layers)
+        .map(|index| {
+            z += layer_height(index);
+            match settings.prime_tower_wall {
+                TowerWall::Cone => tower_wall::cone_outline(
+                    centre,
+                    side,
+                    z,
+                    height,
+                    settings.prime_tower_cone_angle,
+                ),
+                _ => tower_wall::rib_outline(centre, side, z, height, &rib),
+            }
+        })
+        .collect()
+}
+
 /// The lines of a layer of the prime tower for purges of `volumes` mm³, one
 /// per tool change of the layer in printing order, where a millimetre of
 /// line holds `section` mm³: one zig-zag through the square inside the
@@ -2736,6 +2981,7 @@ fn purge_fill(
     section: f64,
     index: usize,
     volumes: &[f64],
+    outlined: bool,
 ) -> (Vec<Vec<Point>>, Option<f64>) {
     let direction = if index.is_multiple_of(2) {
         HatchDirection::Diagonal45
@@ -2760,7 +3006,7 @@ fn purge_fill(
         })
         .sum();
     let mut wanted: Vec<f64> = volumes.iter().map(|v| v / section).collect();
-    if let Some(first) = wanted.first_mut() {
+    if let Some(first) = wanted.first_mut().filter(|_| outlined) {
         *first = (*first - outline).max(0.0);
     }
     let solid = zigzag(width);
@@ -4102,38 +4348,6 @@ fn retraction_travel(settings: &Settings) -> f64 {
     settings.travel_speed
         * settings.retraction_length
         * (1.0 / settings.retraction_speed + 1.0 / deretraction_speed)
-}
-
-/// The extruders `order` of a layer (ascending) in printing order after
-/// `tool`, the extruder in use: `tool` first if the layer uses it, then
-/// each time the extruder the least purge changes to (`flush`, see
-/// `Settings::flush_matrix`; the lower one on a tie, so with equal or no
-/// purge volumes the others follow in ascending order).
-// ponytail: greedy, one change at a time; with many extruders a whole
-// order with less purge may exist.
-fn printing_order(mut order: Vec<u32>, tool: u32, flush: &[Vec<f64>]) -> Vec<u32> {
-    let purge = |from: u32, to: u32| {
-        let row = flush.get(from as usize);
-        row.and_then(|row| row.get(to as usize))
-            .copied()
-            .unwrap_or(0.0)
-    };
-    let mut out = Vec::with_capacity(order.len());
-    let mut at = tool;
-    if let Some(i) = order.iter().position(|&e| e == tool) {
-        out.push(order.remove(i));
-    }
-    while !order.is_empty() {
-        let mut next = 0;
-        for (i, &e) in order.iter().enumerate() {
-            if purge(at, e) < purge(at, order[next]) {
-                next = i;
-            }
-        }
-        at = order.remove(next);
-        out.push(at);
-    }
-    out
 }
 
 /// Whether at most a tenth of `shape` lies outside `area`.
@@ -6887,9 +7101,11 @@ fn push_centred(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
+    use super::tool_order::by_least_purge as printing_order;
     use super::*;
     use slicer_core::{SeamPaint, SupportPaint};
     use slicer_profiles::SurfacePattern;
+    use slicer_profiles::ToolchangeOrdering;
 
     fn extruded_length(layer: &Layer, kind: PathKind) -> f64 {
         layer
@@ -9144,6 +9360,173 @@ mod tests {
         let with = edge(&settings);
         settings.prime_tower_brim_width = 0.0;
         assert_eq!(with, edge(&settings));
+    }
+
+    #[test]
+    fn the_prime_tower_can_have_ribs_a_cone_and_be_turned() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 20.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        let mesh = two_cubes(10.0, 2.0);
+        // How far the tower reaches from its centre on a layer, along X
+        // and Y.
+        let reach = |settings: &Settings, layer: usize| {
+            let toolpaths = generate(&mesh, settings).unwrap();
+            (toolpaths.layers[layer].paths.iter())
+                .filter(|p| p.kind == PathKind::PrimeTower)
+                .flat_map(|p| &p.points)
+                .fold([0.0_f64; 2], |most, p| {
+                    [0, 1].map(|axis| most[axis].max((p[axis] - 150.0).abs()))
+                })
+        };
+        let square = reach(&settings, 0);
+        assert!(square[0] < 10.0 && square[1] < 10.0, "{square:?}");
+
+        settings.prime_tower_wall = TowerWall::Rib;
+        let rib = reach(&settings, 0);
+        assert!(rib[0] > 11.0 && rib[1] > 11.0, "{rib:?}");
+
+        // Longer ribs are longest at the foot.
+        settings.prime_tower_extra_rib_length = 10.0;
+        let layers = generate(&mesh, &settings).unwrap().layers.len();
+        assert!(reach(&settings, 0)[0] > reach(&settings, layers - 1)[0] + 2.0);
+
+        settings.prime_tower_wall = TowerWall::Cone;
+        settings.prime_tower_cone_angle = 90.0;
+        let cone = reach(&settings, 0);
+        assert!(cone[0] < 10.0, "{cone:?}");
+
+        // Turned by 45 degrees the corners point along the axes.
+        settings.prime_tower_wall = TowerWall::Rectangle;
+        settings.prime_tower_rotation_angle = 45.0;
+        let turned = reach(&settings, 0);
+        assert!(turned[0] > 13.0 && turned[1] > 13.0, "{turned:?}");
+    }
+
+    #[test]
+    fn a_prime_tower_at_the_edge_of_the_bed_keeps_to_it() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 20.0;
+        settings.prime_tower_x = 10.0;
+        settings.prime_tower_y = 150.0;
+        settings.prime_tower_wall = TowerWall::Rib;
+        let mesh = two_cubes(10.0, 2.0);
+        let mut diagnostics = Diagnostics::new();
+        let toolpaths = generate_reporting(&mesh, &settings, &mut diagnostics).unwrap();
+        assert!(
+            (diagnostics.as_slice().iter()).any(|d| d.code == "slicing.prime_tower_off_bed"),
+            "{diagnostics:?}"
+        );
+        for path in toolpaths.layers.iter().flat_map(|layer| &layer.paths) {
+            assert!(path.points.iter().all(|p| p[0] >= 0.0));
+        }
+    }
+
+    #[test]
+    fn an_extruder_of_its_own_can_print_the_wall_of_the_prime_tower() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 3;
+        settings.prime_tower_width = 20.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        let mesh = two_cubes(10.0, 1.0);
+        let plain = generate(&mesh, &settings).unwrap();
+        // A number the printer does not have is ignored.
+        settings.prime_tower_extruder = 4;
+        assert_eq!(generate(&mesh, &settings).unwrap(), plain);
+        // The third extruder prints no part of the model, only the wall.
+        settings.prime_tower_extruder = 3;
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        assert_eq!(toolpaths.layers.len(), plain.layers.len());
+        for layer in &toolpaths.layers {
+            let third: Vec<&Path> = (layer.paths.iter()).filter(|p| p.extruder == 2).collect();
+            assert!(!third.is_empty(), "{}", layer.z);
+            assert!(third.iter().all(|p| p.kind == PathKind::PrimeTower));
+            // The wall itself, once, and by no other extruder.
+            assert!(third.iter().any(|p| p.closed));
+            assert!(
+                !(layer.paths.iter())
+                    .any(|p| p.extruder != 2 && p.kind == PathKind::PrimeTower && p.closed)
+            );
+        }
+    }
+
+    #[test]
+    fn what_the_infill_takes_need_not_go_into_the_tower() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 40.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        settings.prime_volume = 5.0;
+        settings.flush_volumes = "0,60,60,0".to_owned();
+        let mesh = two_cubes(10.0, 4.0);
+        let plain = generate(&mesh, &settings).unwrap();
+        let of = settings.clone();
+        let tower = |toolpaths: &Toolpaths| tower_volumes(toolpaths, &of).iter().sum::<f64>();
+        // What the sparse infill of the first extruder prints after a
+        // change to the second.
+        let moved = |toolpaths: &Toolpaths| {
+            (toolpaths.layers.iter().flat_map(|l| &l.paths))
+                .filter(|p| p.kind == PathKind::SparseInfill && p.extruder == 1)
+                .filter(|p| p.points.iter().all(|q| q[0] < 118.0))
+                .count()
+        };
+        assert_eq!(moved(&plain), 0);
+
+        settings.flush_into_infill = true;
+        let flushed = generate(&mesh, &settings).unwrap();
+        assert!(moved(&flushed) > 0);
+        // The little infill of these cubes takes a few mm³ per change.
+        assert!(
+            tower(&flushed) < tower(&plain) - 10.0,
+            "{} {}",
+            tower(&flushed),
+            tower(&plain)
+        );
+        // Every path is still printed once.
+        let count = |t: &Toolpaths, kind| {
+            (t.layers.iter().flat_map(|l| &l.paths))
+                .filter(|p| p.kind == kind)
+                .count()
+        };
+        for kind in [PathKind::SparseInfill, PathKind::OuterWall] {
+            assert_eq!(count(&plain, kind), count(&flushed, kind), "{kind:?}");
+        }
+        // A printer that flushes into its chute only primes on the tower.
+        settings.toolchange_gcode = "; {flush_length}".to_owned();
+        let chute = generate(&mesh, &settings).unwrap();
+        settings.flush_into_infill = false;
+        assert_eq!(tower(&chute), tower(&generate(&mesh, &settings).unwrap()));
+    }
+
+    #[test]
+    fn tool_changes_can_keep_a_cyclic_order() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        let mesh = two_cubes(10.0, 1.0);
+        // The extruder every layer starts with.
+        let starts = |settings: &Settings| -> Vec<u32> {
+            let toolpaths = generate(&mesh, settings).unwrap();
+            (toolpaths.layers.iter())
+                .filter_map(|layer| layer.paths.first().map(|p| p.extruder))
+                .collect()
+        };
+        // By default the extruder in the nozzle starts, so they alternate.
+        assert_eq!(starts(&settings)[..4], [0, 1, 0, 1]);
+        settings.toolchange_ordering = ToolchangeOrdering::Cyclic;
+        assert_eq!(starts(&settings)[1..4], [0, 0, 0]);
+        settings.toolchange_cyclic_order = "2,1".to_owned();
+        // The first layer keeps the default order unless asked.
+        assert_eq!(starts(&settings)[..4], [0, 1, 1, 1]);
+        settings.toolchange_cyclic_first_layer = true;
+        assert_eq!(starts(&settings)[..4], [1, 1, 1, 1]);
+        settings.toolchange_cyclic_first_layer = false;
+        settings.first_layer_print_sequence = "2,1".to_owned();
+        assert_eq!(starts(&settings)[0], 1);
     }
 
     #[test]

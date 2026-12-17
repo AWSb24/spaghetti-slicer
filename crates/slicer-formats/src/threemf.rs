@@ -28,11 +28,14 @@
 //! `paint_seam`, `paint_supports` and `paint_color` (PrusaSlicer:
 //! `custom_seam`, `custom_supports` and `mmu_segmentation`), each a code
 //! that splits the triangle into smaller ones with a state each
-//! ([`decode_painting`]). The whole triangle takes the state that covers
-//! most of it, reported as `model.paint_approximated` where others cover
-//! some of it; painting that cannot be read is reported as
-//! `model.paint_ignored`.
+//! ([`decode_painting`]). A triangle painted only in part is split as its
+//! code says, and its neighbours with it so that the mesh stays closed. Of
+//! its seam, support and colour codes only one splits it, the colour before
+//! the support; the others take the state that covers most of the triangle,
+//! reported as `model.paint_approximated`. Painting that cannot be read is
+//! reported as `model.paint_ignored`.
 
+use crate::paint_split;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::{Cursor, Read, Write};
@@ -326,6 +329,9 @@ pub(crate) struct Object {
     /// The extruder (from 1) every triangle is painted for, 0 for none, or
     /// empty if none is painted.
     colours: Vec<u32>,
+    /// The triangles painted only in part: index, kind of painting (see
+    /// [`Painting::split`]) and code.
+    partial: Vec<(usize, usize, String)>,
     /// The object's `pid` and `pindex`: the property of triangles that
     /// name none.
     pid: Option<u32>,
@@ -541,7 +547,8 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
         match event {
             Event::Eof => break,
             Event::End(element) if core && element.local_name().into_inner() == "object" => {
-                if let Some((id, object)) = current.take() {
+                if let Some((id, mut object)) = current.take() {
+                    split_partly_painted(&mut object);
                     part.objects.insert(id, object);
                 }
             }
@@ -727,6 +734,9 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
                                 object.colours.resize(at, 0);
                                 object.colours.push(found.colour);
                             }
+                            if let Some((kind, code)) = found.split {
+                                object.partial.push((at, kind, code));
+                            }
                             object.triangles.push(triangle);
                         }
                     }
@@ -755,8 +765,11 @@ struct Painting {
     /// The extruder painted, from 1; 0 for none.
     colour: u32,
     /// 1 if a code of another slicer paints the triangle with several
-    /// states, else 0.
+    /// states that are not all kept, else 0.
     approximated: usize,
+    /// The code the triangle is split by and its kind: 0 seam, 1 support,
+    /// 2 colour.
+    split: Option<(usize, String)>,
 }
 
 /// The painting of a `<triangle>`: its `seam` and `support` attributes in
@@ -807,15 +820,22 @@ fn paint(
             *unread.entry(local.to_string()).or_default() += 1;
             continue;
         };
-        found.approximated = found.approximated.max(usize::from(mixed));
-        let enforce_block = match state {
-            1 => SeamPaint::Enforce,
-            2 => SeamPaint::Block,
-            _ => SeamPaint::None,
-        };
+        if mixed {
+            // The triangle is split by one of its codes, the colour before
+            // the support before the seam; the others count as a whole.
+            match &found.split {
+                Some((other, _)) => {
+                    found.approximated = 1;
+                    if *other < kind {
+                        found.split = Some((kind, value.to_owned()));
+                    }
+                }
+                None => found.split = Some((kind, value.to_owned())),
+            }
+        }
         match kind {
-            0 => found.seam = enforce_block,
-            1 => found.support = enforce_block,
+            0 => found.seam = seam_state(state),
+            1 => found.support = seam_state(state),
             _ => found.colour = state,
         }
     }
@@ -826,6 +846,73 @@ fn paint(
         found.support = own.support;
     }
     found
+}
+
+/// What a state of a seam or support code asks for.
+fn seam_state(state: u32) -> SeamPaint {
+    match state {
+        1 => SeamPaint::Enforce,
+        2 => SeamPaint::Block,
+        _ => SeamPaint::None,
+    }
+}
+
+/// Splits the triangles of `object` that are painted in part, and their
+/// neighbours where they would be left with a corner in the middle of an
+/// edge. A code that cannot be split leaves its triangle whole.
+fn split_partly_painted(object: &mut Object) {
+    let partial = std::mem::take(&mut object.partial);
+    let count = object.vertices.len() as u32;
+    if partial.is_empty() || object.triangles.iter().flatten().any(|&v| v >= count) {
+        return;
+    }
+    // Everything a triangle carries goes with its parts.
+    let len = object.triangles.len();
+    let properties = !object.properties.is_empty();
+    object.properties.resize(len, [NONE; 4]);
+    object.seams.resize(len, SeamPaint::None);
+    object.supports.resize(len, SeamPaint::None);
+    object.colours.resize(len, 0);
+    let mut of: Vec<(TriangleProperty, SeamPaint, SeamPaint, u32)> = (0..len)
+        .map(|i| {
+            (
+                object.properties[i],
+                object.seams[i],
+                object.supports[i],
+                object.colours[i],
+            )
+        })
+        .collect();
+    let mut midpoints = paint_split::Midpoints::new();
+    for (at, kind, code) in partial {
+        let corners = object.triangles[at];
+        let split = paint_split::split(&code, corners, &mut object.vertices, &mut midpoints);
+        for (i, (triangle, state)) in split.into_iter().flatten().enumerate() {
+            let mut own = of[at];
+            match kind {
+                0 => own.1 = seam_state(state),
+                1 => own.2 = seam_state(state),
+                _ => own.3 = state,
+            }
+            // The first part takes the place of the triangle.
+            if i == 0 {
+                object.triangles[at] = triangle;
+                of[at] = own;
+            } else {
+                object.triangles.push(triangle);
+                of.push(own);
+            }
+        }
+    }
+    paint_split::close_gaps(&mut object.triangles, &mut of, &midpoints);
+    object.properties = if properties {
+        of.iter().map(|o| o.0).collect()
+    } else {
+        Vec::new()
+    };
+    object.seams = of.iter().map(|o| o.1).collect();
+    object.supports = of.iter().map(|o| o.2).collect();
+    object.colours = of.iter().map(|o| o.3).collect();
 }
 
 /// The state that covers most of a triangle in the painting code of Orca
@@ -2224,7 +2311,7 @@ fn read_plate(
             Diagnostic::warning(
                 "model.paint_approximated",
                 format!(
-                    "{approximated} triangle(s) are painted only in part; each takes the painting that covers most of it"
+                    "{approximated} triangle(s) are painted in part in several ways; all but one take the painting that covers most of them"
                 ),
             )
             .with("triangles", approximated),
@@ -3195,16 +3282,27 @@ mod tests {
             ),
         );
         let (mesh, diagnostics) = parse(&[("3D/3dmodel.model", &text)]).unwrap();
-        assert_eq!(mesh.support(0), SeamPaint::Enforce);
-        assert_eq!(mesh.extruders, [0, 1, 0, 0]);
-        assert_eq!(mesh.seam(2), SeamPaint::Block);
-        assert_eq!(mesh.support(3), SeamPaint::Enforce);
+        // The last triangle is split into four, one of them blocked, and
+        // its three neighbours in two each.
+        assert_eq!(mesh.triangles.len(), 10);
+        let all = 0..mesh.triangles.len();
+        let count = |f: &dyn Fn(usize) -> bool| all.clone().filter(|&i| f(i)).count();
+        assert_eq!(count(&|i| mesh.support(i) == SeamPaint::Block), 1);
+        // Three parts of it, and both halves of the first triangle.
+        assert_eq!(count(&|i| mesh.support(i) == SeamPaint::Enforce), 5);
+        assert_eq!(count(&|i| mesh.seam(i) == SeamPaint::Block), 2);
+        assert_eq!(count(&|i| mesh.extruders[i] == 1), 2);
+        // Still closed: every edge has its two triangles.
+        let mut edges = BTreeMap::new();
+        for t in &mesh.triangles {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        assert!(edges.values().all(|&n| n == 2), "{edges:?}");
+        assert_eq!(diagnostics.codes(), ["model.paint_ignored"]);
         assert_eq!(
-            diagnostics.codes(),
-            ["model.paint_approximated", "model.paint_ignored"]
-        );
-        assert_eq!(
-            diagnostics.as_slice()[1].context["attributes"],
+            diagnostics.as_slice()[0].context["attributes"],
             "paint_fuzzy_skin"
         );
 

@@ -84,6 +84,11 @@ fn settings_reference_is_current() {
                 "support_pattern" => "`lines`, `grid`, `hollow`".to_string(),
                 "z_hop_type" => "`normal`, `slope`, `spiral`".to_string(),
                 "ironing_type" => "`top`, `all`".to_string(),
+                "prime_tower_wall" => "`rectangle`, `rib`, `cone`".to_string(),
+                "toolchange_ordering" => "`default`, `cyclic`".to_string(),
+                "toolchange_cyclic_order" | "first_layer_print_sequence" => {
+                    "extruders like `3,1,2`, empty for none".to_string()
+                }
                 "extrusion_mode" => "`relative`, `absolute`".to_string(),
                 "nozzle_type" => "`none`, `stainless_steel`, `hardened_steel`".to_string(),
                 "bed_type" => {
@@ -118,6 +123,12 @@ fn settings_reference_is_current() {
                 | "arrange_nonconvex"
                 | "flush_from_colours"
                 | "flush_into_support"
+                | "flush_into_infill"
+                | "flush_into_objects"
+                | "single_extruder_multi_material"
+                | "ooze_prevention"
+                | "prime_tower_fillet_wall"
+                | "toolchange_cyclic_first_layer"
                 | "support_soluble"
                 | "support_on_build_plate_only"
                 | "firmware_retraction"
@@ -171,6 +182,10 @@ fn settings_reference_is_current() {
                 }
                 "filament_retraction_length" => {
                     "numbers from 0 to 20 like `0.8,0.5`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_densities" => {
+                    "numbers from 0.1 to 20 like `1.24,1.27`, one per extruder, empty for none"
                         .to_string()
                 }
                 "flush_volumes" => {

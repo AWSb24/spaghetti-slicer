@@ -18,6 +18,9 @@ use slicer_core::{Mesh, Shapes, parallel_map};
 pub(crate) struct Depths {
     /// Sideways, from the cut of a triangle on a layer.
     pub(crate) side: f64,
+    /// Sideways on every other layer, starting with the first, instead of
+    /// `side`; 0 for `side` on all of them.
+    pub(crate) interlocking: f64,
     /// Down from a triangle that faces up.
     pub(crate) top: f64,
     /// Up from a triangle that faces down.
@@ -174,7 +177,12 @@ fn under(painted: &Mesh, whole: &[Shapes], cut_heights: &[f64], depths: &Depths)
     let segments = slice_segments(painted, cut_heights);
     parallel_map(cut_heights.len(), |index| {
         let mut loops = caps[index].clone();
-        strips(&segments[index], depths.side, &mut loops);
+        let side = if index.is_multiple_of(2) && depths.interlocking > 0.0 {
+            depths.interlocking
+        } else {
+            depths.side
+        };
+        strips(&segments[index], side, &mut loops);
         if loops.is_empty() {
             return Shapes::new();
         }
@@ -246,6 +254,7 @@ mod tests {
 
     const DEPTHS: Depths = Depths {
         side: 1.0,
+        interlocking: 0.0,
         top: 1.0,
         bottom: 0.5,
     };
@@ -286,6 +295,19 @@ mod tests {
                 .flatten()
                 .all(|p| p[0] >= 9.0 - 1e-9)
         );
+    }
+
+    #[test]
+    fn interlocking_takes_turns_layer_by_layer() {
+        let cube = painted_cube(10.0, |v| v[0] == 10.0);
+        let depths = Depths {
+            interlocking: 2.0,
+            ..DEPTHS
+        };
+        let heights = [0.5, 1.5, 2.5, 3.5];
+        let own = regions(&cube, &[0, 1], &heights, &depths).unwrap().own;
+        let areas: Vec<f64> = own[1].iter().map(|l| polygon::area(l).round()).collect();
+        assert_eq!(areas, [20.0, 10.0, 20.0, 10.0]);
     }
 
     #[test]

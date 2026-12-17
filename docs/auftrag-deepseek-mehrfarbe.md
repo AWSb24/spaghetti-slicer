@@ -28,12 +28,12 @@ aus 3MF. Einzelheiten in TICKETS.md, Zeile „Mehrere Extruder“.
 | M0 | Veraltete Testerwartung: Der Drache ist zweifarbig bemalt | – | `project_extruders_of_real_files` grün. **Erledigt** |
 | M1 | Vorschau in Filamentfarben mit Verbrauch je Filament | – | Ein Druck mit zwei Filamenten öffnet in deren Farben. **Gebaut**, am Bildschirm nicht abgenommen |
 | M2 | Filament je Merkmal: Wände außen und innen, Füllung, massive Füllung, Ober- und Unterseite, Brim, Wischturm | `PrintConfig.cpp` (`outer_wall_filament_id` ab Zeile 6373, `sparse_infill_filament_id` ab 5454, `brim_filament_id` ab 2344, alte Namen ab 10174) | Zwei Filamente, Füllung auf Filament 2: nur die Füllung druckt mit `T1`. **Gebaut** außer dem Filament für den Wischturm; offen auch, ob `features.rs` eine Quellenangabe zu Orca braucht. Am Bildschirm und am Drucker ungeprüft |
-| M3 | Spülen in Füllung, Objekt oder Stützen (`flush_into_*`) | `GCode/ToolOrdering.cpp`, `WipingExtrusions` ab Zeile 3427 | Mit `flush_into_infill` sinkt das Turmvolumen um das in die Füllung gespülte |
-| M4 | Wischturm: Brim, Rippenwand, Kegel, Drehung, `prime_volume`; Turm in der Plattenansicht sichtbar und verschiebbar | `GCode/WipeTower2.cpp` (ab Zeile 1899, 2008, 2486), `PrintConfig.cpp` ab 8759 | Jede Option ändert den Turm sichtbar; Verschieben ändert `prime_tower_x`/`y` |
-| M5 | Reihenfolge der Werkzeugwechsel (`toolchange_ordering`, zyklisch, erste Schicht) | `GCode/ToolOrdering.cpp` ab Zeile 2941 | Gleiche Reihenfolge wie Orca bei vier Filamenten |
-| M6 | Bemalen feiner als ganze Dreiecke, Werkzeuge Kreis, Kugel, Füllen, Höhenbereich, Pinselvorschau | `TriangleSelector.cpp`, `../slic3r/GUI/Gizmos/GLGizmoMmuSegmentation.cpp` | Ein Strich auf einer Würfelfläche färbt nur den Strich; bleibt nach Speichern und Laden |
-| M7 | Filamentprofile je Platz (Temperaturen, Kühlung, Fluss) | – | Zwei Materialien drucken mit ihren eigenen Temperaturen |
-| M8 | Farbbereiche wie Orca (`mmu_segmented_region_max_width`, Verzahnung) und Ooze Prevention | `MultiMaterialSegmentation.cpp` | eigene Abnahme je Teil |
+| M3 | Spülen in Füllung, Objekt oder Stützen (`flush_into_*`) | `GCode/ToolOrdering.cpp`, `WipingExtrusions` ab Zeile 3427 | Mit `flush_into_infill` sinkt das Turmvolumen um das in die Füllung gespülte. **Gebaut** |
+| M4 | Wischturm: Brim, Rippenwand, Kegel, Drehung, `prime_volume`; Turm in der Plattenansicht sichtbar und verschiebbar | `GCode/WipeTower2.cpp` (ab Zeile 1899, 2008, 2486), `PrintConfig.cpp` ab 8759 | Jede Option ändert den Turm sichtbar; Verschieben ändert `prime_tower_x`/`y`. **Gebaut**; die Plattenansicht zeigt den Turm noch als Quadrat |
+| M5 | Reihenfolge der Werkzeugwechsel (`toolchange_ordering`, zyklisch, erste Schicht) | `GCode/ToolOrdering.cpp` ab Zeile 2941 | Gleiche Reihenfolge wie Orca bei vier Filamenten. **Gebaut**: zyklisch und erste Schicht; die Standardreihenfolge ist weiter unsere, nicht Orcas |
+| M6 | Bemalen feiner als ganze Dreiecke, Werkzeuge Kreis, Kugel, Füllen, Höhenbereich, Pinselvorschau | `TriangleSelector.cpp`, `../slic3r/GUI/Gizmos/GLGizmoMmuSegmentation.cpp` | Ein Strich auf einer Würfelfläche färbt nur den Strich; bleibt nach Speichern und Laden. **Gebaut**: Teilen beim 3MF-Import und Kugelpinsel; die übrigen Werkzeuge fehlen |
+| M7 | Filamentprofile je Platz (Temperaturen, Kühlung, Fluss) | – | Zwei Materialien drucken mit ihren eigenen Temperaturen. **Gebaut** |
+| M8 | Farbbereiche wie Orca (`mmu_segmented_region_max_width`, Verzahnung) und Ooze Prevention | `MultiMaterialSegmentation.cpp` | eigene Abnahme je Teil. **Gebaut**, am Drucker ungeprüft |
 
 Nicht möglich, solange die Bambu-Netzwerkschnittstelle fehlt: die Zuordnung
 zu AMS-Plätzen beim Senden an den Drucker.
