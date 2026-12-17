@@ -435,6 +435,11 @@ pub struct Settings {
     /// `min_layer_time` of every extruder, likewise. A layer printed with
     /// several filaments takes the longest of their times.
     pub filament_min_layer_time: String,
+    /// `pressure_advance` of every extruder, likewise; written again after
+    /// every tool change to a filament with a value above 0.
+    pub filament_pressure_advance: String,
+    /// `retraction_length` of every extruder, likewise.
+    pub filament_retraction_length: String,
     /// Part cooling fan speed in percent.
     pub fan_speed: f64,
     /// Number of initial layers printed with the fan off.
@@ -1444,6 +1449,8 @@ impl Default for Settings {
             filament_fan_off_layers: String::new(),
             filament_overhang_fan_speed: String::new(),
             filament_min_layer_time: String::new(),
+            filament_pressure_advance: String::new(),
+            filament_retraction_length: String::new(),
             max_external_volumetric_speed: 0.0,
             filament_max_external_volumetric_speed: String::new(),
             max_volumetric_extrusion_rate_slope: 0.0,
@@ -2107,7 +2114,7 @@ impl Settings {
 
     /// The settings that differ from filament to filament: key, text, the
     /// single value they take the place of, and its limits.
-    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 9] {
+    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 11] {
         [
             (
                 "filament_nozzle_temp",
@@ -2172,11 +2179,25 @@ impl Settings {
                 0.0,
                 600.0,
             ),
+            (
+                "filament_pressure_advance",
+                &self.filament_pressure_advance,
+                self.pressure_advance,
+                0.0,
+                2.0,
+            ),
+            (
+                "filament_retraction_length",
+                &self.filament_retraction_length,
+                self.retraction_length,
+                0.0,
+                20.0,
+            ),
         ]
     }
 
-    /// Whether some temperature, flow or cooling differs from filament to
-    /// filament.
+    /// Whether some temperature, flow, cooling or extrusion setting differs
+    /// from filament to filament.
     pub fn has_filament_values(&self) -> bool {
         (self.filament_lists().iter()).any(|(_, text, ..)| !text.trim().is_empty())
     }
@@ -2198,6 +2219,8 @@ impl Settings {
             fan_off,
             overhang_fan,
             layer_time,
+            pressure_advance,
+            retraction,
         ] = self.filament_lists().map(|(key, text, single, min, max)| {
             let list = number_list(key, text, min, max).unwrap_or_default();
             list.get(tool as usize).copied().unwrap_or(single)
@@ -2214,6 +2237,8 @@ impl Settings {
         own.fan_off_layers = fan_off.round() as u32;
         own.overhang_fan_speed = overhang_fan;
         own.min_layer_time = layer_time;
+        own.pressure_advance = pressure_advance;
+        own.retraction_length = retraction;
         Cow::Owned(own)
     }
 

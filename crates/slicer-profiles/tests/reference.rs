@@ -164,6 +164,14 @@ fn settings_reference_is_current() {
                     "numbers from 0 to 600 like `12,6`, one per extruder, empty for none"
                         .to_string()
                 }
+                "filament_pressure_advance" => {
+                    "numbers from 0 to 2 like `0,0.025`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_retraction_length" => {
+                    "numbers from 0 to 20 like `0.8,0.5`, one per extruder, empty for none"
+                        .to_string()
+                }
                 "flush_volumes" => {
                     "`extruder_count`² numbers of at least 0 in mm³, empty for none".to_string()
                 }

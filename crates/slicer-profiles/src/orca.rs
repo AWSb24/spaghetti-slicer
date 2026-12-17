@@ -1110,6 +1110,43 @@ pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
             }
         }
     }
+    // A filament without its own retraction (`nil`) takes that of the
+    // printer, one with pressure advance switched off none.
+    let printer = match entries.get("retraction_length") {
+        Some(Value::Array(values)) => values.first().and_then(text),
+        value => value.and_then(text),
+    };
+    let retraction = match (entries.get("filament_retraction_length"), printer) {
+        (Some(Value::Array(values)), Some(printer)) if values.len() == colours.len() => values
+            .iter()
+            .map(|value| {
+                let value = text(value).filter(|v| v != "nil");
+                convert(Kind::Number, value.as_ref().unwrap_or(&printer)).ok()
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let advance = filament_numbers(&entries, "pressure_advance", colours.len()).map(|values| {
+        (values.into_iter().enumerate())
+            .map(|(filament, value)| {
+                if off("enable_pressure_advance", filament) {
+                    "0".to_string()
+                } else {
+                    value
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    for (values, list) in [
+        (retraction, "filament_retraction_length"),
+        (advance, "filament_pressure_advance"),
+    ] {
+        if let Some(values) = values
+            && values.iter().any(|value| *value != values[0])
+        {
+            own.push((list, values.join(",")));
+        }
+    }
     own
 }
 
@@ -2025,6 +2062,24 @@ mod tests {
                 ("min_print_speed", "20".to_string()),
                 ("filament_overhang_fan_speed", "90,100".to_string()),
                 ("filament_min_layer_time", "12,0".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_gives_retraction_and_pressure_advance_of_its_filaments() {
+        let json = r##"{
+            "filament_colour": ["#111111", "#222222"],
+            "retraction_length": ["0.8"],
+            "filament_retraction_length": ["nil", "0.5"],
+            "enable_pressure_advance": ["0", "1"],
+            "pressure_advance": ["0.02", "0.025"]
+        }"##;
+        assert_eq!(
+            orca_filament_values(json),
+            [
+                ("filament_retraction_length", "0.8,0.5".to_string()),
+                ("filament_pressure_advance", "0,0.025".to_string()),
             ]
         );
     }

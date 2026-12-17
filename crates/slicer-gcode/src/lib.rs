@@ -2558,6 +2558,13 @@ fn write_layer(
                     context.values,
                     context.preset,
                 )?;
+                // Each filament its own pressure advance; one without
+                // keeps what was set, as in Orca.
+                if !settings.filament_pressure_advance.trim().is_empty()
+                    && own.pressure_advance > 0.0
+                {
+                    w.command(pressure_advance(settings, own.pressure_advance));
+                }
                 // Heated to the temperature of the new filament before it
                 // purges and prints.
                 if settings.has_filament_values() {
@@ -2578,6 +2585,12 @@ fn write_layer(
                 carry.restore_z = true;
             } else if !context.start_selects {
                 w.command(format!("T{next}\n"));
+                if !settings.filament_pressure_advance.trim().is_empty() {
+                    let value = settings.for_filament(next).pressure_advance;
+                    if value > 0.0 {
+                        w.command(pressure_advance(settings, value));
+                    }
+                }
             }
             carry.selected = Some(next);
             w.select(next as usize);
@@ -2628,16 +2641,16 @@ fn write_layer(
             w.unretract();
             w.go(first);
         }
-        w.retraction = Retraction::of(own);
-        // The fan cools as the filament in use wants it.
-        let cooling = own.for_filament(path.extruder);
+        // The filament in use retracts and cools as it wants to.
+        let filament = own.for_filament(path.extruder);
+        w.retraction = Retraction::of(&filament);
         let wanted = match path.kind {
-            PathKind::Bridge => cooling.bridge_fan_speed,
-            PathKind::OverhangWall | PathKind::OverhangWallFull => cooling.overhang_fan_speed,
-            PathKind::SupportInterface if cooling.support_interface_fan_speed >= 0.0 => {
-                cooling.support_interface_fan_speed
+            PathKind::Bridge => filament.bridge_fan_speed,
+            PathKind::OverhangWall | PathKind::OverhangWallFull => filament.overhang_fan_speed,
+            PathKind::SupportInterface if filament.support_interface_fan_speed >= 0.0 => {
+                filament.support_interface_fan_speed
             }
-            _ => layer_fan(&cooling, index, time),
+            _ => layer_fan(&filament, index, time),
         };
         if wanted != carry.fan {
             carry.fan = wanted;
@@ -3098,6 +3111,16 @@ fn define_objects(out: &mut String, toolpaths: &Toolpaths, settings: &Settings) 
                 );
             }
         }
+    }
+}
+
+/// The command that sets the pressure advance to `value`.
+fn pressure_advance(settings: &Settings, value: f64) -> String {
+    match (settings.flavor, settings.dialect) {
+        (Flavor::Klipper, _) => format!("SET_PRESSURE_ADVANCE ADVANCE={value}\n"),
+        (_, Dialect::RepRapFirmware) => format!("M572 D0 S{value}\n"),
+        (_, Dialect::Repetier) => format!("M233 X{value} Y{value}\n"),
+        (Flavor::Marlin, _) => format!("M900 K{value}\n"),
     }
 }
 
@@ -3817,14 +3840,9 @@ fn write_parts(
         "G21\nG90\nM83\n"
     });
 
-    if settings.pressure_advance > 0.0 {
-        let value = settings.pressure_advance;
-        let _ = match (settings.flavor, settings.dialect) {
-            (Flavor::Klipper, _) => writeln!(w.out, "SET_PRESSURE_ADVANCE ADVANCE={value}"),
-            (_, Dialect::RepRapFirmware) => writeln!(w.out, "M572 D0 S{value}"),
-            (_, Dialect::Repetier) => writeln!(w.out, "M233 X{value} Y{value}"),
-            (Flavor::Marlin, _) => writeln!(w.out, "M900 K{value}"),
-        };
+    let advance = settings.for_filament(initial).pressure_advance;
+    if advance > 0.0 {
+        w.out.push_str(&pressure_advance(settings, advance));
     }
 
     if settings.label_objects {
@@ -4167,6 +4185,23 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
     use super::*;
     use slicer_core::Mesh;
+
+    #[test]
+    fn each_filament_has_its_own_pressure_advance_and_retraction() {
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "2").unwrap();
+        settings.set("retraction_length", "0.8").unwrap();
+        settings
+            .set("filament_pressure_advance", "0,0.025")
+            .unwrap();
+        settings
+            .set("filament_retraction_length", "0.8,0.5")
+            .unwrap();
+        assert_eq!(settings.for_filament(0).pressure_advance, 0.0);
+        assert_eq!(settings.for_filament(1).pressure_advance, 0.025);
+        assert_eq!(settings.for_filament(1).retraction_length, 0.5);
+        assert_eq!(pressure_advance(&settings, 0.025), "M900 K0.025\n");
+    }
 
     #[test]
     fn each_filament_cools_as_its_own_lists_say() {

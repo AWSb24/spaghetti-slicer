@@ -43,6 +43,8 @@
     ("filament_fan_off_layers", ""),
     ("filament_overhang_fan_speed", "%"),
     ("filament_min_layer_time", "s"),
+    ("filament_pressure_advance", ""),
+    ("filament_retraction_length", "mm"),
     ("fan_speed", "%"),
     ("fan_off_layers", ""),
     ("full_fan_speed_layer", ""),

@@ -115,6 +115,8 @@ mod tests {
                                 | "filament_fan_off_layers"
                                 | "filament_overhang_fan_speed"
                                 | "filament_min_layer_time"
+                                | "filament_pressure_advance"
+                                | "filament_retraction_length"
                                 | "seam_points"
                                 | "pause_heights"
                                 | "colour_change_heights"

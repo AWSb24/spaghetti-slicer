@@ -44,6 +44,8 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `filament_fan_off_layers` |  |  | numbers from 0 to 1000 like `3,1`, one per extruder, empty for none | `fan_off_layers` of every extruder, in whole layers, likewise. |
 | `filament_overhang_fan_speed` |  | % | numbers from 0 to 100 like `90,100`, one per extruder, empty for none | `overhang_fan_speed` of every extruder, likewise. |
 | `filament_min_layer_time` |  | s | numbers from 0 to 600 like `12,6`, one per extruder, empty for none | `min_layer_time` of every extruder, likewise. A layer printed with several filaments takes the longest of their times. |
+| `filament_pressure_advance` |  |  | numbers from 0 to 2 like `0,0.025`, one per extruder, empty for none | `pressure_advance` of every extruder, likewise; written again after every tool change to a filament with a value above 0. |
+| `filament_retraction_length` |  | mm | numbers from 0 to 20 like `0.8,0.5`, one per extruder, empty for none | `retraction_length` of every extruder, likewise. |
 | `fan_speed` | 100 | % | 0 to 100 | Part cooling fan speed in percent. |
 | `fan_off_layers` | 1 |  | 0 or more | Number of initial layers printed with the fan off. |
 | `full_fan_speed_layer` | 0 |  | 0 to 10000 | Layer, counted from 1, from which the fan runs at full speed: on the layers between `fan_off_layers` and this one it rises evenly, so that the first layers cool gently. 0 turns the fan full on right after `fan_off_layers`. |

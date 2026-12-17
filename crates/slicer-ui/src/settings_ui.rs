@@ -842,7 +842,40 @@ pub fn filament_window(
                         common,
                         overrides,
                     );
-                    for (key, ..) in columns.iter().chain(cooling.iter()) {
+                    // Retraction and pressure advance get a grid of their own
+                    // as well.
+                    let extrusion: [(&str, &str, f64, f64, f64, f64); 2] = [
+                        (
+                            "filament_retraction_length",
+                            &current.filament_retraction_length,
+                            current.retraction_length,
+                            0.0,
+                            20.0,
+                            0.05,
+                        ),
+                        (
+                            "filament_pressure_advance",
+                            &current.filament_pressure_advance,
+                            current.pressure_advance,
+                            0.0,
+                            2.0,
+                            0.001,
+                        ),
+                    ];
+                    let extrusion_titles = ["Retraction mm", "Pressure advance"];
+                    ui.add_space(4.0);
+                    slot_grid(
+                        ui,
+                        "filament_extrusion",
+                        &extrusion_titles,
+                        &extrusion,
+                        count,
+                        editor,
+                        base,
+                        common,
+                        overrides,
+                    );
+                    for (key, ..) in columns.iter().chain(cooling.iter()).chain(extrusion.iter()) {
                         if let Some(error) = editor.errors.get(*key) {
                             ui.colored_label(ui.visuals().error_fg_color, error);
                         }
@@ -1021,6 +1054,10 @@ fn slot_grid(
                     // Layers are whole numbers.
                     if *key == "filament_fan_off_layers" {
                         drag = drag.fixed_decimals(0);
+                    }
+                    // Pressure advance is fine grained.
+                    if *key == "filament_pressure_advance" {
+                        drag = drag.fixed_decimals(3);
                     }
                     let response = ui.add(drag);
                     if response.changed() {

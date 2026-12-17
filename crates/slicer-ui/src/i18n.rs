@@ -262,6 +262,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Fan off layers" => "Schichten ohne Lüfter",
         "Overhang fan %" => "Überhang-Lüfter %",
         "Min. layer time s" => "Min. Schichtzeit s",
+        "Retraction mm" => "Rückzug mm",
+        "Pressure advance" => "Pressure Advance",
         "Temperatures, flow and cooling per slot" => "Temperaturen, Fluss und Kühlung je Slot",
         "The project was saved for {}. Without it the filament changes of that printer are missing." => {
             "Das Projekt wurde für {} gespeichert. Ohne diesen Drucker fehlen dessen Filamentwechsel."
