@@ -3750,6 +3750,11 @@ impl App {
         let scene = Scene {
             bed,
             bed_round: settings.bed_round,
+            // Where the prime tower will stand; the preview shows the one
+            // that was sliced.
+            tower: Some(self.plate.apply(settings))
+                .filter(|s| self.tab == Tab::Plate && s.extruder_count > 1)
+                .map(|s| [s.prime_tower_x, s.prime_tower_y, s.prime_tower_width]),
             height: settings.max_print_height,
             serial: self.plate.serial,
             models,

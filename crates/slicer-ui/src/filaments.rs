@@ -110,6 +110,39 @@ pub fn set_slot_type(settings: &Settings, extruder: usize, kind: &str) -> String
     kinds.join(",")
 }
 
+/// The value of slot `slot` in the list `list` of a `filament_…` setting,
+/// or `single` where the list has no entry for it.
+pub fn slot_value(list: &str, slot: usize, single: f64) -> f64 {
+    list.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .nth(slot)
+        .and_then(|entry| entry.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(single)
+}
+
+/// `list` with the value of slot `slot` set to `value`, one entry for each
+/// of `count` slots; empty if every slot has `single`.
+pub fn set_slot_value(list: &str, slot: usize, value: f64, count: usize, single: f64) -> String {
+    let mut values: Vec<f64> = (0..count)
+        .map(|index| slot_value(list, index, single))
+        .collect();
+    if let Some(entry) = values.get_mut(slot) {
+        *entry = value;
+    }
+    // A list that names nothing but the single value stays empty, so that
+    // the setting keeps following the single value.
+    if values.iter().all(|entry| *entry == single) {
+        return String::new();
+    }
+    values
+        .iter()
+        .map(|entry| format!("{entry}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// The purge volumes of `flush_volumes` without `flush_multiplier`, as
 /// `count` rows of `count` values; `None` if the text is empty or does not
 /// name exactly `count` × `count` volumes of at least 0.
@@ -364,6 +397,30 @@ mod tests {
         let mut bare = two();
         bare.set("filament_type", "PLA").unwrap();
         assert_eq!(set_slot_type(&bare, 1, "ABS"), "PLA,ABS");
+    }
+
+    #[test]
+    fn slot_values_are_read_from_the_list_or_the_single_value() {
+        assert_eq!(slot_value("", 0, 210.0), 210.0);
+        assert_eq!(slot_value("255, 220", 1, 210.0), 220.0);
+        // A slot the list does not name keeps the single value.
+        assert_eq!(slot_value("255", 1, 210.0), 210.0);
+        assert_eq!(slot_value("255,", 1, 210.0), 210.0);
+        assert_eq!(slot_value("255,abc", 1, 210.0), 210.0);
+        assert_eq!(slot_value("0.95,0.98", 0, 1.0), 0.95);
+    }
+
+    #[test]
+    fn setting_one_slot_writes_every_slot() {
+        // An empty list takes the single value for the other slots.
+        assert_eq!(set_slot_value("", 1, 220.0, 2, 210.0), "210,220");
+        assert_eq!(set_slot_value("255,220", 0, 250.0, 2, 210.0), "250,220");
+        // Slots the list does not name are filled in.
+        assert_eq!(set_slot_value("255", 2, 230.0, 3, 210.0), "255,210,230");
+        // A list that only repeats the single value is dropped again.
+        assert_eq!(set_slot_value("", 0, 210.0, 2, 210.0), "");
+        assert_eq!(set_slot_value("210,210", 1, 210.0, 2, 210.0), "");
+        assert_eq!(set_slot_value("0.95,0.98", 1, 0.97, 2, 1.0), "0.95,0.97");
     }
 
     #[test]

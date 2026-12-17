@@ -656,8 +656,8 @@ pub fn filament_window(
                 RichText::new(tr(
                     "One slot per extruder (extruder_count). Colours and kinds go into the \
                      G-code container; objects and parts print with the slot they name. \
-                     Temperatures, flow and density come from the material profile and are \
-                     the same for all slots.",
+                     Temperatures and flow can differ per slot, below; density comes from \
+                     the material profile.",
                 ))
                 .small()
                 .color(theme::TEXT_WEAK),
@@ -726,6 +726,95 @@ pub fn filament_window(
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
             }
+
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(tr("Temperatures and flow per slot"))
+                .id_salt("filament_temperatures_header")
+                .show(ui, |ui| {
+                    // Key, list of the settings, single value, range and
+                    // drag speed of every column of the grid.
+                    let columns: [(&str, &str, f64, f64, f64, f64); 5] = [
+                        (
+                            "filament_nozzle_temp",
+                            &current.filament_nozzle_temp,
+                            current.nozzle_temp,
+                            0.0,
+                            500.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_nozzle_temp_first_layer",
+                            &current.filament_nozzle_temp_first_layer,
+                            current.nozzle_temp_first_layer,
+                            0.0,
+                            500.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_bed_temp",
+                            &current.filament_bed_temp,
+                            current.bed_temp,
+                            0.0,
+                            200.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_bed_temp_first_layer",
+                            &current.filament_bed_temp_first_layer,
+                            current.bed_temp_first_layer,
+                            0.0,
+                            200.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_flow_ratio",
+                            &current.filament_flow_ratio,
+                            current.flow_ratio,
+                            0.5,
+                            2.0,
+                            0.005,
+                        ),
+                    ];
+                    egui::Grid::new("filament_temperatures")
+                        .num_columns(columns.len() + 1)
+                        .spacing([12.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(tr("Slot")).small().color(theme::TEXT_WEAK));
+                            for name in ["Nozzle", "First layer", "Bed", "Bed first layer", "Flow"]
+                            {
+                                ui.label(RichText::new(tr(name)).small().color(theme::TEXT_WEAK));
+                            }
+                            ui.end_row();
+                            for index in 0..count {
+                                ui.label(RichText::new(format!("T{}", index + 1)).small());
+                                for (key, list, single, min, max, speed) in columns {
+                                    let mut value = filaments::slot_value(list, index, single);
+                                    let response = ui.add(
+                                        egui::DragValue::new(&mut value)
+                                            .speed(speed)
+                                            .range(min..=max),
+                                    );
+                                    if response.changed() {
+                                        let _ = editor.edit(
+                                            base,
+                                            common,
+                                            overrides,
+                                            key,
+                                            &filaments::set_slot_value(
+                                                list, index, value, count, single,
+                                            ),
+                                        );
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    for (key, ..) in columns {
+                        if let Some(error) = editor.errors.get(key) {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                    }
+                });
 
             ui.add_space(8.0);
             ui.separator();

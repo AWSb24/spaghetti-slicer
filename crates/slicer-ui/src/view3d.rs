@@ -26,7 +26,7 @@ use slicer_ui::paint::{self, Brush};
 use slicer_ui::plate::{Model, Placement, bounds_2d, cut_normal, placed_outline};
 use slicer_ui::scene::{
     INDICES_PER_SEGMENT, Lines, Strands, Triangles, bed_grid, bed_plate, mesh_triangles,
-    model_matrix, pick, toolpath_strands,
+    model_matrix, pick, toolpath_strands, tower_outline,
 };
 
 use crate::icons::{self, Icon};
@@ -54,6 +54,9 @@ pub struct Scene<'a> {
     pub bed: [f64; 2],
     /// The bed is a circle of the diameter `bed[0]` instead of a rectangle.
     pub bed_round: bool,
+    /// The prime tower on the bed as `[x, y, width]` of its square's
+    /// centre and side in millimetres; `None` to draw none.
+    pub tower: Option<[f64; 3]>,
     /// Build height in millimetres, for the first camera position.
     pub height: f64,
     /// A number that changes whenever models are added or removed.
@@ -262,8 +265,8 @@ pub struct View3d {
     camera: Option<OrbitCamera>,
     /// A view chosen before the camera existed; applied on the next frame.
     pending_view: Option<CameraView>,
-    /// Bed the bed buffers were made for.
-    bed_sent: Option<([f64; 2], bool)>,
+    /// Bed and prime tower the bed buffers were made for.
+    bed_sent: Option<([f64; 2], bool, Option<[f64; 3]>)>,
     /// Plate the model buffers were made for.
     models_sent: Option<u64>,
     /// Uploaded again when it changes.
@@ -333,7 +336,7 @@ impl View3d {
         let refit = response.double_clicked() && scene.paint.is_none();
         if self
             .bed_sent
-            .is_some_and(|bed| bed != (scene.bed, scene.bed_round))
+            .is_some_and(|(bed, round, _)| (bed, round) != (scene.bed, scene.bed_round))
             || refit
         {
             self.camera = None;
@@ -951,18 +954,19 @@ impl View3d {
         let Ok(mut gpu) = self.gpu.lock() else {
             return;
         };
-        if self.bed_sent != Some((scene.bed, scene.bed_round)) {
-            self.bed_sent = Some((scene.bed, scene.bed_round));
+        if self.bed_sent != Some((scene.bed, scene.bed_round, scene.tower)) {
+            self.bed_sent = Some((scene.bed, scene.bed_round, scene.tower));
             let rgba = |c: egui::Color32| [c.r(), c.g(), c.b(), 255];
-            gpu.pending_bed = Some((
-                bed_plate(scene.bed, scene.bed_round),
-                bed_grid(
-                    scene.bed,
-                    scene.bed_round,
-                    rgba(theme::BED_GRID),
-                    rgba(theme::BED_BORDER),
-                ),
-            ));
+            let mut lines = bed_grid(
+                scene.bed,
+                scene.bed_round,
+                rgba(theme::BED_GRID),
+                rgba(theme::BED_BORDER),
+            );
+            if let Some(tower) = scene.tower {
+                tower_outline(&mut lines, tower, [230, 140, 40, 255]);
+            }
+            gpu.pending_bed = Some((bed_plate(scene.bed, scene.bed_round), lines));
         }
         if self.models_sent != Some(scene.serial) {
             self.models_sent = Some(scene.serial);

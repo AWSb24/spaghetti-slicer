@@ -106,6 +106,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Back view" => "Hinten",
         "Bambu Lab project (.gcode.3mf)" => "Bambu-Lab-Projekt (.gcode.3mf)",
         "Bed" => "Bett",
+        "Bed first layer" => "Bett erste Schicht",
         "Block" => "Sperren",
         "Bottom surface" => "Unterseite",
         "Bottom view" => "Unten",
@@ -184,6 +185,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Filaments…" => "Filamente…",
         "File" => "Datei",
         "Finish" => "Fertig",
+        "First layer" => "Erste Schicht",
         "Flow" => "Fluss",
         "Flush volumes" => "Spülmengen",
         "For example CC BY 4.0" => "Zum Beispiel CC BY 4.0",
@@ -254,6 +256,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Split into pieces" => "In Teile trennen",
         "Subtract the others from the first" => "Die anderen vom ersten abziehen",
         "Skirt, supports, tower" => "Schürze, Stützen, Turm",
+        "Temperatures and flow per slot" => "Temperaturen und Fluss je Slot",
         "Time:" => "Zeit:",
         "No layers to show" => "Keine Schichten anzuzeigen",
         "Total height" => "Gesamthöhe",
@@ -310,8 +313,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Object's or the file's filament" => "Filament des Objekts oder der Datei",
         "Objects" => "Objekte",
         "Offset" => "Versatz",
-        "One slot per extruder (extruder_count). Colours and kinds go into the G-code container; objects and parts print with the slot they name. Temperatures, flow and density come from the material profile and are the same for all slots." => {
-            "Ein Platz je Extruder (extruder_count). Farben und Sorten kommen in den G-Code-Container; Objekte und Teile drucken mit dem Platz, den sie nennen. Temperaturen, Fluss und Dichte kommen aus dem Materialprofil und gelten für alle Plätze."
+        "One slot per extruder (extruder_count). Colours and kinds go into the G-code container; objects and parts print with the slot they name. Temperatures and flow can differ per slot, below; density comes from the material profile." => {
+            "Ein Platz je Extruder (extruder_count). Farben und Sorten kommen in den G-Code-Container; Objekte und Teile drucken mit dem Platz, den sie nennen. Temperaturen und Fluss können je Platz abweichen, siehe unten; die Dichte kommt aus dem Materialprofil."
         }
         "Only changed" => "Nur geänderte",
         "Open project…" => "Projekt öffnen…",
