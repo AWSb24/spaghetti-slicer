@@ -32,18 +32,24 @@ Die verbreiteten Open-Source-Slicer (Orca Slicer, Bambu Studio, PrusaSlicer) sin
 | G4 | **Leichter Server-Betrieb.** Der Container braucht keine GUI-Bibliotheken, keinen X-Server, keine GPU. | Image ≤ 50 MB (Ziel), startet in < 1 s, läuft als Nicht-Root. |
 | G5 | **Konkurrenzfähige Geschwindigkeit.** Slicing der Referenzmodelle dauert nicht länger als in Orca bei vergleichbaren Einstellungen. | Benchmark-Suite in CI, Vergleichswerte dokumentiert. |
 
-G1–G4 sind Nutzerziele. Projektziel (statt Geschäftsziel): eine Codebasis, die eine Einzelperson warten kann und in die Außenstehende einsteigen können.
+| G6 | **Alle Drucker von Orca Slicer und Bambu Studio.** Deren Druckervorlagen (Maße, Start-, Wechsel- und End-G-Code, Dateiformat) lassen sich wählen und erzeugen den G-Code, den der Drucker erwartet. | `slicer-printers` führt die Vorlagen beider Programme (Auswahl „Alle Drucker…“ in der Oberfläche); je Drucker eine Abnahme am Gerät, bisher nur am X1C. |
+| G7 | **Mehrfarb- und Mehrmaterialdruck wie in Orca.** Werkzeugwechsel, Wischturm (Rechteck, Rippen, Kegel, Drehung), Spülen in Füllung, Objekte und Stützen, Reihenfolge der Wechsel, Filamentprofile je Platz, Bemalen feiner als ganze Dreiecke, Bambu-Projekte mit mehreren Platten. | Abnahme je Paket im [Auftrag](docs/auftrag-deepseek-mehrfarbe.md); Turm- und Wechsel-G-Code gilt bis zu einem Druck am Drucker als ungeprüft. |
+| G8 | **Herkunft nachweisen.** Aus Orca, Bambu Studio und anderen verträglich lizenzierten Slicern darf Code und Daten übernommen werden (AGPL-3.0-or-later, [Entscheidung 0003](docs/decisions/0003-license-agpl.md)). | Jede übernommene Datei nennt Quelle und Commit im Kopf und steht in der Herkunftstabelle von `CONTRIBUTING.md`. |
+
+G1–G4 sind Nutzerziele, G6 und G7 Ziele für Nutzer von Bambu- und Orca-Druckern. Projektziel (statt Geschäftsziel): eine Codebasis, die eine Einzelperson warten kann und in die Außenstehende einsteigen können.
+
+*Ziele und Nicht-Ziele zuletzt angepasst am 2026-12-17; der übrige Text stammt vom Stand 2026-11-11.*
 
 ## 3. Non-Goals
 
 | Nicht-Ziel | Begründung |
 |---|---|
-| **Feature-Parität mit Orca in v1** | Orca enthält viele Personenjahre Arbeit. v1 beweist den Kern, nicht die Vollständigkeit. |
-| **Portierung von Orca/libslic3r-Code** | Entscheidung für Clean-Room; AGPL-Code würde die Lizenz des Projekts festlegen. |
+| **Vollständige Feature-Parität mit Orca** | Orca enthält viele Personenjahre Arbeit. Gebaut werden die Bereiche der Ziele G6 und G7; alles andere nur bei Bedarf. |
+| **Übernommener Code ohne Herkunftsangabe** | Übernehmen ist erlaubt (G8), aber nur mit Quelle, Commit und Eintrag in `CONTRIBUTING.md`. Code aus GPL-2.0-only, ohne Lizenz oder proprietär (etwa Bambus Netzwerk-Plugin) bleibt ausgeschlossen. |
 | **Hersteller-Cloud-Anbindung** (Bambu Cloud, MakerWorld, Prusa Connect) | Proprietäre, instabile Schnittstellen; kein Beitrag zum Kernproblem. |
-| **Drucker-Fernsteuerung und Farm-Management** (Warteschlangen über Drucker, Kamera, Überwachung) | Eigene Produktkategorie; dafür existieren Werkzeuge, die den Slicer per API ansprechen können. |
+| **Drucker-Fernsteuerung und Farm-Management** (Warteschlangen über Drucker, Kamera, Überwachung) | Eigene Produktkategorie; dafür existieren Werkzeuge, die den Slicer per API ansprechen können. Das Senden einer fertigen Datei an Moonraker und OctoPrint (`slicer-send`) gehört dazu nicht. |
 | **Benutzerverwaltung und Mandantenfähigkeit im Server** | Der Server ist ein Dienst hinter einem Reverse-Proxy bzw. im vertrauenswürdigen Netz. Nur einfache Token-Authentifizierung. |
-| **Modellieren und Mesh-Bearbeitung** über Platzieren/Skalieren/Drehen hinaus (Schneiden, Boolesche Operationen, Bemalen) | Großer Aufwand, für den Kernnutzen nicht nötig. Kandidat für später. |
+| **Modellieren und Mesh-Bearbeitung** über Platzieren/Skalieren/Drehen und das Bemalen von Farbe, Naht und Stützen hinaus (Schneiden, Boolesche Operationen) | Großer Aufwand, für den Kernnutzen nicht nötig. Das Bemalen ist gebaut, weil Mehrfarbdruck (G7) es braucht. |
 
 ## 4. Personas und User Stories
 
