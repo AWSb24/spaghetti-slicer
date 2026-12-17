@@ -961,6 +961,11 @@ pub struct Settings {
     pub prime_tower_x: f64,
     /// Y of the centre of the prime tower on the bed.
     pub prime_tower_y: f64,
+    /// Where the tool change G-code purges by itself, as the printers that
+    /// flush into a chute do (it then uses `flush_length`): how much every
+    /// tool change primes into the tower, in mm³. The purge volumes
+    /// (`flush_volumes`) go to that G-code alone there.
+    pub prime_volume: f64,
     /// How much a tool change purges into the prime tower, in mm³ of
     /// filament, for every pair of extruders: `extruder_count` ×
     /// `extruder_count` numbers separated by commas, row by row, row i
@@ -1548,6 +1553,7 @@ impl Default for Settings {
             prime_tower_width: 15.0,
             prime_tower_x: 190.0,
             prime_tower_y: 190.0,
+            prime_volume: 45.0,
             flush_volumes: String::new(),
             flush_multiplier: 1.0,
             flush_from_colours: false,
@@ -2763,6 +2769,7 @@ impl Settings {
             ("prime_tower_width", self.prime_tower_width, 0.0, 100.0),
             ("prime_tower_x", self.prime_tower_x, tower_x.0, tower_x.1),
             ("prime_tower_y", self.prime_tower_y, tower_y.0, tower_y.1),
+            ("prime_volume", self.prime_volume, 0.0, 1000.0),
             ("flush_multiplier", self.flush_multiplier, 0.0, 10.0),
             ("outer_wall_speed", self.outer_wall_speed, 1.0, 1000.0),
             ("inner_wall_speed", self.inner_wall_speed, 1.0, 1000.0),

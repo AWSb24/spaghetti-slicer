@@ -2505,7 +2505,14 @@ impl PrimeTower {
             return None;
         }
         // The settings were checked when they were read.
-        let matrix = settings.flush_matrix().unwrap_or_default();
+        // A printer that purges into its chute, as its tool change G-code
+        // says, only primes here.
+        let flushes_itself = settings.toolchange_gcode.contains("flush_length");
+        let matrix = if flushes_itself {
+            Vec::new()
+        } else {
+            settings.flush_matrix().unwrap_or_default()
+        };
         let mut tool = orders.iter().flatten().next().copied()?;
         let mut shares = Vec::new();
         let mut volumes = Vec::new();
@@ -2518,7 +2525,11 @@ impl PrimeTower {
                 if from != e {
                     changed.push(e);
                     let row = matrix.get(from as usize);
-                    volume.push(row.and_then(|r| r.get(e as usize)).copied().unwrap_or(0.0));
+                    volume.push(if flushes_itself {
+                        settings.prime_volume
+                    } else {
+                        row.and_then(|r| r.get(e as usize)).copied().unwrap_or(0.0)
+                    });
                 }
             }
             if changed.is_empty() {
@@ -2548,7 +2559,7 @@ impl PrimeTower {
         let width = settings.line_width;
         let mut purges = vec![None; layers];
         let mut short: Option<Shortfall> = None;
-        if !matrix.is_empty() {
+        if !matrix.is_empty() || flushes_itself {
             for (index, volume) in volumes.iter().enumerate().take(layers) {
                 if volume.is_empty() {
                     continue;
@@ -9062,6 +9073,28 @@ mod tests {
                 tower.map(Path::length).sum::<f64>() * section
             })
             .collect()
+    }
+
+    #[test]
+    fn a_printer_that_flushes_itself_only_primes_into_the_tower() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 40.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        settings.prime_volume = 45.0;
+        settings.toolchange_gcode = "G1 E{flush_length_1}".into();
+        settings.set("flush_volumes", "0,900;900,0").unwrap();
+        let mesh = two_cubes(10.0, 2.0);
+        let mut diagnostics = Diagnostics::new();
+        let toolpaths = generate_reporting(&mesh, &settings, &mut diagnostics).unwrap();
+        assert!(diagnostics.is_empty(), "{:?}", diagnostics.codes());
+        // Far less than the purges: the prime volume, or the least a layer
+        // needs for the one above.
+        let solid = 39.1 * 39.1 * 0.2;
+        for volume in tower_volumes(&toolpaths, &settings) {
+            assert!(volume < 0.2 * solid, "{volume}");
+        }
     }
 
     #[test]

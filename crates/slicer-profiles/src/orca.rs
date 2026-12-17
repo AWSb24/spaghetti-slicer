@@ -951,6 +951,11 @@ pub fn orca_plate_values(
     {
         own.push(("prime_tower_width", width.to_string()));
     }
+    if let Some(volume) = number("prime_volume")
+        && checked.set("prime_volume", &volume.to_string()).is_ok()
+    {
+        own.push(("prime_volume", volume.to_string()));
+    }
     let half = checked.prime_tower_width / 2.0;
     for (theirs, ours) in [
         ("wipe_tower_x", "prime_tower_x"),

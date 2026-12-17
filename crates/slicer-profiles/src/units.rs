@@ -178,6 +178,7 @@
     ("prime_tower_width", "mm"),
     ("prime_tower_x", "mm"),
     ("prime_tower_y", "mm"),
+    ("prime_volume", "mm³"),
     ("flush_volumes", "mm³"),
     ("flush_multiplier", ""),
     ("flush_from_colours", ""),
