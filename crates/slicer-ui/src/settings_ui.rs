@@ -844,7 +844,7 @@ pub fn filament_window(
                     );
                     // Retraction and pressure advance get a grid of their own
                     // as well.
-                    let extrusion: [(&str, &str, f64, f64, f64, f64); 2] = [
+                    let extrusion: [(&str, &str, f64, f64, f64, f64); 3] = [
                         (
                             "filament_retraction_length",
                             &current.filament_retraction_length,
@@ -861,8 +861,16 @@ pub fn filament_window(
                             2.0,
                             0.001,
                         ),
+                        (
+                            "filament_densities",
+                            &current.filament_densities,
+                            current.filament_density,
+                            0.1,
+                            20.0,
+                            0.01,
+                        ),
                     ];
-                    let extrusion_titles = ["Retraction mm", "Pressure advance"];
+                    let extrusion_titles = ["Retraction mm", "Pressure advance", "Density g/cm³"];
                     ui.add_space(4.0);
                     slot_grid(
                         ui,

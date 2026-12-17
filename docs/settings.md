@@ -30,6 +30,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `extruder_offsets` |  |  | positions like `0x0,0x25`, one per extruder, empty for none | Where the nozzle of each extruder sits, as `XxY` in mm and joined by commas, such as `0x0,0x25`; it is taken from the coordinates of the moves with that extruder. Empty for none. |
 | `filament_diameter` | 1.75 | mm | 1 to 3.5 | Filament diameter. |
 | `filament_density` | 1.24 | g/cm³ | 0.1 to 20 | Filament density in g/cm³, used for the weight estimate. |
+| `filament_densities` |  | g/cm³ | numbers from 0.1 to 20 like `1.24,1.27`, one per extruder, empty for none | Filament density in g/cm³ per extruder, separated by commas, in place of `filament_density`; empty prints all with that one. |
 | `flow_ratio` | 1 |  | 0.5 to 2 | Multiplier on the extruded amount. |
 | `nozzle_temp` | 210 | °C | 0 to 500 | Nozzle temperature after the first layer. |
 | `nozzle_temp_first_layer` | 215 | °C | 0 to 500 | Nozzle temperature on the first layer. |

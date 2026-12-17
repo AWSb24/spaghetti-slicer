@@ -45,6 +45,7 @@
     ("filament_min_layer_time", "s"),
     ("filament_pressure_advance", ""),
     ("filament_retraction_length", "mm"),
+    ("filament_densities", "g/cm³"),
     ("fan_speed", "%"),
     ("fan_off_layers", ""),
     ("full_fan_speed_layer", ""),

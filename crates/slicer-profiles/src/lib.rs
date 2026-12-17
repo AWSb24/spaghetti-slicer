@@ -399,6 +399,9 @@ pub struct Settings {
     pub filament_diameter: f64,
     /// Filament density in g/cm³, used for the weight estimate.
     pub filament_density: f64,
+    /// Filament density in g/cm³ per extruder, separated by commas, in
+    /// place of `filament_density`; empty prints all with that one.
+    pub filament_densities: String,
     /// Multiplier on the extruded amount.
     pub flow_ratio: f64,
     /// Nozzle temperature after the first layer.
@@ -1456,6 +1459,7 @@ impl Default for Settings {
             filament_min_layer_time: String::new(),
             filament_pressure_advance: String::new(),
             filament_retraction_length: String::new(),
+            filament_densities: String::new(),
             max_external_volumetric_speed: 0.0,
             filament_max_external_volumetric_speed: String::new(),
             max_volumetric_extrusion_rate_slope: 0.0,
@@ -2120,7 +2124,7 @@ impl Settings {
 
     /// The settings that differ from filament to filament: key, text, the
     /// single value they take the place of, and its limits.
-    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 11] {
+    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 12] {
         [
             (
                 "filament_nozzle_temp",
@@ -2199,6 +2203,13 @@ impl Settings {
                 0.0,
                 20.0,
             ),
+            (
+                "filament_densities",
+                &self.filament_densities,
+                self.filament_density,
+                0.1,
+                20.0,
+            ),
         ]
     }
 
@@ -2227,6 +2238,7 @@ impl Settings {
             layer_time,
             pressure_advance,
             retraction,
+            density,
         ] = self.filament_lists().map(|(key, text, single, min, max)| {
             let list = number_list(key, text, min, max).unwrap_or_default();
             list.get(tool as usize).copied().unwrap_or(single)
@@ -2245,7 +2257,18 @@ impl Settings {
         own.min_layer_time = layer_time;
         own.pressure_advance = pressure_advance;
         own.retraction_length = retraction;
+        own.filament_density = density;
         Cow::Owned(own)
+    }
+
+    /// For every extruder with an entry in `filament_densities`, its
+    /// density over `filament_density`.
+    pub fn density_factors(&self) -> Vec<f64> {
+        let list = number_list("filament_densities", &self.filament_densities, 0.1, 20.0)
+            .unwrap_or_default();
+        list.into_iter()
+            .map(|density| density / self.filament_density)
+            .collect()
     }
 
     /// The entry of `filament_flow_ratio` of extruder `tool`, if it has one.

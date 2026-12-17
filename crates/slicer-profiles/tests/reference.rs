@@ -173,6 +173,10 @@ fn settings_reference_is_current() {
                     "numbers from 0 to 20 like `0.8,0.5`, one per extruder, empty for none"
                         .to_string()
                 }
+                "filament_densities" => {
+                    "numbers from 0.1 to 20 like `1.24,1.27`, one per extruder, empty for none"
+                        .to_string()
+                }
                 "flush_volumes" => {
                     "`extruder_count`² numbers of at least 0 in mm³, empty for none".to_string()
                 }

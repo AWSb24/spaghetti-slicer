@@ -1047,6 +1047,7 @@ pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
         ("filament_flow_ratio", "filament_flow_ratio"),
         ("fan_max_speed", "filament_fan_speed"),
         ("close_fan_the_first_x_layers", "filament_fan_off_layers"),
+        ("filament_density", "filament_densities"),
     ]
     .into_iter()
     .filter_map(|(theirs, ours)| {
