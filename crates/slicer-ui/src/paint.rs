@@ -575,6 +575,55 @@ mod tests {
     }
 
     #[test]
+    fn a_fine_stroke_keeps_the_mesh_closed_and_survives_the_project_file() {
+        // Read from a file, as users' models are: STL lists corners per
+        // triangle, the reader joins them.
+        let mesh =
+            slicer_formats::parse_stl(include_bytes!("../../../examples/cube_20mm.stl")).unwrap();
+        let before = mesh.triangles.len();
+        let mut item = item();
+        item.model = Arc::new(Model::from_mesh("cube", mesh).unwrap());
+        let mut plate = Plate::default();
+        plate.items.push(item);
+        let mesh = &plate.items[0].model.mesh;
+        let top = at_height(mesh, 20.0)[0];
+        let [a, b, c] = corners(mesh, top).unwrap();
+        let point = [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0);
+        assert!(stroke(&mut plate, 0, top, point, 3.0, Brush::Colour(1)));
+
+        let mesh = plate.items[0].model.mesh.clone();
+        assert!(mesh.triangles.len() > before);
+        let edges: std::collections::HashSet<(u32, u32)> = (mesh.triangles.iter())
+            .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+            .collect();
+        assert_eq!(edges.len(), 3 * mesh.triangles.len(), "an edge twice");
+        assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))), "open");
+
+        let slice = Settings::default();
+        let settings = ProjectSettings {
+            files: Vec::new(),
+            common: CommonSettings::from_settings(&slice),
+            edits: Default::default(),
+            overrides: String::new(),
+        };
+        let bytes = save_project(&[&plate], &settings, &ProjectInfo::default(), &slice).unwrap();
+        let (loaded, _) = load_project(&bytes).unwrap();
+        let back = &loaded.plates[0].items[0].model.mesh;
+        assert_eq!(back.triangles.len(), mesh.triangles.len());
+        let painted = |mesh: &Mesh| {
+            let mut middles: Vec<[i64; 3]> = (0..mesh.triangles.len())
+                .filter(|&i| mesh.extruder(i) == 1)
+                .filter_map(|i| corners(mesh, i))
+                .map(|[a, b, c]| [0, 1, 2].map(|i| ((a[i] + b[i] + c[i]) * 1000.0).round() as i64))
+                .collect();
+            middles.sort_unstable();
+            middles
+        };
+        assert!(!painted(&mesh).is_empty());
+        assert_eq!(painted(back), painted(&mesh));
+    }
+
+    #[test]
     fn paint_of_parts_survives_the_project_file() {
         let mut item = item();
         item.add_part("second", cube());
