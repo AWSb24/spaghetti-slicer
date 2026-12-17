@@ -956,6 +956,14 @@ pub fn orca_plate_values(
     {
         own.push(("prime_volume", volume.to_string()));
     }
+    // A negative width stands for one the slicer chooses, which we do not.
+    if let Some(brim) = number("prime_tower_brim_width")
+        && checked
+            .set("prime_tower_brim_width", &brim.to_string())
+            .is_ok()
+    {
+        own.push(("prime_tower_brim_width", brim.to_string()));
+    }
     let half = checked.prime_tower_width / 2.0;
     for (theirs, ours) in [
         ("wipe_tower_x", "prime_tower_x"),

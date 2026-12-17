@@ -237,6 +237,7 @@ pub const PROCESS_TABS: [ProcessTab; 6] = [
                     "prime_tower_x",
                     "prime_tower_y",
                     "prime_volume",
+                    "prime_tower_brim_width",
                 ],
             ),
         ],

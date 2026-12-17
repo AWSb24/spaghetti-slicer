@@ -2467,6 +2467,8 @@ struct PrimeTower {
     start: usize,
     /// Line width.
     width: f64,
+    /// Loops of the brim around the foot of the tower.
+    brim: u32,
 }
 
 /// Layers of the prime tower too small for the purges of their tool
@@ -2585,6 +2587,15 @@ impl PrimeTower {
                 }
             }
         }
+        // The brim ends at the edge of the bed.
+        let brim = [
+            x - half,
+            settings.bed_size_x - x - half,
+            y - half,
+            settings.bed_size_y - y - half,
+        ]
+        .into_iter()
+        .fold(settings.prime_tower_brim_width, f64::min);
         Some(Self {
             footprint,
             shares,
@@ -2593,6 +2604,7 @@ impl PrimeTower {
             layers,
             start,
             width,
+            brim: (brim.max(0.0) / width + 1e-9).floor() as u32,
         })
     }
 
@@ -2645,6 +2657,21 @@ impl PrimeTower {
             return;
         };
         let width = self.width;
+        // The brim goes down first, from the outside in.
+        if share == 0 && index == self.start {
+            for ring in (1..=self.brim).rev() {
+                let out = (f64::from(ring) - 0.5) * width;
+                push_loops(
+                    contours(&polygon::offset(&self.footprint, out)),
+                    PathKind::PrimeTower,
+                    width,
+                    SeamPosition::Nearest,
+                    &NO_MARKS,
+                    position,
+                    paths,
+                );
+            }
+        }
         if share == 0 {
             let outline = contours(&polygon::offset(&self.footprint, -0.5 * width));
             let kind = PathKind::PrimeTower;
@@ -9073,6 +9100,36 @@ mod tests {
                 tower.map(Path::length).sum::<f64>() * section
             })
             .collect()
+    }
+
+    #[test]
+    fn the_prime_tower_has_its_brim_on_the_lowest_layer() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 20.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        let mesh = two_cubes(10.0, 2.0);
+        let plain = tower_volumes(&generate(&mesh, &settings).unwrap(), &settings);
+        settings.prime_tower_brim_width = 3.0;
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let volumes = tower_volumes(&toolpaths, &settings);
+        assert!(volumes[0] > plain[0] * 1.3, "{volumes:?}");
+        assert_eq!(volumes[1..], plain[1..]);
+        let reach = (toolpaths.layers[0].paths.iter())
+            .filter(|p| p.kind == PathKind::PrimeTower)
+            .flat_map(|p| &p.points)
+            .map(|p| (p[0] - 150.0).abs())
+            .fold(0.0, f64::max);
+        assert!(reach > 12.0 && reach < 13.0, "{reach}");
+
+        // A tower at the edge of the bed has no room for one.
+        settings.prime_tower_x = 10.0;
+        let edge =
+            |settings: &Settings| tower_volumes(&generate(&mesh, settings).unwrap(), settings)[0];
+        let with = edge(&settings);
+        settings.prime_tower_brim_width = 0.0;
+        assert_eq!(with, edge(&settings));
     }
 
     #[test]
