@@ -13,8 +13,11 @@ use std::sync::Arc;
 use slicer_core::{Diagnose, Diagnostic, Diagnostics, Mesh};
 use slicer_fdm::HeightRange;
 use slicer_fdm::project as shared;
-use slicer_formats::{SupportPart, parse_3mf_plate_parts, read_project_settings};
-use slicer_profiles::{Settings, import_orca, import_orca_values};
+use slicer_formats::{
+    PlateInfo, SupportPart, parse_3mf_plate_parts, read_object_names, read_plates,
+    read_project_settings,
+};
+use slicer_profiles::{Settings, import_orca, import_orca_values, orca_plate_values};
 
 use crate::plate::{Item, Model, Placement, Plate, Volume, VolumeKind};
 use crate::settings::CommonSettings;
@@ -58,6 +61,12 @@ pub fn save_project(
         info: info.clone(),
         models: Vec::new(),
         plates: Vec::new(),
+        plate_properties: (plates.iter())
+            .map(|plate| shared::PlateProperties {
+                name: plate.name.clone(),
+                settings: plate.settings.clone(),
+            })
+            .collect(),
     };
     // Copies share their model, and in the file their object.
     let mut models: Vec<&Arc<Model>> = Vec::new();
@@ -127,10 +136,14 @@ pub fn load_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
         .into_iter()
         .map(|model| Model::from_mesh(model.name, model.mesh).ok().map(Arc::new))
         .collect();
+    let mut properties = project.plate_properties.into_iter();
     let plates = project
         .plates
         .into_iter()
-        .map(|items| Plate {
+        .map(|items| (items, properties.next().unwrap_or_default()))
+        .map(|(items, own)| Plate {
+            name: own.name,
+            settings: own.settings,
             items: items
                 .into_iter()
                 .filter_map(|item| {
@@ -164,18 +177,19 @@ pub fn load_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
     ))
 }
 
-/// Opens a project of Orca Slicer or Bambu Studio: the objects of its first
-/// plate, with their modifiers, negative volumes, support parts, height
-/// ranges and per-object settings, and the project's print settings.
+/// Opens a project of Orca Slicer or Bambu Studio: all plates with their
+/// objects, modifiers, negative volumes, support parts, height ranges and
+/// per-object settings, and the project's print settings.
 ///
 /// The objects are taken as they lie on the plate; their original rotation
-/// and scale are not kept separately. Unknown Orca settings are left out
-/// and counted in a warning. What this version cannot take over is
-/// reported in the returned warnings.
+/// and scale are not kept separately. With several plates the objects are
+/// moved from the grid Bambu Studio lays the plates out in onto their own
+/// plate. Unknown Orca settings are left out and counted in a warning. What
+/// this version cannot take over is reported in the returned warnings.
 pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> {
     let stored = read_project_settings(bytes).map_err(|e| e.diagnostic())?;
     let mut warnings = Diagnostics::new();
-    let (settings, edits, skipped) = match &stored.config {
+    let (imported, edits, skipped) = match &stored.config {
         Some(text) => {
             let mut imported = Settings::default();
             let report = import_orca(text, &mut imported).map_err(|e| {
@@ -204,17 +218,158 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
             .with("skipped", skipped),
         );
     }
+    let bed = [imported.bed_size_x, imported.bed_size_y];
     let settings = ProjectSettings {
         files: Vec::new(),
-        common: CommonSettings::from_settings(&settings),
+        common: CommonSettings::from_settings(&imported),
         edits,
         overrides: String::new(),
     };
     let shared = Settings::default();
-    let objects = parse_3mf_plate_parts(bytes, None, &mut warnings).map_err(|e| e.diagnostic())?;
-    let mut plate = Plate::default();
+    let names = read_object_names(bytes).map_err(|e| e.diagnostic())?;
+    let mut infos = read_plates(bytes).map_err(|e| e.diagnostic())?;
+    infos.sort_by_key(|info| info.id);
+    let count = infos.iter().map(|info| info.id).max().unwrap_or(0);
+    let mut plates = Vec::new();
     let mut skipped_object_settings = 0;
-    for object in objects {
+    if infos.len() <= 1 {
+        // One plate, or none: the objects lie where the file puts them.
+        let objects =
+            parse_3mf_plate_parts(bytes, None, &mut warnings).map_err(|e| e.diagnostic())?;
+        let mut plate = orca_plate(
+            objects,
+            (&stored, &names),
+            &shared,
+            [0.0, 0.0],
+            &mut skipped_object_settings,
+        )?;
+        if let Some(info) = infos.first() {
+            own_values(&mut plate, info, stored.config.as_deref(), &imported);
+        }
+        plates.push(plate);
+    } else {
+        for info in &infos {
+            // A plate without objects stays, so the numbers stay.
+            let objects = match parse_3mf_plate_parts(bytes, Some(info.id), &mut warnings) {
+                Err(e) if e.diagnostic().code == "model.no_triangles" => Vec::new(),
+                read => read.map_err(|e| e.diagnostic())?,
+            };
+            let origin = plate_origin(info.id.saturating_sub(1), count, bed);
+            let mut plate = orca_plate(
+                objects,
+                (&stored, &names),
+                &shared,
+                origin,
+                &mut skipped_object_settings,
+            )?;
+            own_values(&mut plate, info, stored.config.as_deref(), &imported);
+            plates.push(plate);
+        }
+    }
+    for info in &infos {
+        if info.print_sequence.as_deref() == Some("by object") {
+            warnings.push(
+                Diagnostic::warning(
+                    "project.print_sequence",
+                    format!(
+                        "plate {} prints object by object in the file; it is printed layer by layer here",
+                        info.id
+                    ),
+                )
+                .with("plate", info.id),
+            );
+        }
+    }
+    if skipped_object_settings > 0 {
+        warnings.push(
+            Diagnostic::warning(
+                "project.object_settings_skipped",
+                format!(
+                    "{skipped_object_settings} setting(s) of objects have no counterpart and were left out"
+                ),
+            )
+            .with("skipped", skipped_object_settings),
+        );
+    }
+    Ok((
+        Project {
+            plates,
+            settings,
+            info: ProjectInfo::default(),
+        },
+        warnings,
+    ))
+}
+
+/// Gives `plate` what the project says about it alone: its name, where its
+/// prime tower stands and whether it prints in vase mode.
+fn own_values(plate: &mut Plate, info: &PlateInfo, config: Option<&str>, imported: &Settings) {
+    plate.name = info.name.clone();
+    let index = info.id.saturating_sub(1) as usize;
+    plate.settings = orca_plate_values(config.unwrap_or_default(), index, imported)
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
+    if let Some(spiral) = info.spiral {
+        plate
+            .settings
+            .insert("spiral_vase".to_owned(), spiral.to_string());
+    }
+}
+
+/// Where Bambu Studio puts the plate with `index` (from 0) of `count` plates
+/// in its grid, in millimetres: one bed plus a fifth of a gap per step.
+fn plate_origin(index: u32, count: u32, bed: [f64; 2]) -> [f64; 2] {
+    let count = count.max(1);
+    let root = (count as f64).sqrt();
+    let rounded = root.round();
+    let cols = if root > rounded {
+        rounded + 1.0
+    } else {
+        rounded
+    }
+    .max(1.0) as u32;
+    let col = index % cols;
+    let row = index / cols;
+    [
+        f64::from(col) * bed[0] * 1.2,
+        -f64::from(row) * bed[1] * 1.2,
+    ]
+}
+
+/// Builds a plate from the objects of one plate of an Orca project; their
+/// meshes are moved by `-origin` first, from the grid Bambu Studio lays the
+/// plates out in onto the plate itself.
+fn orca_plate(
+    objects: Vec<slicer_formats::PlateObject>,
+    (stored, names): (&slicer_formats::ProjectSettings, &BTreeMap<u32, String>),
+    shared: &Settings,
+    origin: [f64; 2],
+    skipped_object_settings: &mut usize,
+) -> Result<Plate, Diagnostic> {
+    let mut plate = Plate::default();
+    for mut object in objects {
+        // Every mesh of the object lies in the grid; move them all onto the
+        // plate before the centre and the shift are taken from them.
+        if origin != [0.0, 0.0] {
+            let offset = [-origin[0], -origin[1], 0.0];
+            object.mesh = translated(object.mesh, offset);
+            object.modifiers = object
+                .modifiers
+                .into_iter()
+                .map(|(id, mesh)| (id, translated(mesh, offset)))
+                .collect();
+            object.negatives = object
+                .negatives
+                .into_iter()
+                .map(|mesh| translated(mesh, offset))
+                .collect();
+            object.support_parts = object
+                .support_parts
+                .into_iter()
+                .map(|(part, mesh)| (part, translated(mesh, offset)))
+                .collect();
+        }
         let Some((lo, hi)) = object.mesh.bounds() else {
             continue;
         };
@@ -222,6 +377,7 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
         let stored_object = stored.object(object.id);
         let name = stored_object
             .and_then(|settings| settings.name.clone())
+            .or_else(|| names.get(&object.id).cloned())
             .unwrap_or_else(|| format!("Object {}", object.id));
         let model = Model::from_mesh(name, object.mesh).map_err(|e| {
             Diagnostic::error(
@@ -251,10 +407,10 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
         if let Some(stored_object) = stored_object {
             item.overrides = imported_values(
                 &stored_object.values,
-                &shared,
+                shared,
                 crate::settings_list::object_keys(),
             );
-            skipped_object_settings += stored_object
+            *skipped_object_settings += stored_object
                 .values
                 .len()
                 .saturating_sub(item.overrides.len());
@@ -266,7 +422,7 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
                     to: range.max_z,
                     values: imported_values(
                         &range.values,
-                        &shared,
+                        shared,
                         crate::settings_list::range_keys(),
                     )
                     .into_iter()
@@ -276,27 +432,9 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
         }
         plate.items.push(item);
     }
-    if skipped_object_settings > 0 {
-        warnings.push(
-            Diagnostic::warning(
-                "project.object_settings_skipped",
-                format!(
-                    "{skipped_object_settings} setting(s) of objects have no counterpart and were left out"
-                ),
-            )
-            .with("skipped", skipped_object_settings),
-        );
-    }
     plate.clear_selection();
     plate.serial = 1;
-    Ok((
-        Project {
-            plates: vec![plate],
-            settings,
-            info: ProjectInfo::default(),
-        },
-        warnings,
-    ))
+    Ok(plate)
 }
 
 /// Adds the modifiers, negative volumes and support parts of an Orca
@@ -546,6 +684,7 @@ mod tests {
             selected: Some(1),
             multi: vec![1],
             serial: 7,
+            ..Plate::default()
         };
         // The object's filament, as the window sets it.
         plate.items[1].set_object_extruder(Some(1));
@@ -706,6 +845,111 @@ mod tests {
         assert_eq!(project.settings.files, Vec::new());
         assert_eq!(project.settings.common.layer_height, 0.16);
         assert_eq!(project.settings.common.infill_density, 25.0);
+    }
+
+    #[test]
+    fn the_plates_of_a_bambu_project_lie_in_a_grid() {
+        let bed = [256.0, 256.0];
+        assert_eq!(plate_origin(0, 9, bed), [0.0, 0.0]);
+        assert_eq!(plate_origin(1, 9, bed), [307.2, 0.0]);
+        assert_eq!(plate_origin(3, 9, bed), [0.0, -307.2]);
+        assert_eq!(plate_origin(3, 5, bed), [0.0, -307.2]);
+    }
+
+    #[test]
+    fn an_orca_project_opens_all_its_plates() {
+        let mut package = ProjectPackage::default();
+        package.objects.push(ProjectObject {
+            name: "cube".into(),
+            mesh: block("cube", [10.0, 10.0, 10.0]).mesh,
+        });
+        package.objects.push(ProjectObject {
+            name: "tower".into(),
+            mesh: block("tower", [10.0, 10.0, 10.0]).mesh,
+        });
+        // The second plate stands one bed to the right in the file.
+        package.items.push(ProjectItem {
+            object: 0,
+            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 50.0, 60.0, 0.0],
+        });
+        package.items.push(ProjectItem {
+            object: 1,
+            transform: [
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 357.2, 60.0, 0.0,
+            ],
+        });
+        package.parts.push((
+            "Metadata/project_settings.config".into(),
+            r##"{
+                "printable_area": ["0x0", "256x0", "256x256", "0x256"],
+                "layer_height": "0.16"
+            }"##
+            .into(),
+        ));
+        package.parts.push((
+            "Metadata/model_settings.config".into(),
+            r#"<config>
+                <plate>
+                    <metadata key="plater_id" value="1"/>
+                    <metadata key="plater_name" value="First"/>
+                    <metadata key="spiral_mode" value="1"/>
+                    <model_instance>
+                        <metadata key="object_id" value="1"/>
+                    </model_instance>
+                </plate>
+                <plate>
+                    <metadata key="plater_id" value="2"/>
+                    <metadata key="plater_name" value="Second"/>
+                    <metadata key="print_sequence" value="by object"/>
+                    <model_instance>
+                        <metadata key="object_id" value="2"/>
+                    </model_instance>
+                </plate>
+                <plate>
+                    <metadata key="plater_id" value="3"/>
+                </plate>
+                <object id="1">
+                    <metadata key="name" value="Orca cube"/>
+                </object>
+                <object id="2">
+                    <metadata key="name" value="Orca tower"/>
+                </object>
+            </config>"#
+                .into(),
+        ));
+        let bytes = slicer_formats::write_project(&package).unwrap();
+
+        let (project, warnings) = load_orca_project(&bytes).unwrap();
+        assert_eq!(project.plates.len(), 3);
+        assert_eq!(project.plates[0].items.len(), 1);
+        assert_eq!(project.plates[1].items.len(), 1);
+        // A plate without objects stays.
+        assert!(project.plates[2].items.is_empty());
+        assert_eq!(project.plates[0].items[0].model.name, "Orca cube");
+        assert_eq!(project.plates[1].items[0].model.name, "Orca tower");
+        // The second plate's object lies where it lies on its own plate.
+        let center = project.plates[1].items[0].placement.center;
+        assert!((center[0] - 50.0).abs() < 1e-9, "{center:?}");
+        assert!((center[1] - 60.0).abs() < 1e-9, "{center:?}");
+        assert_eq!(project.plates[0].name, "First");
+        assert_eq!(project.plates[1].name, "Second");
+        assert_eq!(
+            project.plates[0]
+                .settings
+                .get("spiral_vase")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(project.plates[1].settings.get("spiral_vase"), None);
+        assert_eq!(project.plates[0].serial, 1);
+        assert_eq!(project.plates[0].selected, None);
+        assert!(
+            warnings
+                .as_slice()
+                .iter()
+                .any(|warning| warning.code == "project.print_sequence"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

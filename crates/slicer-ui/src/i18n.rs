@@ -231,7 +231,10 @@ fn german(text: &str) -> Option<&'static str> {
         "Layer heights" => "Schichthöhen",
         "Layer height in mm" => "Schichthöhe in mm",
         "Layer profile" => "Schichtprofil",
+        "Name" => "Name",
         "No points yet" => "Noch keine Punkte",
+        "No prime tower" => "Kein Reinigungsturm",
+        "Plate name" => "Plattenname",
         "Points" => "Punkte",
         "Reset" => "Zurücksetzen",
         "Select an object to edit its layer profile." => {
@@ -442,6 +445,9 @@ fn german(text: &str) -> Option<&'static str> {
             "Für dieses Objekt ist ein Filament festgelegt; gemalte Farben wirken nicht."
         }
         "Time" => "Zeit",
+        "Tower width" => "Turmbreite",
+        "Use the project's values" => "Werte des Projekts verwenden",
+        "Vase mode on this plate" => "Vasenmodus auf dieser Platte",
         "Weight" => "Gewicht",
         "Title" => "Titel",
         "To" => "Bis",

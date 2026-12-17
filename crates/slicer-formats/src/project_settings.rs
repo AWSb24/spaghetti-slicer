@@ -36,6 +36,8 @@
 //! The values are returned as text; turning them into settings is up to the
 //! caller (`slicer_profiles::orca`).
 
+use std::collections::BTreeMap;
+
 use quick_xml::events::Event;
 
 use crate::threemf::{PLATE_PART, Package, ThreeMfError, attributes};
@@ -209,6 +211,55 @@ pub fn read_plates(bytes: &[u8]) -> Result<Vec<PlateInfo>, ThreeMfError> {
         Some(text) => plate_info(&text),
         None => Ok(Vec::new()),
     }
+}
+
+/// The names of the objects of a project of Orca Slicer or Bambu Studio, by
+/// their identifier, also of those that set nothing of their own, which
+/// [`ProjectSettings::objects`] leaves out.
+pub fn read_object_names(bytes: &[u8]) -> Result<BTreeMap<u32, String>, ThreeMfError> {
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| ThreeMfError::Archive(e.to_string()))?;
+    let mut package = Package::from_archive(archive);
+    let mut names = BTreeMap::new();
+    let Some(text) = package.read_limited(PLATE_PART, MAX_CONFIG_BYTES)? else {
+        return Ok(names);
+    };
+    // The object being read, while outside its parts.
+    let (mut object, mut in_part) = (None, false);
+    let mut reader = quick_xml::Reader::from_str(&text);
+    loop {
+        let event = reader.read_event().map_err(|e| ThreeMfError::Xml {
+            part: PLATE_PART.to_string(),
+            message: e.to_string(),
+        })?;
+        match event {
+            Event::Start(element) => match element.local_name().into_inner() {
+                "object" => {
+                    let [id] = attributes(&element, ["id"]);
+                    object = id.and_then(|id| id.trim().parse::<u32>().ok());
+                }
+                "part" => in_part = true,
+                _ => {}
+            },
+            Event::Empty(element) if element.local_name().into_inner() == "metadata" => {
+                let [key, value] = attributes(&element, ["key", "value"]);
+                if let (Some(id), false, Some("name"), Some(value)) =
+                    (object, in_part, key.as_deref(), value)
+                    && !value.is_empty()
+                {
+                    names.insert(id, value);
+                }
+            }
+            Event::End(element) => match element.local_name().into_inner() {
+                "object" => object = None,
+                "part" => in_part = false,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(names)
 }
 
 /// The plates of `Metadata/model_settings.config`.

@@ -731,6 +731,11 @@ pub struct Plate {
     /// Counts models added and removed, to tell whether a slice shows the
     /// current plate.
     pub serial: u64,
+    /// The name the user gave the plate; empty without one.
+    pub name: String,
+    /// Settings this plate prints with instead of the project's, by key, as
+    /// text, such as where its prime tower stands.
+    pub settings: BTreeMap<String, String>,
 }
 
 impl Plate {
@@ -764,7 +769,9 @@ impl Plate {
     /// Whether `other` has the same models in the same places; the
     /// selection does not count.
     pub fn same_as(&self, other: &Plate) -> bool {
-        self.items.len() == other.items.len()
+        self.name == other.name
+            && self.settings == other.settings
+            && self.items.len() == other.items.len()
             && self.items.iter().zip(&other.items).all(|(a, b)| {
                 Arc::ptr_eq(&a.model, &b.model)
                     && a.placement == b.placement
@@ -775,6 +782,16 @@ impl Plate {
                     && same_parts(a, b)
                     && same_volumes(a, b)
             })
+    }
+
+    /// `settings` with the plate's own values over them; a value they
+    /// reject stays as it was.
+    pub fn apply(&self, settings: &Settings) -> Settings {
+        let mut settings = settings.clone();
+        for (key, value) in &self.settings {
+            let _ = settings.set(key, value);
+        }
+        settings
     }
 
     /// Selects model `index` alone.

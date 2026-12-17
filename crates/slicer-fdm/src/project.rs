@@ -922,6 +922,31 @@ pub struct Project {
     pub models: Vec<ProjectModel>,
     /// The items of every plate; a read project has at least one plate.
     pub plates: Vec<Vec<ProjectItem>>,
+    /// What every plate has of its own, in the order of `plates`; may be
+    /// shorter.
+    pub plate_properties: Vec<PlateProperties>,
+}
+
+/// What a plate has of its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlateProperties {
+    /// The name the user gave it; empty without one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Settings the plate prints with instead of the project's, by key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, String>,
+}
+
+impl PlateProperties {
+    /// `settings` with the plate's own values over them; a value they
+    /// reject stays as it was.
+    pub fn apply(&self, settings: &mut Settings) {
+        for (key, value) in &self.settings {
+            let _ = settings.set(key, value);
+        }
+    }
 }
 
 /// Whether `bytes` are a project file of this program, not just a model.
@@ -940,6 +965,9 @@ struct Document {
     settings: SettingsDoc,
     objects: Vec<ObjectDoc>,
     items: Vec<ItemDoc>,
+    /// Left out while no plate has anything of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    plates: Vec<PlateProperties>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -1204,6 +1232,9 @@ pub fn write_project(project: &Project, thumbnail: Vec<u8>) -> Result<Vec<u8>, D
             volumes,
         });
     }
+    if (project.plate_properties.iter()).any(|plate| *plate != PlateProperties::default()) {
+        document.plates.clone_from(&project.plate_properties);
+    }
     let text = toml::to_string(&document).map_err(|e| {
         Diagnostic::error(
             "project.write",
@@ -1357,12 +1388,18 @@ pub fn read_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnostic> 
             volumes,
         });
     }
+    // A plate with a name or values of its own stays without models.
+    let plate_properties = document.plates;
+    while plates.len() < plate_properties.len().min(100) {
+        plates.push(Vec::new());
+    }
     Ok((
         Project {
             settings,
             info,
             models,
             plates,
+            plate_properties,
         },
         warnings,
     ))
@@ -1714,7 +1751,33 @@ mod tests {
                 },
             ],
             plates: vec![vec![first], vec![item(1, [100.0, 100.0])]],
+            plate_properties: Vec::new(),
         }
+    }
+
+    #[test]
+    fn what_a_plate_has_of_its_own_reads_back() {
+        let mut project = sample();
+        project.plate_properties = vec![
+            PlateProperties::default(),
+            PlateProperties {
+                name: "Second".into(),
+                settings: BTreeMap::from([("prime_tower_x".into(), "57.5".into())]),
+            },
+            // A named plate without models stays.
+            PlateProperties {
+                name: "Empty".into(),
+                settings: BTreeMap::new(),
+            },
+        ];
+        let bytes = write_project(&project, Vec::new()).unwrap();
+        let (read, warnings) = read_project(&bytes).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(read.plate_properties, project.plate_properties);
+        assert_eq!(read.plates.len(), 3);
+        let mut settings = Settings::default();
+        read.plate_properties[1].apply(&mut settings);
+        assert_eq!(settings.prime_tower_x, 57.5);
     }
 
     #[test]

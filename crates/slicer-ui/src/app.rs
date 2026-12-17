@@ -60,6 +60,7 @@ mod device;
 mod layer_panel;
 mod layer_plot;
 mod paint_panel;
+mod plate_panel;
 mod printer_picker;
 mod project_page;
 
@@ -787,9 +788,11 @@ impl App {
     /// Keeps the check of the plate up to date: starts it once the plate
     /// has stayed unchanged for [`CHECK_DELAY`] and collects its result.
     fn poll_check(&mut self, ctx: &egui::Context) {
-        let settings = match &self.current {
-            Ok(settings) if !self.plate.items.is_empty() && self.plate.check(settings).is_ok() => {
-                settings.clone()
+        let settings = match self.shown_plate_settings() {
+            Some(settings)
+                if !self.plate.items.is_empty() && self.plate.check(&settings).is_ok() =>
+            {
+                settings
             }
             _ => {
                 self.check = None;
@@ -856,9 +859,16 @@ impl App {
             .filter(|check| {
                 check.serial == self.plate.serial
                     && check.placements == self.plate.placements()
-                    && self.current.as_ref() == Ok(&check.settings)
+                    && self.shown_plate_settings().as_ref() == Some(&check.settings)
             })
             .and_then(|check| check.outcome.as_ref())
+    }
+
+    /// The settings the plate shown prints with: the project's with the
+    /// plate's own values over them; `None` while they cannot be built.
+    fn shown_plate_settings(&self) -> Option<Settings> {
+        let settings = self.current.as_ref().ok()?;
+        Some(self.plate.apply(settings))
     }
 
     /// Why slicing is not possible now, if it is not.
@@ -868,7 +878,7 @@ impl App {
             Err(error) if !self.plate.items.is_empty() => return Some(error.message.clone()),
             Err(_) => &self.base,
         };
-        if let Err(error) = self.plate.check(settings) {
+        if let Err(error) = self.plate.check(&self.plate.apply(settings)) {
             return Some(error.message);
         }
         match self.check_outcome() {
@@ -878,10 +888,10 @@ impl App {
     }
 
     fn start_slice(&mut self, ctx: &egui::Context) {
-        let Ok(settings) = &self.current else {
+        let Some(settings) = self.shown_plate_settings() else {
             return;
         };
-        let own = match self.plate.own_settings(settings) {
+        let own = match self.plate.own_settings(&settings) {
             Ok(own) => own,
             Err(error) => {
                 self.note(Level::Error, error.message);
@@ -890,7 +900,7 @@ impl App {
         };
         let request = SliceRequest {
             objects: self.plate.meshes(),
-            settings: settings.clone(),
+            settings,
             own,
         };
         let request = self.calibrated(request);
@@ -951,7 +961,7 @@ impl App {
                     ),
                 );
                 self.notes.extend(result.warnings.iter().map(Note::from));
-                if let Ok(settings) = &self.current {
+                if let Some(settings) = self.shown_plate_settings() {
                     self.moves = None;
                     // The first slice with several filaments opens in their
                     // colours, as in Orca Slicer.
@@ -962,7 +972,7 @@ impl App {
                         gcode: GcodeIndex::new(&result.output.gcode),
                         lengths: length_by_kind(&result.toolpaths.layers),
                         result,
-                        settings: settings.clone(),
+                        settings,
                         placements: self.plate.placements(),
                         serial: self.plate.serial,
                     });
@@ -989,7 +999,7 @@ impl App {
         self.sliced.as_ref().is_some_and(|sliced| {
             sliced.serial == self.plate.serial
                 && sliced.placements == self.plate.placements()
-                && self.current.as_ref() == Ok(&sliced.settings)
+                && self.shown_plate_settings().as_ref() == Some(&sliced.settings)
         })
     }
 
@@ -1201,6 +1211,16 @@ impl App {
 
         if Self::section_head(ui, Icon::Objects, "Objects", &objects_summary) {
             self.objects(ui);
+            ui.add_space(6.0);
+        }
+
+        let plate_summary = if self.plate.name.is_empty() {
+            (self.plates.current() + 1).to_string()
+        } else {
+            self.plate.name.clone()
+        };
+        if Self::section_head(ui, Icon::Arrange, "Plate", &plate_summary) {
+            self.plate_panel(ui, &shown);
             ui.add_space(6.0);
         }
 
@@ -3273,7 +3293,10 @@ impl App {
                 let models = if *count == 1 { "model" } else { "models" };
                 let button = ui
                     .add(egui::Button::selectable(index == current, text))
-                    .on_hover_text(format!("Plate {}: {count} {models}", index + 1));
+                    .on_hover_text(match self.plates.name(index, &self.plate) {
+                        "" => format!("Plate {}: {count} {models}", index + 1),
+                        name => format!("Plate {} ({name}): {count} {models}", index + 1),
+                    });
                 if button.clicked() {
                     self.show_plate(index);
                 }
@@ -4288,8 +4311,9 @@ impl eframe::App for App {
             self.wizard = None;
             self.finish_setup(end);
         }
-        // A change is one step once the mouse is let go.
-        if !ctx.input(|i| i.pointer.any_down()) {
+        // A change is one step once the mouse is let go, and a text once it
+        // is left.
+        if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
             self.plates.settle(&self.plate);
         }
     }

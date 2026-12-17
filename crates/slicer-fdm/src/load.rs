@@ -1175,7 +1175,10 @@ pub fn read_project_plate(
             .with("plate", index + 1),
         ));
     }
-    let base = project.settings.settings().map_err(|e| named(name, e))?;
+    let mut base = project.settings.settings().map_err(|e| named(name, e))?;
+    if let Some(plate) = project.plate_properties.get(index) {
+        plate.apply(&mut base);
+    }
     let settings = settings(base)?;
     let (meshes, own) = project
         .plate_input(index, &settings)
@@ -1884,6 +1887,7 @@ mod tests {
                     volumes: Vec::new(),
                 }],
             ],
+            plate_properties: Vec::new(),
         };
         let bytes = write_project(&project, Vec::new()).unwrap();
         let model = Model {
