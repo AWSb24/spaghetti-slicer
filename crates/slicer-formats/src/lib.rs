@@ -5,6 +5,7 @@ pub mod amf;
 pub mod bambu;
 mod jpeg;
 pub mod obj;
+mod paint_split;
 pub mod project;
 pub mod project_settings;
 pub mod stl;
