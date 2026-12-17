@@ -36,7 +36,7 @@ use slicer_ui::profiles::{
 };
 use slicer_ui::project::{
     ProjectInfo, ProjectSettings, is_orca_project, is_project, load_orca_project, load_project,
-    project_file_name, save_project, with_project_extension,
+    project_file_name, project_printer, save_project, with_project_extension,
 };
 use slicer_ui::scene::{mesh_matrix, segment_owner};
 use slicer_ui::settings::{CommonSettings, SettingsFile, load_settings};
@@ -304,6 +304,9 @@ pub struct App {
     clipboard: Option<Item>,
     /// The printer or filament dialog, if open.
     profile_dialog: Option<ProfileKind>,
+    /// The printer the opened project of another slicer was saved for, to
+    /// offer it; a project does not choose the printer itself.
+    project_printer: Option<String>,
     /// Whether the filament slots and flush volumes are open.
     filament_window: bool,
     /// What is typed into the kind fields of the filament window, by slot.
@@ -396,6 +399,7 @@ impl App {
             color_by: ColorBy::LineType,
             clipboard: None,
             profile_dialog: None,
+            project_printer: None,
             filament_window: false,
             filament_drafts: BTreeMap::new(),
             wizard: (!setup.done).then(|| Wizard::new(&setup)),
@@ -617,6 +621,7 @@ impl App {
             Ok(loaded) => loaded,
             Err(error) => return self.note(Level::Error, format!("{name}: {}", error.message)),
         };
+        self.project_printer = (!own).then(|| project_printer(bytes)).flatten();
         let settings = project.settings;
         self.info = project.info;
         self.use_settings_files(settings.files.clone());
@@ -1135,6 +1140,26 @@ impl App {
         let objects_summary = self.plate.items.len().to_string();
         let process_summary = format!("{} mm", shown.layer_height);
         let mut remove = None;
+
+        if let Some(name) = self.project_printer.clone()
+            && self.base.printer_preset != name
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                tr("The project was saved for {}. Without it the filament changes of that printer are missing.")
+                    .replace("{}", &name),
+            );
+            ui.horizontal(|ui| {
+                if ui.button(tr("Use this printer")).clicked() {
+                    self.read_settings_files(&[slicer_ui::profiles::preset_path(&name)]);
+                    self.project_printer = None;
+                }
+                if ui.button(tr("Keep mine")).clicked() {
+                    self.project_printer = None;
+                }
+            });
+            ui.add_space(6.0);
+        }
 
         if Self::section_head(ui, Icon::Printer, "Printer", &printer_summary) {
             ui.horizontal(|ui| {

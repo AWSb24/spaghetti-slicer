@@ -17,7 +17,7 @@ pub mod orca;
 pub use info::{SETTINGS_INFO, SettingInfo, UNITS, ValueKind, setting_info};
 pub use orca::{
     OrcaImport, import_orca, import_orca_values, orca_filament_values, orca_plate_values,
-    orca_sequence_values,
+    orca_printer_name, orca_sequence_values,
 };
 
 /// G-code dialect.

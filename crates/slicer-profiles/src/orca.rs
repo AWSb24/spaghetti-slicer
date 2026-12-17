@@ -969,6 +969,13 @@ pub fn orca_plate_values(
     own
 }
 
+/// The printer preset an Orca or Bambu Studio project was saved for, as
+/// its `printer_settings_id` names it.
+pub fn orca_printer_name(json: &str) -> Option<String> {
+    let entries: Value = serde_json::from_str(json).ok()?;
+    text(entries.get("printer_settings_id")?).filter(|name| !name.is_empty())
+}
+
 /// Whether a plate of an Orca or Bambu Studio project prints object by
 /// object, as our settings; `plate` is the plate's own `print_sequence`,
 /// which goes before the project's. The clearances of the print head come

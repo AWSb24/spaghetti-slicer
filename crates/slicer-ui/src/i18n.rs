@@ -220,6 +220,7 @@ fn german(text: &str) -> Option<&'static str> {
             "Sein Volumen wird aus dem Objekt genommen oder hält Stützen fern."
         }
         "Keep lower part" => "Unteren Teil behalten",
+        "Keep mine" => "Meinen behalten",
         "Keep upper part" => "Oberen Teil behalten",
         "Kept on this computer only, never written into a project" => {
             "Bleibt nur auf diesem Computer, kommt nie in ein Projekt"
@@ -258,6 +259,9 @@ fn german(text: &str) -> Option<&'static str> {
         "Subtract the others from the first" => "Die anderen vom ersten abziehen",
         "Skirt, supports, tower" => "Schürze, Stützen, Turm",
         "Temperatures and flow per slot" => "Temperaturen und Fluss je Slot",
+        "The project was saved for {}. Without it the filament changes of that printer are missing." => {
+            "Das Projekt wurde für {} gespeichert. Ohne diesen Drucker fehlen dessen Filamentwechsel."
+        }
         "Time:" => "Zeit:",
         "No layers to show" => "Keine Schichten anzuzeigen",
         "Total height" => "Gesamthöhe",
@@ -451,6 +455,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Time" => "Zeit",
         "Tower width" => "Turmbreite",
         "Use the project's values" => "Werte des Projekts verwenden",
+        "Use this printer" => "Diesen Drucker verwenden",
         "Vase mode on this plate" => "Vasenmodus auf dieser Platte",
         "Weight" => "Gewicht",
         "Title" => "Titel",

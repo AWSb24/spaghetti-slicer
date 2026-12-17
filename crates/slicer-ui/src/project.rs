@@ -19,7 +19,7 @@ use slicer_formats::{
 };
 use slicer_profiles::{
     Settings, import_orca, import_orca_values, orca_filament_values, orca_plate_values,
-    orca_sequence_values,
+    orca_printer_name, orca_sequence_values,
 };
 
 use crate::plate::{Item, Model, Placement, Plate, Volume, VolumeKind};
@@ -46,6 +46,14 @@ pub struct Project {
 pub fn is_orca_project(bytes: &[u8]) -> bool {
     slicer_formats::looks_like_3mf(bytes)
         && read_project_settings(bytes).is_ok_and(|settings| !settings.is_empty())
+}
+
+/// The printer preset a project of Orca Slicer or Bambu Studio was saved
+/// for, if this program has it.
+pub fn project_printer(bytes: &[u8]) -> Option<String> {
+    let stored = read_project_settings(bytes).ok()?;
+    let name = orca_printer_name(&stored.config?)?;
+    slicer_printers::printer(&name).map(|_| name)
 }
 
 /// Writes the plates, the settings and what the project says about itself
