@@ -1339,6 +1339,8 @@ struct Context<'a> {
     /// The bed temperatures of the first layer and of the others: the
     /// highest of the filaments that print.
     bed: [f64; 2],
+    /// The number of the last layer every extruder prints on.
+    last_use: BTreeMap<u32, usize>,
 }
 
 impl Context<'_> {
@@ -2550,6 +2552,38 @@ fn write_layer(
                 } else {
                     w.retract();
                 }
+                // With a nozzle per extruder the one put away cools down
+                // while it waits, and is off once it has printed its last.
+                // Orca's `OozePrevention` (`GCode.cpp`).
+                let cools = settings.ooze_prevention && !settings.single_extruder_multi_material;
+                let after = layer.paths.get(number..).unwrap_or_default();
+                if cools {
+                    let again = context.last_use.get(&previous) > Some(&carry.number)
+                        || after.iter().any(|p| p.extruder == previous);
+                    let delta = settings.standby_temperature_delta;
+                    let temperature = if !again {
+                        Some(0.0)
+                    } else if delta != 0.0 {
+                        let put_away = settings.for_filament(previous);
+                        let printing = if index == 0 && !carry.later {
+                            put_away.nozzle_temp_first_layer
+                        } else {
+                            put_away.nozzle_temp
+                        };
+                        Some((printing + delta).max(0.0))
+                    } else {
+                        None
+                    };
+                    if let Some(t) = temperature {
+                        // RepRapFirmware holds a tool that is not selected
+                        // at its standby temperature (`R`).
+                        w.command(if settings.dialect == Dialect::RepRapFirmware {
+                            format!("G10 P{previous} R{t} S{t}\n")
+                        } else {
+                            format!("M104 T{previous} S{t}\n")
+                        });
+                    }
+                }
                 // Templates see the values of the filament changed to.
                 let own = settings.for_filament(next);
                 let theirs = settings.has_filament_values().then(|| {
@@ -2562,7 +2596,6 @@ fn write_layer(
                 let mut values =
                     toolchange_values(theirs.as_ref().unwrap_or(context.values), previous, next);
                 // What the support printed next soaks up need not be flushed.
-                let after = layer.paths.get(number..).unwrap_or_default();
                 let soaked = slicer_fdm::soaked_up(after, layer.height, settings, |path| {
                     let own = context.toolpaths.settings_on(path, layer, settings);
                     slicer_fdm::Soak {
@@ -2604,16 +2637,20 @@ fn write_layer(
                     w.command(pressure_advance(settings, own.pressure_advance));
                 }
                 // Heated to the temperature of the new filament before it
-                // purges and prints.
-                if settings.has_filament_values() {
+                // purges and prints; one that waited cooled down is always
+                // waited for.
+                let waited = cools && settings.standby_temperature_delta != 0.0;
+                if settings.has_filament_values() || waited {
                     let temperature = if index == 0 && !carry.later {
                         own.nozzle_temp_first_layer
                     } else {
                         own.nozzle_temp
                     };
-                    if temperature != carry.nozzle {
+                    if waited || temperature != carry.nozzle {
                         w.command(if settings.dialect == Dialect::RepRapFirmware {
                             format!("G10 P{next} S{temperature}\nM116\n")
+                        } else if waited {
+                            format!("M109 T{next} S{temperature}\n")
                         } else {
                             format!("M109 S{temperature}\n")
                         });
@@ -3913,7 +3950,11 @@ fn write_parts(
     }
     filament_gcode(&mut w, "filament_start_gcode", initial, &values, preset)?;
 
+    let last_use = (toolpaths.layers.iter().enumerate())
+        .flat_map(|(number, layer)| layer.paths.iter().map(move |p| (p.extruder, number)))
+        .collect();
     let context = Context {
+        last_use,
         values: &values,
         filament_area,
         several,
@@ -6901,6 +6942,43 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         other.set_extruder(0, 1);
         mesh.merge(&other);
         mesh
+    }
+
+    #[test]
+    fn ooze_prevention_cools_the_extruder_that_waits() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.skirt_loops = 0;
+        settings.prime_tower_width = 0.0;
+        settings.nozzle_temp_first_layer = 215.0;
+        settings.nozzle_temp = 210.0;
+        settings.ooze_prevention = true;
+        settings.nozzle_heat_rate = 2.0;
+        // One nozzle for all filaments: nothing to put away.
+        let single = slice(&two_cubes(), &settings);
+        assert!(!single.gcode.contains("M104 T"));
+
+        settings.single_extruder_multi_material = false;
+        let output = slice(&two_cubes(), &settings);
+        let gcode = &output.gcode;
+        let at = |text: &str| gcode.find(text).unwrap_or_else(|| panic!("no {text}"));
+        assert!(at("M104 T0 S210\n") < at("\nT1\n"));
+        assert!(at("\nT1\n") < at("M109 T1 S215\n"));
+        // Later layers print and wait colder.
+        assert!(gcode.contains("M104 T1 S205\n"));
+        assert!(gcode.contains("M109 T0 S210\n"));
+        // Off once each, after the last use; the extruder that ends the
+        // print is left to the end G-code.
+        assert_eq!(gcode.matches("M104 T0 S0\n").count(), 1);
+        assert!(!gcode.contains("M104 T1 S0\n"));
+        assert!(at("M104 T0 S0\n") > gcode.rfind("M109 T0 ").unwrap_or(0));
+        assert!(output.stats.time_heating_s > single.stats.time_heating_s);
+
+        // Without a difference in temperature only the last use is left.
+        settings.standby_temperature_delta = 0.0;
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        assert_eq!(gcode.matches("M104 T").count(), 1);
+        assert!(!gcode.contains("M109 T"));
     }
 
     #[test]

@@ -262,6 +262,39 @@ mod tests {
     }
 
     #[test]
+    fn painted_colours_reach_as_deep_as_the_settings_say() {
+        let mut cube = Mesh::cuboid(20.0, 20.0, 2.0);
+        cube.extruders = (cube.triangles.iter())
+            .map(|t| u32::from(t.iter().all(|&v| cube.vertices[v as usize][0] < 1e-9)))
+            .collect();
+        // How far in from the painted face its colour is printed, on the
+        // second and third layer.
+        let reach = |pairs: &[(&str, &str)]| {
+            let (toolpaths, _) = slice(&cube, &settings(pairs));
+            let points = |index: usize, painted: bool| {
+                (toolpaths.layers[index].paths.iter())
+                    .filter(move |p| p.kind != PathKind::PrimeTower && p.kind != PathKind::Skirt)
+                    .filter(move |p| (p.extruder == 1) == painted)
+                    .flat_map(|p| p.points.iter().map(|q| q[0]))
+            };
+            [1, 2].map(|index| {
+                let left =
+                    (points(index, false).chain(points(index, true))).fold(f64::INFINITY, f64::min);
+                points(index, true).fold(left, f64::max) - left
+            })
+        };
+        let [a, b] = reach(&[]);
+        assert!(a < 1.0 && b < 1.0, "{a} {b}");
+        let [a, b] = reach(&[("mmu_segmented_region_max_width", "3")]);
+        assert!(a > 2.0 && b > 2.0, "{a} {b}");
+        let [a, b] = reach(&[
+            ("mmu_segmented_region_max_width", "3"),
+            ("mmu_segmented_region_interlocking_depth", "6"),
+        ]);
+        assert!(a > 2.0 && a < 3.0 && b > 5.0, "{a} {b}");
+    }
+
+    #[test]
     fn a_change_of_filament_at_a_height_prints_everything_above_it() {
         let cube = Mesh::cuboid(20.0, 20.0, 4.0);
         let settings = settings(&[("sparse_infill_extruder", "2"), ("extruder_changes", "2:3")]);

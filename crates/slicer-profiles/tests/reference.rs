@@ -125,6 +125,8 @@ fn settings_reference_is_current() {
                 | "flush_into_support"
                 | "flush_into_infill"
                 | "flush_into_objects"
+                | "single_extruder_multi_material"
+                | "ooze_prevention"
                 | "prime_tower_fillet_wall"
                 | "toolchange_cyclic_first_layer"
                 | "support_soluble"

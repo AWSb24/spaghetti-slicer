@@ -190,6 +190,11 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `flush_into_support` | false |  | `true`, `false` | After a change of filament, print the support still to come on the layer first, with the new filament, and flush that much less. Only with a printer that flushes into its chute, and only support without a filament of its own. |
 | `flush_into_infill` | false |  | `true`, `false` | After a change of filament, print sparse infill of the layer first, with the new filament, and flush that much less. |
 | `flush_into_objects` | false |  | `true`, `false` | The object soaks up changes of filament as a whole, walls and all: its colours are those the changes leave it. |
+| `single_extruder_multi_material` | true |  | `true`, `false` | The printer has one nozzle that all filaments go through (AMS, MMU); off for printers with a nozzle per extruder. |
+| `ooze_prevention` | false |  | `true`, `false` | Keeps the extruders that are not printing from oozing: each one cools by `standby_temperature_delta` when it is put away, is heated again before it prints, and is switched off after its last use. Only for printers with a nozzle per extruder (`single_extruder_multi_material` off); it does nothing otherwise. |
+| `standby_temperature_delta` | -5 | °C | -500 to 500 | How much warmer an extruder that waits is than while it prints, in °C: negative to cool it, 0 to leave it until its last use. |
+| `mmu_segmented_region_max_width` | 0 | mm | 0 to 100 | How far the colour painted on a side reaches into the model, in mm; 0 for as deep as the walls (`wall_loops` × `line_width`). Orca's key of the same name, whose 0 means up to the middle of the model. |
+| `mmu_segmented_region_interlocking_depth` | 0 | mm | 0 to 100 | On every other layer, starting with the first, painted colours reach this deep instead, in mm, so that the colours interlock; 0 turns it off. |
 | `prime_tower_brim_width` | 0 | mm | 0 to 20 | Width of the brim around the foot of the prime tower, on its lowest layer, in mm; 0 prints none. |
 | `prime_tower_wall` | rectangle |  | `rectangle`, `rib`, `cone` | The wall around the prime tower. |
 | `prime_tower_rib_width` | 8 | mm | 0.5 to 50 | Width of the ribs of a rib wall in mm, at most half the side of the tower. |

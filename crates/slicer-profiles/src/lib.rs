@@ -1018,6 +1018,26 @@ pub struct Settings {
     /// The object soaks up changes of filament as a whole, walls and all:
     /// its colours are those the changes leave it.
     pub flush_into_objects: bool,
+    /// The printer has one nozzle that all filaments go through (AMS,
+    /// MMU); off for printers with a nozzle per extruder.
+    pub single_extruder_multi_material: bool,
+    /// Keeps the extruders that are not printing from oozing: each one
+    /// cools by `standby_temperature_delta` when it is put away, is heated
+    /// again before it prints, and is switched off after its last use.
+    /// Only for printers with a nozzle per extruder
+    /// (`single_extruder_multi_material` off); it does nothing otherwise.
+    pub ooze_prevention: bool,
+    /// How much warmer an extruder that waits is than while it prints, in
+    /// °C: negative to cool it, 0 to leave it until its last use.
+    pub standby_temperature_delta: f64,
+    /// How far the colour painted on a side reaches into the model, in mm;
+    /// 0 for as deep as the walls (`wall_loops` × `line_width`). Orca's
+    /// key of the same name, whose 0 means up to the middle of the model.
+    pub mmu_segmented_region_max_width: f64,
+    /// On every other layer, starting with the first, painted colours reach
+    /// this deep instead, in mm, so that the colours interlock; 0 turns it
+    /// off.
+    pub mmu_segmented_region_interlocking_depth: f64,
     /// Width of the brim around the foot of the prime tower, on its lowest
     /// layer, in mm; 0 prints none.
     pub prime_tower_brim_width: f64,
@@ -1647,6 +1667,11 @@ impl Default for Settings {
             flush_into_support: false,
             flush_into_infill: false,
             flush_into_objects: false,
+            single_extruder_multi_material: true,
+            ooze_prevention: false,
+            standby_temperature_delta: -5.0,
+            mmu_segmented_region_max_width: 0.0,
+            mmu_segmented_region_interlocking_depth: 0.0,
             prime_tower_brim_width: 0.0,
             prime_tower_wall: TowerWall::Rectangle,
             prime_tower_rib_width: 8.0,
@@ -2974,6 +2999,24 @@ impl Settings {
             ("prime_tower_x", self.prime_tower_x, tower_x.0, tower_x.1),
             ("prime_tower_y", self.prime_tower_y, tower_y.0, tower_y.1),
             ("prime_volume", self.prime_volume, 0.0, 1000.0),
+            (
+                "standby_temperature_delta",
+                self.standby_temperature_delta,
+                -500.0,
+                500.0,
+            ),
+            (
+                "mmu_segmented_region_max_width",
+                self.mmu_segmented_region_max_width,
+                0.0,
+                100.0,
+            ),
+            (
+                "mmu_segmented_region_interlocking_depth",
+                self.mmu_segmented_region_interlocking_depth,
+                0.0,
+                100.0,
+            ),
             (
                 "prime_tower_brim_width",
                 self.prime_tower_brim_width,

@@ -1585,7 +1585,12 @@ fn generate_together(
         // colours per triangle) goes to the one with most of its surface;
         // the others take the walls and shells under their triangles.
         let depths = painted::Depths {
-            side: f64::from(settings.wall_loops) * settings.line_width,
+            side: if settings.mmu_segmented_region_max_width > 0.0 {
+                settings.mmu_segmented_region_max_width
+            } else {
+                f64::from(settings.wall_loops) * settings.line_width
+            },
+            interlocking: settings.mmu_segmented_region_interlocking_depth,
             top: f64::from(settings.top_layer_count().max(1)) * settings.layer_height,
             bottom: f64::from(settings.bottom_layer_count().max(1)) * settings.layer_height,
         };

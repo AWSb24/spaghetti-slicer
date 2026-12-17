@@ -674,6 +674,27 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ("flush_multiplier", "flush_multiplier", Kind::Number),
     ("filament_colour", "filament_colours", Kind::Colours),
     ("filament_type", "filament_type", Kind::List),
+    (
+        "single_extruder_multi_material",
+        "single_extruder_multi_material",
+        Kind::Flag,
+    ),
+    ("ooze_prevention", "ooze_prevention", Kind::Flag),
+    (
+        "standby_temperature_delta",
+        "standby_temperature_delta",
+        Kind::Number,
+    ),
+    (
+        "mmu_segmented_region_max_width",
+        "mmu_segmented_region_max_width",
+        Kind::Number,
+    ),
+    (
+        "mmu_segmented_region_interlocking_depth",
+        "mmu_segmented_region_interlocking_depth",
+        Kind::Number,
+    ),
 ];
 
 /// The speeds of the overhang bands, which apply only with Orca's
@@ -1939,6 +1960,25 @@ mod tests {
                 "no matching setting".to_string()
             )]
         );
+    }
+
+    #[test]
+    fn region_and_ooze_keys_come_from_projects() {
+        let project = r#"{
+            "single_extruder_multi_material": "0",
+            "ooze_prevention": "1",
+            "standby_temperature_delta": "-40",
+            "mmu_segmented_region_max_width": "1.2",
+            "mmu_segmented_region_interlocking_depth": "0.6"
+        }"#;
+        let mut settings = Settings::default();
+        let import = import_orca(project, &mut settings).unwrap();
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert!(!settings.single_extruder_multi_material);
+        assert!(settings.ooze_prevention);
+        assert_eq!(settings.standby_temperature_delta, -40.0);
+        assert_eq!(settings.mmu_segmented_region_max_width, 1.2);
+        assert_eq!(settings.mmu_segmented_region_interlocking_depth, 0.6);
     }
 
     #[test]
