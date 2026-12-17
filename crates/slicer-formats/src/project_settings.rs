@@ -266,7 +266,8 @@ pub fn read_object_names(bytes: &[u8]) -> Result<BTreeMap<u32, String>, ThreeMfE
 /// The variable layer heights of the objects of a project of Orca Slicer or
 /// Bambu Studio, by their identifier: the height of the layers at heights
 /// above the foot of the object, both in millimetres. The file numbers the
-/// objects from 1 in the order of their identifiers.
+/// objects from 1 in the order of the model; Orca Slicer and Bambu Studio
+/// write their identifiers rising in that order, which is what counts here.
 pub fn read_layer_profiles(bytes: &[u8]) -> Result<BTreeMap<u32, Vec<(f64, f64)>>, ThreeMfError> {
     let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| ThreeMfError::Archive(e.to_string()))?;
