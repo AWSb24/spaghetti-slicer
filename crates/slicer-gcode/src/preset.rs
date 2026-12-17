@@ -221,7 +221,13 @@ impl Preset {
             }
             let kind = option_type(orca).unwrap_or_default();
             let value = if kind.ends_with('s') {
-                Variable::vector(value.split(',').map(|v| typed(v.trim())))
+                // Numbers of a list of floats stay floats, also round ones:
+                // only those are read without an index.
+                let item = |v: &str| match typed(v.trim()) {
+                    Value::Int(n) if kind == "coFloats" => Value::Float(n as f64),
+                    value => value,
+                };
+                Variable::vector(value.split(',').map(item))
             } else {
                 Variable::scalar(typed(value))
             };

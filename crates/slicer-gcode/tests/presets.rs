@@ -143,6 +143,23 @@ fn check(printer: &Printer) -> Result<(), String> {
     Ok(())
 }
 
+/// A Bambu Studio project brings newer G-code than the preset, which asks
+/// for process values by name: one that differs from the preset is still a
+/// number to it, not a list.
+#[test]
+fn a_changed_process_value_is_one_number_to_the_templates() {
+    let mut settings = slicer_printers::printer("Bambu Lab X1 Carbon 0.4 nozzle")
+        .unwrap()
+        .settings()
+        .unwrap();
+    settings.outer_wall_acceleration = 2000.0;
+    // As the start G-code of Bambu Studio has it: a condition on the value.
+    settings.start_gcode =
+        "{if outer_wall_acceleration > 0}\nM204 S[outer_wall_acceleration]\n{endif}\n".to_owned();
+    let gcode = print(&settings, 1).unwrap();
+    assert!(gcode.contains("M204 S2000\n"));
+}
+
 #[test]
 fn every_printer_gets_its_gcode() {
     // `PRESETS=name` checks the presets with that in their names alone.
