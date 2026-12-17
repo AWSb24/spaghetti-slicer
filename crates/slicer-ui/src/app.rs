@@ -3803,6 +3803,7 @@ impl App {
                 .filter(|_| self.tab == Tab::Plate)
                 .map(|paint| (paint.brush, self.filament_colours())),
         };
+        let tower = scene.tower;
         let (event, response) = self.view3d.show(ui, &scene);
         if self.face_mode
             || ((self.paint.is_some() || self.measure.is_some()) && self.tab == Tab::Plate)
@@ -3881,6 +3882,11 @@ impl App {
                 if let Some(item) = self.plate.items.get_mut(index) {
                     let (min, max) = SCALE_RANGE;
                     item.placement.scale = scale.clamp(min, max);
+                }
+            }
+            Event::MoveTower(delta) => {
+                if let Some(tower) = tower {
+                    self.move_tower(tower, bed, delta);
                 }
             }
             Event::Move(index, [dx, dy]) => {

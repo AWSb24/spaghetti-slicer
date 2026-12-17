@@ -123,6 +123,21 @@ impl super::App {
         }
     }
 
+    /// Moves the prime tower `[x, y, width]` of this plate by `delta`
+    /// millimetres, keeping it on the bed of the size `bed`.
+    pub(super) fn move_tower(&mut self, tower: [f64; 3], bed: [f64; 2], delta: [f64; 2]) {
+        let [x, y, width] = tower;
+        let half = width / 2.0;
+        let axes = [("prime_tower_x", x, bed[0]), ("prime_tower_y", y, bed[1])];
+        for ((key, at, bed), by) in axes.into_iter().zip(delta) {
+            let moved = (at + by).clamp(half, (bed - half).max(half));
+            let moved = (moved * 1000.0).round() / 1000.0;
+            self.plate
+                .settings
+                .insert(key.to_owned(), moved.to_string());
+        }
+    }
+
     /// Parses a numeric plate override, if present and valid.
     fn plate_number(&self, key: &str) -> Option<f64> {
         self.plate.settings.get(key).and_then(|v| v.parse().ok())
