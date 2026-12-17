@@ -982,6 +982,11 @@ pub struct Settings {
     /// tool change primes into the tower, in mm³. The purge volumes
     /// (`flush_volumes`) go to that G-code alone there.
     pub prime_volume: f64,
+    /// After a change of filament, print the support still to come on the
+    /// layer first, with the new filament, and flush that much less. Only
+    /// with a printer that flushes into its chute, and only support without
+    /// a filament of its own.
+    pub flush_into_support: bool,
     /// Width of the brim around the foot of the prime tower, on its lowest
     /// layer, in mm; 0 prints none.
     pub prime_tower_brim_width: f64,
@@ -1579,6 +1584,7 @@ impl Default for Settings {
             prime_tower_x: 190.0,
             prime_tower_y: 190.0,
             prime_volume: 45.0,
+            flush_into_support: false,
             prime_tower_brim_width: 0.0,
             flush_volumes: String::new(),
             flush_multiplier: 1.0,

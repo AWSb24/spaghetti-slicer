@@ -4,6 +4,7 @@ mod adaptive;
 mod arrange;
 mod comb;
 mod features;
+mod flush;
 mod infill;
 mod lightning;
 pub mod load;
@@ -23,6 +24,7 @@ mod tree;
 mod vase;
 
 pub use arrange::{Spot, arrange_footprints, arrange_outlines, arranges_outlines};
+pub use flush::soaked_up;
 pub use negatives::MAX_NEGATIVES;
 pub use objects::{
     HeightRange, MAX_MODIFIERS, MODIFIER_EXTRUDER, MODIFIER_SETTINGS, Modifier, OBJECT_SETTINGS,
@@ -2001,6 +2003,18 @@ fn generate_together(
         return Err(FdmError::Cancelled);
     }
     assign_objects(&mut layers, objects, placement, shift, &cut_heights);
+    // Support soaks up what a printer would otherwise flush into its chute.
+    if settings.flush_into_support
+        && settings.extruder_count > 1
+        && settings.toolchange_gcode.contains("flush_length")
+    {
+        let matrix = settings.flush_matrix().unwrap_or_default();
+        flush::into_support(&mut layers, settings, |from, to| {
+            (matrix.get(from as usize))
+                .and_then(|row| row.get(to as usize))
+                .map_or(0.0, |volume| volume * settings.flush_multiplier)
+        });
+    }
     // Every wall is split with the overhang speeds of its object and the
     // height range of its layer.
     let bands = |s: &Settings| (1..=4).any(|band| s.overhang_band_speed(band) > 0.0);

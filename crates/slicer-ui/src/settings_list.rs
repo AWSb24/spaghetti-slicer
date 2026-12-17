@@ -238,6 +238,7 @@ pub const PROCESS_TABS: [ProcessTab; 6] = [
                     "prime_tower_y",
                     "prime_volume",
                     "prime_tower_brim_width",
+                    "flush_into_support",
                 ],
             ),
         ],

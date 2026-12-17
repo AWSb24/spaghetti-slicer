@@ -1,0 +1,301 @@
+//! Flush-into-support handling for multi-colour printing.
+//!
+//! After a filament change the nozzle still holds a mixture of the old and the
+//! new filament. Instead of dumping that mixture into a prime tower or an
+//! infill-only purge object, support paths that are still to be printed on the
+//! current layer can be printed first, with the new filament. They soak up the
+//! mixed colour and are hidden inside the support structure anyway.
+//!
+//! This module provides the volume estimate used to decide how much support is
+//! needed and the reordering pass that moves those support paths directly
+//! behind the filament change.
+
+use crate::{Layer, Path, PathKind};
+use slicer_profiles::Settings;
+
+/// Returns true if the given path is printed with a filament that has no
+/// extruder of its own, so it may be used to soak up a filament change.
+///
+/// Support paths soak when no dedicated support extruder is configured, and
+/// support interface paths soak when no dedicated support interface extruder is
+/// configured.
+fn soaks(path: &Path, settings: &Settings) -> bool {
+    match path.kind {
+        PathKind::Support => settings.support_extruder == 0,
+        PathKind::SupportInterface => settings.support_interface_extruder == 0,
+        _ => false,
+    }
+}
+
+/// Estimates the extruded volume of a path in cubic millimetres.
+///
+/// The length of the polyline through the path points (including the closing
+/// segment for closed paths) is multiplied by the cross section of the
+/// extruded bead. The bead is modelled as a rectangle of width `w` and height
+/// `h` with the two upper corners rounded off, which gives the cross section
+/// `(w - h * (1 - PI / 4)) * h`. Returns 0 if that cross section is not
+/// positive.
+fn volume(path: &Path, layer_height: f64, line_width: f64) -> f64 {
+    let w = path.width.unwrap_or(line_width);
+    let h = path.height.unwrap_or(layer_height);
+    let section = (w - h * (1.0 - std::f64::consts::FRAC_PI_4)) * h;
+    if section <= 0.0 {
+        return 0.0;
+    }
+
+    let mut length = 0.0;
+    for pair in path.points.windows(2) {
+        let dx = pair[1][0] - pair[0][0];
+        let dy = pair[1][1] - pair[0][1];
+        length += (dx * dx + dy * dy).sqrt();
+    }
+    if path.closed
+        && let (Some(first), Some(last)) = (path.points.first(), path.points.last())
+    {
+        let dx = first[0] - last[0];
+        let dy = first[1] - last[1];
+        length += (dx * dx + dy * dy).sqrt();
+    }
+
+    length * section
+}
+
+/// Returns the volume of support that soaks up the filament change.
+///
+/// `paths` are the paths that follow a filament change, in print order.
+/// Leading prime tower paths are skipped, then the volumes of the consecutive
+/// paths that soak are added up. The sum stops at the first path that does not
+/// soak.
+pub fn soaked_up(paths: &[Path], layer_height: f64, settings: &Settings) -> f64 {
+    let mut total = 0.0;
+    let mut started = false;
+    for path in paths {
+        if !started && path.kind == PathKind::PrimeTower {
+            continue;
+        }
+        started = true;
+        if !soaks(path, settings) {
+            break;
+        }
+        total += volume(path, layer_height, settings.line_width);
+    }
+    total
+}
+
+/// Moves support paths behind filament changes so they soak up the mixed
+/// colour.
+///
+/// All paths of all layers are walked in print order while remembering the
+/// extruder of the previous path across layer boundaries. Whenever the
+/// extruder changes, the support paths that follow the change (after any prime
+/// tower paths printed with the new filament) are moved directly behind the
+/// change, assigned to the new extruder and stripped of their travel moves,
+/// until the volume needed by `purge` is reached. `purge` is called with the
+/// previous and the new extruder and returns the volume that has to be flushed.
+pub(crate) fn into_support(
+    layers: &mut [Layer],
+    settings: &Settings,
+    purge: impl Fn(u32, u32) -> f64,
+) {
+    let mut previous: Option<u32> = None;
+
+    for layer in layers.iter_mut() {
+        let layer_height = layer.height;
+        let mut i = 0;
+        while i < layer.paths.len() {
+            let e = layer.paths[i].extruder;
+            let from = match previous {
+                Some(from) if from != e => from,
+                _ => {
+                    previous = Some(e);
+                    i += 1;
+                    continue;
+                }
+            };
+            // Skip the prime tower paths that are printed with the new
+            // filament right after the change.
+            let mut at = i;
+            while at < layer.paths.len()
+                && layer.paths[at].kind == PathKind::PrimeTower
+                && layer.paths[at].extruder == e
+            {
+                at += 1;
+            }
+
+            let need = purge(from, e);
+            if need > 0.0 {
+                let mut moved = 0usize;
+                let mut sum = 0.0;
+                let mut scan = at;
+                while scan < layer.paths.len() && sum < need {
+                    if soaks(&layer.paths[scan], settings) {
+                        let mut path = layer.paths.remove(scan);
+                        path.extruder = e;
+                        path.travel.clear();
+                        path.travel_inside = false;
+                        sum += volume(&path, layer_height, settings.line_width);
+                        layer.paths.insert(at + moved, path);
+                        moved += 1;
+                    }
+                    scan += 1;
+                }
+
+                // The path that now follows the moved block starts a new
+                // extrusion run, so its travel moves are stale as well.
+                if moved > 0
+                    && let Some(next) = layer.paths.get_mut(at + moved)
+                {
+                    next.travel.clear();
+                    next.travel_inside = false;
+                }
+            }
+
+            previous = Some(layer.paths[i].extruder);
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
+
+    use super::*;
+
+    /// Builds a straight path of the given kind and extruder, running from
+    /// `[0, 0]` to `[len, 0]`.
+    fn path(kind: PathKind, extruder: u32, len: f64) -> Path {
+        Path {
+            kind,
+            points: vec![[0.0, 0.0], [len, 0.0]],
+            closed: false,
+            travel_inside: true,
+            extruder,
+            object: 0,
+            width: None,
+            height: None,
+            travel: vec![[1.0, 1.0]],
+            hanging: false,
+            overhang: 0,
+            loop_length: None,
+        }
+    }
+
+    fn layer(paths: Vec<Path>) -> Layer {
+        Layer {
+            z: 0.2,
+            height: 0.2,
+            spiral: false,
+            paths,
+        }
+    }
+
+    #[test]
+    fn support_moves_behind_the_change_after_the_prime_tower() {
+        let mut settings = Settings::default();
+        settings.support_extruder = 0;
+        settings.line_width = 0.4;
+
+        let mut layers = vec![layer(vec![
+            path(PathKind::OuterWall, 1, 10.0),
+            path(PathKind::PrimeTower, 2, 5.0),
+            path(PathKind::OuterWall, 2, 10.0),
+            path(PathKind::Support, 1, 10.0),
+        ])];
+
+        into_support(&mut layers, &settings, |_, _| 1.0);
+
+        let kinds: Vec<PathKind> = layers[0].paths.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PathKind::OuterWall,
+                PathKind::PrimeTower,
+                PathKind::Support,
+                PathKind::OuterWall,
+            ]
+        );
+
+        let support = &layers[0].paths[2];
+        assert_eq!(support.extruder, 2);
+        assert!(support.travel.is_empty());
+        assert!(!support.travel_inside);
+
+        // The path following the moved block lost its travel moves too.
+        let following = &layers[0].paths[3];
+        assert!(following.travel.is_empty());
+        assert!(!following.travel_inside);
+    }
+
+    #[test]
+    fn stops_once_the_needed_volume_is_reached() {
+        let mut settings = Settings::default();
+        settings.support_extruder = 0;
+        settings.line_width = 0.4;
+
+        let mut layers = vec![layer(vec![
+            path(PathKind::OuterWall, 1, 10.0),
+            path(PathKind::OuterWall, 2, 10.0),
+            path(PathKind::Support, 1, 10.0),
+            path(PathKind::Support, 1, 10.0),
+            path(PathKind::Support, 1, 10.0),
+        ])];
+
+        // Enough for exactly one of the three support paths.
+        let one = volume(&path(PathKind::Support, 1, 10.0), 0.2, 0.4);
+        into_support(&mut layers, &settings, |_, _| one);
+
+        let moved: Vec<u32> = layers[0]
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::Support && p.extruder == 2)
+            .map(|p| p.extruder)
+            .collect();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(layers[0].paths[1].kind, PathKind::Support);
+        assert_eq!(layers[0].paths[1].extruder, 2);
+        assert_eq!(layers[0].paths[2].kind, PathKind::OuterWall);
+        assert_eq!(layers[0].paths[3].extruder, 1);
+        assert_eq!(layers[0].paths[4].extruder, 1);
+    }
+
+    #[test]
+    fn nothing_moves_with_a_dedicated_support_extruder() {
+        let mut settings = Settings::default();
+        settings.support_extruder = 2;
+        settings.line_width = 0.4;
+
+        let mut layers = vec![layer(vec![
+            path(PathKind::OuterWall, 1, 10.0),
+            path(PathKind::Support, 1, 10.0),
+        ])];
+
+        into_support(&mut layers, &settings, |_, _| 100.0);
+
+        let kinds: Vec<PathKind> = layers[0].paths.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, vec![PathKind::OuterWall, PathKind::Support]);
+        assert_eq!(layers[0].paths[1].extruder, 1);
+        assert!(!layers[0].paths[1].travel.is_empty());
+        assert!(layers[0].paths[1].travel_inside);
+    }
+
+    #[test]
+    fn soaked_up_counts_only_the_support_right_after_the_tower() {
+        let mut settings = Settings::default();
+        settings.support_extruder = 0;
+        settings.line_width = 0.4;
+
+        let paths = vec![
+            path(PathKind::PrimeTower, 2, 5.0),
+            path(PathKind::Support, 2, 10.0),
+            path(PathKind::SupportInterface, 2, 10.0),
+            path(PathKind::OuterWall, 2, 10.0),
+            path(PathKind::Support, 2, 10.0),
+        ];
+
+        let expected = volume(&path(PathKind::Support, 2, 10.0), 0.2, 0.4)
+            + volume(&path(PathKind::SupportInterface, 2, 10.0), 0.2, 0.4);
+        let got = soaked_up(&paths, 0.2, &settings);
+        assert!((got - expected).abs() < 1e-9);
+    }
+}

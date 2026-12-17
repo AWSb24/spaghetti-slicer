@@ -433,6 +433,10 @@ fn label(kind: PathKind) -> &'static str {
     }
 }
 
+/// The volume in mm³ that the support after a tool change soaks up, for the
+/// flush length of a printer preset.
+pub(crate) const SOAKED_UP: &str = "soaked_up";
+
 /// Values for the placeholders of `toolchange_gcode`: the settings and the
 /// extruders before and after the change.
 fn toolchange_values(
@@ -2534,8 +2538,14 @@ fn write_layer(
                     values.insert("bed_temp".to_owned(), bed.to_string());
                     values
                 });
-                let values =
+                let mut values =
                     toolchange_values(theirs.as_ref().unwrap_or(context.values), previous, next);
+                // What the support printed next soaks up need not be flushed.
+                if settings.flush_into_support {
+                    let after = layer.paths.get(number..).unwrap_or_default();
+                    let soaked = slicer_fdm::soaked_up(after, layer.height, settings);
+                    values.insert(SOAKED_UP.to_owned(), soaked.to_string());
+                }
                 let name = "toolchange_gcode";
                 let template = &settings.toolchange_gcode;
                 let mut block = fill(context.preset, template, name, &values, previous)?;

@@ -185,6 +185,7 @@
     ("prime_tower_x", "mm"),
     ("prime_tower_y", "mm"),
     ("prime_volume", "mm³"),
+    ("flush_into_support", ""),
     ("prime_tower_brim_width", "mm"),
     ("flush_volumes", "mm³"),
     ("flush_multiplier", ""),

@@ -117,6 +117,7 @@ fn settings_reference_is_current() {
                 | "arrange_rotation"
                 | "arrange_nonconvex"
                 | "flush_from_colours"
+                | "flush_into_support"
                 | "support_soluble"
                 | "support_on_build_plate_only"
                 | "firmware_retraction"

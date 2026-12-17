@@ -642,7 +642,7 @@ impl Preset {
     }
 
     /// The variables of a change from the filament `previous` to `next`.
-    fn change(&self, previous: usize, next: usize) -> Variables {
+    fn change(&self, previous: usize, next: usize, soaked: f64) -> Variables {
         let mut change = Variables::new();
         let mut set = |name: &str, value: Variable| change.insert(name.to_owned(), value);
         let count = self.changes.get() + 1;
@@ -661,8 +661,8 @@ impl Preset {
             .and_then(|row| row.get(next))
             .copied()
             .unwrap_or(280.0);
-        let volume =
-            (volume * multiplier - self.number("grab_length", 0) * self.filament_area).max(0.0);
+        let grabbed = self.number("grab_length", 0) * self.filament_area;
+        let volume = (volume * multiplier - soaked - grabbed).max(0.0);
         let length = volume / self.filament_area;
         let parts = if volume > 0.0 {
             ((volume / 135.0).round() as usize).clamp(1, 4)
@@ -810,7 +810,10 @@ impl Preset {
             .zip(values.get("next_extruder"))
             .and_then(|(previous, next)| Some((previous.parse().ok()?, next.parse().ok()?)));
         if let Some((previous, next)) = change {
-            here.extend(self.change(previous, next));
+            let soaked = (values.get(crate::SOAKED_UP))
+                .and_then(|volume| volume.parse().ok())
+                .unwrap_or(0.0);
+            here.extend(self.change(previous, next, soaked));
         }
         // What the writer says about this place beyond the settings.
         for (name, value) in values {
