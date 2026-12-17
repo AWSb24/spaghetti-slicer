@@ -18,6 +18,7 @@ pub mod plate;
 pub mod plates;
 pub mod profiles;
 pub mod project;
+mod refine;
 pub mod scene;
 pub mod settings;
 pub mod settings_list;
