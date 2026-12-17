@@ -152,6 +152,18 @@ fn settings_reference_is_current() {
                     "numbers from 0.5 to 2 like `0.95,0.98`, one per extruder, empty for none"
                         .to_string()
                 }
+                "filament_fan_speed" | "filament_overhang_fan_speed" => {
+                    "numbers from 0 to 100 like `90,100`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_fan_off_layers" => {
+                    "numbers from 0 to 1000 like `3,1`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_min_layer_time" => {
+                    "numbers from 0 to 600 like `12,6`, one per extruder, empty for none"
+                        .to_string()
+                }
                 "flush_volumes" => {
                     "`extruder_count`² numbers of at least 0 in mm³, empty for none".to_string()
                 }

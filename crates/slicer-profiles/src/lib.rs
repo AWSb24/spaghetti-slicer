@@ -425,6 +425,16 @@ pub struct Settings {
     /// `filament_nozzle_temp`; it takes the place of the flow ratio of
     /// objects and height ranges too.
     pub filament_flow_ratio: String,
+    /// `fan_speed` of every extruder, like `filament_nozzle_temp`; it takes
+    /// the place of the fan speed of objects and height ranges too.
+    pub filament_fan_speed: String,
+    /// `fan_off_layers` of every extruder, in whole layers, likewise.
+    pub filament_fan_off_layers: String,
+    /// `overhang_fan_speed` of every extruder, likewise.
+    pub filament_overhang_fan_speed: String,
+    /// `min_layer_time` of every extruder, likewise. A layer printed with
+    /// several filaments takes the longest of their times.
+    pub filament_min_layer_time: String,
     /// Part cooling fan speed in percent.
     pub fan_speed: f64,
     /// Number of initial layers printed with the fan off.
@@ -1430,6 +1440,10 @@ impl Default for Settings {
             filament_bed_temp: String::new(),
             filament_bed_temp_first_layer: String::new(),
             filament_flow_ratio: String::new(),
+            filament_fan_speed: String::new(),
+            filament_fan_off_layers: String::new(),
+            filament_overhang_fan_speed: String::new(),
+            filament_min_layer_time: String::new(),
             max_external_volumetric_speed: 0.0,
             filament_max_external_volumetric_speed: String::new(),
             max_volumetric_extrusion_rate_slope: 0.0,
@@ -2093,7 +2107,7 @@ impl Settings {
 
     /// The settings that differ from filament to filament: key, text, the
     /// single value they take the place of, and its limits.
-    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 5] {
+    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 9] {
         [
             (
                 "filament_nozzle_temp",
@@ -2130,32 +2144,76 @@ impl Settings {
                 0.5,
                 2.0,
             ),
+            (
+                "filament_fan_speed",
+                &self.filament_fan_speed,
+                self.fan_speed,
+                0.0,
+                100.0,
+            ),
+            (
+                "filament_fan_off_layers",
+                &self.filament_fan_off_layers,
+                f64::from(self.fan_off_layers),
+                0.0,
+                1000.0,
+            ),
+            (
+                "filament_overhang_fan_speed",
+                &self.filament_overhang_fan_speed,
+                self.overhang_fan_speed,
+                0.0,
+                100.0,
+            ),
+            (
+                "filament_min_layer_time",
+                &self.filament_min_layer_time,
+                self.min_layer_time,
+                0.0,
+                600.0,
+            ),
         ]
     }
 
-    /// Whether some temperature or flow differs from filament to filament.
+    /// Whether some temperature, flow or cooling differs from filament to
+    /// filament.
     pub fn has_filament_values(&self) -> bool {
         (self.filament_lists().iter()).any(|(_, text, ..)| !text.trim().is_empty())
     }
 
     /// The settings the filament of extruder `tool` (from 0) prints with:
-    /// its temperatures and flow ratio from the lists `filament_…` in place
-    /// of the single values, where the lists have an entry for it.
+    /// its temperatures, flow ratio and cooling from the lists `filament_…`
+    /// in place of the single values, where the lists have an entry for it.
     pub fn for_filament(&self, tool: u32) -> Cow<'_, Settings> {
         if !self.has_filament_values() {
             return Cow::Borrowed(self);
         }
-        let [nozzle, first, bed, bed_first, flow] =
-            self.filament_lists().map(|(key, text, single, min, max)| {
-                let list = number_list(key, text, min, max).unwrap_or_default();
-                list.get(tool as usize).copied().unwrap_or(single)
-            });
+        let [
+            nozzle,
+            first,
+            bed,
+            bed_first,
+            flow,
+            fan,
+            fan_off,
+            overhang_fan,
+            layer_time,
+        ] = self.filament_lists().map(|(key, text, single, min, max)| {
+            let list = number_list(key, text, min, max).unwrap_or_default();
+            list.get(tool as usize).copied().unwrap_or(single)
+        });
         let mut own = self.clone();
         own.nozzle_temp = nozzle;
         own.nozzle_temp_first_layer = first;
         own.bed_temp = bed;
         own.bed_temp_first_layer = bed_first;
         own.flow_ratio = flow;
+        own.fan_speed = fan;
+        // A speed above the one for short layers raises that one too.
+        own.fan_max_speed = own.fan_max_speed.max(fan);
+        own.fan_off_layers = fan_off.round() as u32;
+        own.overhang_fan_speed = overhang_fan;
+        own.min_layer_time = layer_time;
         Cow::Owned(own)
     }
 

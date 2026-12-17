@@ -8,6 +8,7 @@ mod estimate;
 mod preset;
 pub mod thumbnails;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::fmt::{self, Write};
@@ -2414,14 +2415,16 @@ fn write_layer(
     let settings = w.settings;
     // The fan is set at the start of the layer as the first path wants it
     // (bridges and overhangs aside).
-    let first = layer
-        .paths
-        .iter()
-        .find(|p| !p.points.is_empty())
-        .map_or(settings, |p| {
-            context.toolpaths.settings_on(p, layer, settings)
-        });
-    let start_fan = layer_fan(first, index, time);
+    let first =
+        layer
+            .paths
+            .iter()
+            .find(|p| !p.points.is_empty())
+            .map_or(Cow::Borrowed(settings), |p| {
+                let own = context.toolpaths.settings_on(p, layer, settings);
+                own.for_filament(p.extruder)
+            });
+    let start_fan = layer_fan(&first, index, time);
     let _ = writeln!(
         w.out,
         ";LAYER_CHANGE\n;Z:{:.3}\n;HEIGHT:{:.3}",
@@ -2626,13 +2629,15 @@ fn write_layer(
             w.go(first);
         }
         w.retraction = Retraction::of(own);
+        // The fan cools as the filament in use wants it.
+        let cooling = own.for_filament(path.extruder);
         let wanted = match path.kind {
-            PathKind::Bridge => own.bridge_fan_speed,
-            PathKind::OverhangWall | PathKind::OverhangWallFull => own.overhang_fan_speed,
-            PathKind::SupportInterface if own.support_interface_fan_speed >= 0.0 => {
-                own.support_interface_fan_speed
+            PathKind::Bridge => cooling.bridge_fan_speed,
+            PathKind::OverhangWall | PathKind::OverhangWallFull => cooling.overhang_fan_speed,
+            PathKind::SupportInterface if cooling.support_interface_fan_speed >= 0.0 => {
+                cooling.support_interface_fan_speed
             }
-            _ => layer_fan(own, index, time),
+            _ => layer_fan(&cooling, index, time),
         };
         if wanted != carry.fan {
             carry.fan = wanted;
@@ -3113,7 +3118,14 @@ fn slowdown(
     context: &Context,
 ) -> Result<(f64, f64), GcodeError> {
     let settings = w.settings;
-    let goal = settings.min_layer_time;
+    // A layer of several filaments cools as long as the slowest needs.
+    let goal = if settings.filament_min_layer_time.trim().is_empty() {
+        settings.min_layer_time
+    } else {
+        (layer.paths.iter())
+            .map(|path| settings.for_filament(path.extruder).min_layer_time)
+            .fold(0.0, f64::max)
+    };
     let fan_by_time = std::iter::once(settings)
         .chain(context.toolpaths.own_settings())
         .any(|s| s.fan_layer_time > 0.0);
@@ -4155,6 +4167,19 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
     use super::*;
     use slicer_core::Mesh;
+
+    #[test]
+    fn each_filament_cools_as_its_own_lists_say() {
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "2").unwrap();
+        settings.set("filament_fan_speed", "40,100").unwrap();
+        settings.set("filament_fan_off_layers", "3,1").unwrap();
+        let second = settings.for_filament(1);
+        assert_eq!(second.fan_speed, 100.0);
+        assert_eq!(second.fan_off_layers, 1);
+        assert_eq!(layer_fan(&second, 2, 100.0), 100.0);
+        assert_eq!(layer_fan(&settings.for_filament(0), 2, 100.0), 0.0);
+    }
 
     #[test]
     fn a_sink_gets_the_same_gcode_and_a_preview_the_same_map() {

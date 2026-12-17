@@ -1036,7 +1036,7 @@ pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
         .find(|(name, _)| Some(*name) == plate.as_deref())
         .map_or("hot_plate_temp", |&(_, temp)| temp);
     let bed_first = format!("{bed}_initial_layer");
-    [
+    let mut own: Vec<(&'static str, String)> = [
         ("nozzle_temperature", "filament_nozzle_temp"),
         (
             "nozzle_temperature_initial_layer",
@@ -1045,24 +1045,53 @@ pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
         (bed, "filament_bed_temp"),
         (bed_first.as_str(), "filament_bed_temp_first_layer"),
         ("filament_flow_ratio", "filament_flow_ratio"),
+        ("fan_max_speed", "filament_fan_speed"),
+        ("close_fan_the_first_x_layers", "filament_fan_off_layers"),
     ]
     .into_iter()
     .filter_map(|(theirs, ours)| {
-        let Some(Value::Array(values)) = entries.get(theirs) else {
-            return None;
-        };
-        // One value per filament, or the list says something else.
-        if values.len() != colours.len() {
-            return None;
-        }
-        let values: Vec<String> = values
-            .iter()
-            .map(|value| convert(Kind::Number, &text(value)?).ok())
-            .collect::<Option<_>>()?;
+        let values = filament_numbers(&entries, theirs, colours.len())?;
         let differ = values.iter().any(|value| *value != values[0]);
         differ.then(|| (ours, values.join(",")))
     })
-    .collect()
+    .collect();
+    // Not read from printer and filament profiles, so even values that all
+    // filaments share are taken from a project.
+    for (theirs, single, list) in [
+        (
+            "overhang_fan_speed",
+            "overhang_fan_speed",
+            "filament_overhang_fan_speed",
+        ),
+        (
+            "slow_down_layer_time",
+            "min_layer_time",
+            "filament_min_layer_time",
+        ),
+    ] {
+        if let Some(values) = filament_numbers(&entries, theirs, colours.len()) {
+            if values.iter().any(|value| *value != values[0]) {
+                own.push((list, values.join(",")));
+            } else if let Some(value) = values.into_iter().next() {
+                own.push((single, value));
+            }
+        }
+    }
+    own
+}
+
+/// The numbers of the list `key`, if it has one for each of `count`
+/// filaments.
+fn filament_numbers(entries: &Map<String, Value>, key: &str, count: usize) -> Option<Vec<String>> {
+    let Some(Value::Array(values)) = entries.get(key) else {
+        return None;
+    };
+    if values.len() != count {
+        return None;
+    }
+    (values.iter())
+        .map(|value| convert(Kind::Number, &text(value)?).ok())
+        .collect()
 }
 
 /// Filament settings of which a Bambu Studio project stores one column for
@@ -1896,5 +1925,25 @@ mod tests {
         assert_eq!(settings.filament_max_volumetric_speed, "12,16");
         let values = orca_filament_values(json);
         assert_eq!(values, [("filament_nozzle_temp", "255,220".to_string())]);
+    }
+
+    #[test]
+    fn a_project_gives_the_cooling_of_its_filaments() {
+        let json = r##"{
+            "filament_colour": ["#111111", "#222222"],
+            "fan_max_speed": ["90", "100"],
+            "close_fan_the_first_x_layers": ["3", "1"],
+            "overhang_fan_speed": ["100", "100"],
+            "slow_down_layer_time": ["12", "6"]
+        }"##;
+        assert_eq!(
+            orca_filament_values(json),
+            [
+                ("filament_fan_speed", "90,100".to_string()),
+                ("filament_fan_off_layers", "3,1".to_string()),
+                ("overhang_fan_speed", "100".to_string()),
+                ("filament_min_layer_time", "12,6".to_string()),
+            ]
+        );
     }
 }

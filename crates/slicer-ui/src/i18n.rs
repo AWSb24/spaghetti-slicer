@@ -258,7 +258,11 @@ fn german(text: &str) -> Option<&'static str> {
         "Split into pieces" => "In Teile trennen",
         "Subtract the others from the first" => "Die anderen vom ersten abziehen",
         "Skirt, supports, tower" => "Schürze, Stützen, Turm",
-        "Temperatures and flow per slot" => "Temperaturen und Fluss je Slot",
+        "Fan %" => "Lüfter %",
+        "Fan off layers" => "Schichten ohne Lüfter",
+        "Overhang fan %" => "Überhang-Lüfter %",
+        "Min. layer time s" => "Min. Schichtzeit s",
+        "Temperatures, flow and cooling per slot" => "Temperaturen, Fluss und Kühlung je Slot",
         "The project was saved for {}. Without it the filament changes of that printer are missing." => {
             "Das Projekt wurde für {} gespeichert. Ohne diesen Drucker fehlen dessen Filamentwechsel."
         }

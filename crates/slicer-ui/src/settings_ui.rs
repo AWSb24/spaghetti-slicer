@@ -728,7 +728,7 @@ pub fn filament_window(
             }
 
             ui.add_space(4.0);
-            egui::CollapsingHeader::new(tr("Temperatures and flow per slot"))
+            egui::CollapsingHeader::new(tr("Temperatures, flow and cooling per slot"))
                 .id_salt("filament_temperatures_header")
                 .show(ui, |ui| {
                     // Key, list of the settings, single value, range and
@@ -775,42 +775,75 @@ pub fn filament_window(
                             0.005,
                         ),
                     ];
-                    egui::Grid::new("filament_temperatures")
-                        .num_columns(columns.len() + 1)
-                        .spacing([12.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(tr("Slot")).small().color(theme::TEXT_WEAK));
-                            for name in ["Nozzle", "First layer", "Bed", "Bed first layer", "Flow"]
-                            {
-                                ui.label(RichText::new(tr(name)).small().color(theme::TEXT_WEAK));
-                            }
-                            ui.end_row();
-                            for index in 0..count {
-                                ui.label(RichText::new(format!("T{}", index + 1)).small());
-                                for (key, list, single, min, max, speed) in columns {
-                                    let mut value = filaments::slot_value(list, index, single);
-                                    let response = ui.add(
-                                        egui::DragValue::new(&mut value)
-                                            .speed(speed)
-                                            .range(min..=max),
-                                    );
-                                    if response.changed() {
-                                        let _ = editor.edit(
-                                            base,
-                                            common,
-                                            overrides,
-                                            key,
-                                            &filaments::set_slot_value(
-                                                list, index, value, count, single,
-                                            ),
-                                        );
-                                    }
-                                }
-                                ui.end_row();
-                            }
-                        });
-                    for (key, ..) in columns {
-                        if let Some(error) = editor.errors.get(key) {
+                    // The cooling settings get a grid of their own, so that
+                    // neither grid grows too wide.
+                    let cooling: [(&str, &str, f64, f64, f64, f64); 4] = [
+                        (
+                            "filament_fan_speed",
+                            &current.filament_fan_speed,
+                            current.fan_speed,
+                            0.0,
+                            100.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_fan_off_layers",
+                            &current.filament_fan_off_layers,
+                            f64::from(current.fan_off_layers),
+                            0.0,
+                            1000.0,
+                            0.1,
+                        ),
+                        (
+                            "filament_overhang_fan_speed",
+                            &current.filament_overhang_fan_speed,
+                            current.overhang_fan_speed,
+                            0.0,
+                            100.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_min_layer_time",
+                            &current.filament_min_layer_time,
+                            current.min_layer_time,
+                            0.0,
+                            600.0,
+                            1.0,
+                        ),
+                    ];
+                    let temperatures_titles =
+                        ["Nozzle", "First layer", "Bed", "Bed first layer", "Flow"];
+                    let cooling_titles = [
+                        "Fan %",
+                        "Fan off layers",
+                        "Overhang fan %",
+                        "Min. layer time s",
+                    ];
+                    slot_grid(
+                        ui,
+                        "filament_temperatures",
+                        &temperatures_titles,
+                        &columns,
+                        count,
+                        editor,
+                        base,
+                        common,
+                        overrides,
+                    );
+                    ui.add_space(4.0);
+                    slot_grid(
+                        ui,
+                        "filament_cooling",
+                        &cooling_titles,
+                        &cooling,
+                        count,
+                        editor,
+                        base,
+                        common,
+                        overrides,
+                    );
+                    for (key, ..) in columns.iter().chain(cooling.iter()) {
+                        if let Some(error) = editor.errors.get(*key) {
                             ui.colored_label(ui.visuals().error_fg_color, error);
                         }
                     }
@@ -951,6 +984,61 @@ pub fn filament_window(
     if !still_open {
         *open = false;
     }
+}
+
+/// One grid of per-slot settings: a "Slot" column and one `DragValue`
+/// column for every entry of `columns`, which holds the key, the list of
+/// the setting, its single value, the range and the drag speed. `titles`
+/// names the columns in the header row.
+#[allow(clippy::too_many_arguments)]
+fn slot_grid(
+    ui: &mut egui::Ui,
+    id: &str,
+    titles: &[&str],
+    columns: &[(&str, &str, f64, f64, f64, f64)],
+    count: usize,
+    editor: &mut SettingsEditor,
+    base: &Settings,
+    common: &mut CommonSettings,
+    overrides: &str,
+) {
+    egui::Grid::new(id)
+        .num_columns(columns.len() + 1)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new(tr("Slot")).small().color(theme::TEXT_WEAK));
+            for name in titles {
+                ui.label(RichText::new(tr(name)).small().color(theme::TEXT_WEAK));
+            }
+            ui.end_row();
+            for index in 0..count {
+                ui.label(RichText::new(format!("T{}", index + 1)).small());
+                for (key, list, single, min, max, speed) in columns {
+                    let mut value = filaments::slot_value(list, index, *single);
+                    let mut drag = egui::DragValue::new(&mut value)
+                        .speed(*speed)
+                        .range(*min..=*max);
+                    // Layers are whole numbers.
+                    if *key == "filament_fan_off_layers" {
+                        drag = drag.fixed_decimals(0);
+                    }
+                    let response = ui.add(drag);
+                    if response.changed() {
+                        if *key == "filament_fan_off_layers" {
+                            value = value.round();
+                        }
+                        let _ = editor.edit(
+                            base,
+                            common,
+                            overrides,
+                            key,
+                            &filaments::set_slot_value(list, index, value, count, *single),
+                        );
+                    }
+                }
+                ui.end_row();
+            }
+        });
 }
 
 /// Applies the settings of a [`filaments::resize_plan`] in order; the
