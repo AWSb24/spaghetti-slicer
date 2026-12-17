@@ -1057,19 +1057,52 @@ pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
     .collect();
     // Not read from printer and filament profiles, so even values that all
     // filaments share are taken from a project.
-    for (theirs, single, list) in [
+    let off = |key: &str, filament: usize| match entries.get(key) {
+        Some(Value::Array(values)) => values.get(filament).and_then(text).as_deref() == Some("0"),
+        _ => false,
+    };
+    // Without its switch a filament has no fan speed of its own for
+    // overhangs, and no shortest layer time.
+    let overhang = filament_numbers(&entries, "overhang_fan_speed", colours.len()).map(|values| {
+        let usual = filament_numbers(&entries, "fan_max_speed", colours.len());
+        (values.into_iter().enumerate())
+            .map(|(filament, value)| match &usual {
+                Some(usual) if off("enable_overhang_bridge_fan", filament) => {
+                    usual[filament].clone()
+                }
+                _ => value,
+            })
+            .collect::<Vec<_>>()
+    });
+    let layer_time =
+        filament_numbers(&entries, "slow_down_layer_time", colours.len()).map(|values| {
+            (values.into_iter().enumerate())
+                .map(|(filament, value)| {
+                    if off("slow_down_for_layer_cooling", filament) {
+                        "0".to_string()
+                    } else {
+                        value
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+    // The slowest speed that layer time slows down to goes with it.
+    if layer_time.is_some()
+        && let Some(Value::Array(speeds)) = entries.get("slow_down_min_speed")
+        && let Some(speed) = speeds.first().and_then(text)
+        && let Ok(speed) = convert(Kind::Number, &speed)
+    {
+        own.push(("min_print_speed", speed));
+    }
+    for (values, single, list) in [
         (
-            "overhang_fan_speed",
+            overhang,
             "overhang_fan_speed",
             "filament_overhang_fan_speed",
         ),
-        (
-            "slow_down_layer_time",
-            "min_layer_time",
-            "filament_min_layer_time",
-        ),
+        (layer_time, "min_layer_time", "filament_min_layer_time"),
     ] {
-        if let Some(values) = filament_numbers(&entries, theirs, colours.len()) {
+        if let Some(values) = values {
             if values.iter().any(|value| *value != values[0]) {
                 own.push((list, values.join(",")));
             } else if let Some(value) = values.into_iter().next() {
@@ -1123,21 +1156,40 @@ const PER_VARIANT: &[&str] = &[
     "pressure_advance",
     "fan_min_speed",
     "fan_max_speed",
+    // Not in Orca's list, but stored like this by Bambu Studio.
+    "slow_down_min_speed",
 ];
 
-/// Cuts the lists of [`PER_VARIANT`] down to the first column of every
-/// filament, the standard nozzle; `filament_self_index` names the filament
-/// of each column. `None` where there is nothing to cut.
+/// Cuts the lists of [`PER_VARIANT`] down to one column for every filament:
+/// that for the nozzle in use (`extruder_type` and `nozzle_volume_type`
+/// against `filament_extruder_variant`), else its first one;
+/// `filament_self_index` names the filament of each column. `None` where
+/// there is nothing to cut.
 fn one_per_filament(entries: &Map<String, Value>) -> Option<Map<String, Value>> {
     let Value::Array(index) = entries.get("filament_self_index")? else {
         return None;
     };
-    let mut seen = Vec::new();
-    let mut columns = Vec::new();
+    let first = |key| match entries.get(key) {
+        Some(Value::Array(values)) => values.first().and_then(text),
+        value => value.and_then(text),
+    };
+    let in_use = first("extruder_type")
+        .zip(first("nozzle_volume_type"))
+        .map(|(extruder, nozzle)| format!("{extruder} {nozzle}"));
+    let fits = |column: usize| match entries.get("filament_extruder_variant") {
+        Some(Value::Array(variants)) => variants.get(column).and_then(text) == in_use,
+        _ => false,
+    };
+    let mut seen: Vec<&Value> = Vec::new();
+    let mut columns: Vec<usize> = Vec::new();
     for (column, filament) in index.iter().enumerate() {
-        if !seen.contains(&filament) {
-            seen.push(filament);
-            columns.push(column);
+        match seen.iter().position(|&known| known == filament) {
+            None => {
+                seen.push(filament);
+                columns.push(column);
+            }
+            Some(at) if fits(column) && !fits(columns[at]) => columns[at] = column,
+            Some(_) => {}
         }
     }
     if columns.len() == index.len() {
@@ -1943,6 +1995,36 @@ mod tests {
                 ("filament_fan_off_layers", "3,1".to_string()),
                 ("overhang_fan_speed", "100".to_string()),
                 ("filament_min_layer_time", "12,6".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_column_of_the_nozzle_in_use_and_the_cooling_switches_count() {
+        let json = r##"{
+            "filament_colour": ["#111111", "#222222"],
+            "extruder_type": ["Direct Drive"],
+            "nozzle_volume_type": ["High Flow"],
+            "filament_self_index": ["1", "1", "2"],
+            "filament_extruder_variant": [
+                "Direct Drive Standard", "Direct Drive High Flow", "Direct Drive Standard"
+            ],
+            "nozzle_temperature": ["220", "230", "210"],
+            "fan_max_speed": ["90", "100"],
+            "overhang_fan_speed": ["100", "100"],
+            "enable_overhang_bridge_fan": ["0", "1"],
+            "slow_down_layer_time": ["12", "6"],
+            "slow_down_for_layer_cooling": ["1", "0"],
+            "slow_down_min_speed": ["20", "20", "20"]
+        }"##;
+        assert_eq!(
+            orca_filament_values(json),
+            [
+                ("filament_nozzle_temp", "230,210".to_string()),
+                ("filament_fan_speed", "90,100".to_string()),
+                ("min_print_speed", "20".to_string()),
+                ("filament_overhang_fan_speed", "90,100".to_string()),
+                ("filament_min_layer_time", "12,0".to_string()),
             ]
         );
     }
