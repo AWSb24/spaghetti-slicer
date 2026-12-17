@@ -3,6 +3,8 @@
 mod adaptive;
 mod arrange;
 mod comb;
+mod features;
+mod flush;
 mod infill;
 mod lightning;
 pub mod load;
@@ -22,6 +24,7 @@ mod tree;
 mod vase;
 
 pub use arrange::{Spot, arrange_footprints, arrange_outlines, arranges_outlines};
+pub use flush::soaked_up;
 pub use negatives::MAX_NEGATIVES;
 pub use objects::{
     HeightRange, MAX_MODIFIERS, MODIFIER_EXTRUDER, MODIFIER_SETTINGS, Modifier, OBJECT_SETTINGS,
@@ -1190,6 +1193,21 @@ fn generate_together(
         settings.support_interface_extruder,
         support_tool,
     );
+    for (key, number) in features::named(settings) {
+        if number > count {
+            diagnostics.push(
+                Diagnostic::warning(
+                    "slicing.missing_feature_extruder",
+                    format!(
+                        "{key} asks for extruder {number}, but the printer has {count} (extruder_count); the extruder of the object prints it"
+                    ),
+                )
+                .with("key", key)
+                .with("extruder", number)
+                .with("extruder_count", count),
+            );
+        }
+    }
     let (min, max) = mesh.bounds().ok_or(FdmError::EmptyModel)?;
     let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
     let volume = [
@@ -1543,6 +1561,8 @@ fn generate_together(
     // part of the layer that its objects cover. Where objects of different
     // extruders overlap, the higher extruder takes the overlap, so that a
     // part placed into another one (an inlay, a label) keeps its colour.
+    // Where painting decides the extruder, on every layer.
+    let mut painted_areas: Vec<Shapes> = Vec::new();
     let extruder_regions: Vec<(u32, Vec<Shapes>)> = if count > 1 && used.len() > 1 {
         // With compensation of their own several groups cut the regions of
         // the extruders to size (see `objects::split`), so these take the
@@ -1566,11 +1586,15 @@ fn generate_together(
             top: f64::from(settings.top_layer_count().max(1)) * settings.layer_height,
             bottom: f64::from(settings.bottom_layer_count().max(1)) * settings.layer_height,
         };
-        let own = painted::regions(&mesh, &used, &cut_heights, &depths).unwrap_or_else(|| {
-            (used.iter())
+        let own = match painted::regions(&mesh, &used, &cut_heights, &depths) {
+            Some(regions) => {
+                painted_areas = regions.painted;
+                regions.own
+            }
+            None => (used.iter())
                 .map(|&e| slice_mesh(&with_extruder(&mesh, e), &cut_heights))
-                .collect()
-        });
+                .collect(),
+        };
         let own: Vec<Vec<Shapes>> = own
             .into_iter()
             .map(|own| compensated(negatives::apply(own, &cuts), extruder_compensation))
@@ -1684,8 +1708,29 @@ fn generate_together(
         let shared = shared_work(&slices, &supports, &heights, index, &layer_plate, &skirt);
         // Skirt and brim lead the work of `extruder`, to be laid around the
         // prime tower or the raft once those are known.
-        let adhesion = shared.adhesion.len();
-        let mut groups = vec![(extruder, shared.adhesion)];
+        // The brim leaves them for the extruder of its own, except on a
+        // raft, around which it is laid later.
+        let brim_tool = features::extruder_of(&layer_plate, PathKind::Brim)
+            .filter(|&tool| tool != extruder && raft_settings.raft_layers == 0);
+        let (brim, around): (Vec<Work>, Vec<Work>) = shared
+            .adhesion
+            .into_iter()
+            .partition(|work| brim_tool.is_some() && is_brim(work));
+        let adhesion = around.len();
+        let mut groups = vec![(extruder, around)];
+        if let Some(tool) = brim_tool {
+            add_work(&mut groups, tool, brim);
+        }
+        // From a change of extruder up it prints every line type too.
+        let changed = changes.iter().any(|&(at, _)| tops[index] >= at - 1e-6);
+        let by_feature = |work: Vec<Work>, own: u32, settings: &Settings| {
+            if changed {
+                return vec![(own, work)];
+            }
+            let none = Shapes::new();
+            let painted = painted_areas.get(index).unwrap_or(&none);
+            features::split(work, own, settings, painted)
+        };
         if support_tool == extruder && interface_tool == extruder {
             groups[0].1.extend(shared.support);
             groups[0].1.extend(shared.interface);
@@ -1721,7 +1766,9 @@ fn generate_together(
                     cut_heights: &cut_heights,
                 },
             );
-            add_work(&mut groups, extruder, with_widths(work, layer_settings));
+            for (tool, work) in by_feature(work, extruder, layer_settings) {
+                add_work(&mut groups, tool, with_widths(work, layer_settings));
+            }
             if groups.len() > 1 {
                 groups.retain(|(_, work)| !work.is_empty());
             }
@@ -1752,7 +1799,9 @@ fn generate_together(
                 },
             );
             thin |= region_thin;
-            add_work(&mut groups, *e, with_widths(work, layer_settings));
+            for (tool, work) in by_feature(work, *e, layer_settings) {
+                add_work(&mut groups, tool, with_widths(work, layer_settings));
+            }
         }
         // A sliver of a region too small to print is no reason for a tool
         // change, which the prime tower would have to be printed for too.
@@ -1849,6 +1898,11 @@ fn generate_together(
             let layer_plate = widened(settings, index, first_width);
             let mut laid = Vec::new();
             adhesion_work(base, *support, around, index == 0, &layer_plate, &mut laid);
+            if features::extruder_of(&layer_plate, PathKind::Brim)
+                .is_some_and(|tool| tool != extruder && raft_settings.raft_layers == 0)
+            {
+                laid.retain(|work| !is_brim(work));
+            }
             work.splice(..*adhesion, laid);
         }
     }
@@ -1949,6 +2003,18 @@ fn generate_together(
         return Err(FdmError::Cancelled);
     }
     assign_objects(&mut layers, objects, placement, shift, &cut_heights);
+    // Support soaks up what a printer would otherwise flush into its chute.
+    if settings.flush_into_support
+        && settings.extruder_count > 1
+        && settings.toolchange_gcode.contains("flush_length")
+    {
+        let matrix = settings.flush_matrix().unwrap_or_default();
+        flush::into_support(&mut layers, settings, |from, to| {
+            (matrix.get(from as usize))
+                .and_then(|row| row.get(to as usize))
+                .map_or(0.0, |volume| volume * settings.flush_multiplier)
+        });
+    }
     // Every wall is split with the overhang speeds of its object and the
     // height range of its layer.
     let bands = |s: &Settings| (1..=4).any(|band| s.overhang_band_speed(band) > 0.0);
@@ -2415,6 +2481,8 @@ struct PrimeTower {
     start: usize,
     /// Line width.
     width: f64,
+    /// Loops of the brim around the foot of the tower.
+    brim: u32,
 }
 
 /// Layers of the prime tower too small for the purges of their tool
@@ -2453,7 +2521,14 @@ impl PrimeTower {
             return None;
         }
         // The settings were checked when they were read.
-        let matrix = settings.flush_matrix().unwrap_or_default();
+        // A printer that purges into its chute, as its tool change G-code
+        // says, only primes here.
+        let flushes_itself = settings.toolchange_gcode.contains("flush_length");
+        let matrix = if flushes_itself {
+            Vec::new()
+        } else {
+            settings.flush_matrix().unwrap_or_default()
+        };
         let mut tool = orders.iter().flatten().next().copied()?;
         let mut shares = Vec::new();
         let mut volumes = Vec::new();
@@ -2466,7 +2541,11 @@ impl PrimeTower {
                 if from != e {
                     changed.push(e);
                     let row = matrix.get(from as usize);
-                    volume.push(row.and_then(|r| r.get(e as usize)).copied().unwrap_or(0.0));
+                    volume.push(if flushes_itself {
+                        settings.prime_volume
+                    } else {
+                        row.and_then(|r| r.get(e as usize)).copied().unwrap_or(0.0)
+                    });
                 }
             }
             if changed.is_empty() {
@@ -2496,7 +2575,7 @@ impl PrimeTower {
         let width = settings.line_width;
         let mut purges = vec![None; layers];
         let mut short: Option<Shortfall> = None;
-        if !matrix.is_empty() {
+        if !matrix.is_empty() || flushes_itself {
             for (index, volume) in volumes.iter().enumerate().take(layers) {
                 if volume.is_empty() {
                     continue;
@@ -2522,6 +2601,15 @@ impl PrimeTower {
                 }
             }
         }
+        // The brim ends at the edge of the bed.
+        let brim = [
+            x - half,
+            settings.bed_size_x - x - half,
+            y - half,
+            settings.bed_size_y - y - half,
+        ]
+        .into_iter()
+        .fold(settings.prime_tower_brim_width, f64::min);
         Some(Self {
             footprint,
             shares,
@@ -2530,6 +2618,7 @@ impl PrimeTower {
             layers,
             start,
             width,
+            brim: (brim.max(0.0) / width + 1e-9).floor() as u32,
         })
     }
 
@@ -2582,6 +2671,21 @@ impl PrimeTower {
             return;
         };
         let width = self.width;
+        // The brim goes down first, from the outside in.
+        if share == 0 && index == self.start {
+            for ring in (1..=self.brim).rev() {
+                let out = (f64::from(ring) - 0.5) * width;
+                push_loops(
+                    contours(&polygon::offset(&self.footprint, out)),
+                    PathKind::PrimeTower,
+                    width,
+                    SeamPosition::Nearest,
+                    &NO_MARKS,
+                    position,
+                    paths,
+                );
+            }
+        }
         if share == 0 {
             let outline = contours(&polygon::offset(&self.footprint, -0.5 * width));
             let kind = PathKind::PrimeTower;
@@ -3465,6 +3569,14 @@ fn tidy_support(area: Shapes) -> Shapes {
                 .collect()
         })
         .collect()
+}
+
+/// Whether `work` is a piece of the brim.
+fn is_brim(work: &Work) -> bool {
+    matches!(
+        work,
+        Work::Loops(_, PathKind::Brim, ..) | Work::Polylines(_, PathKind::Brim, _)
+    )
 }
 
 /// Adds `work` to what extruder `e` prints in `groups`, which stay in
@@ -9002,6 +9114,58 @@ mod tests {
                 tower.map(Path::length).sum::<f64>() * section
             })
             .collect()
+    }
+
+    #[test]
+    fn the_prime_tower_has_its_brim_on_the_lowest_layer() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 20.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        let mesh = two_cubes(10.0, 2.0);
+        let plain = tower_volumes(&generate(&mesh, &settings).unwrap(), &settings);
+        settings.prime_tower_brim_width = 3.0;
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        let volumes = tower_volumes(&toolpaths, &settings);
+        assert!(volumes[0] > plain[0] * 1.3, "{volumes:?}");
+        assert_eq!(volumes[1..], plain[1..]);
+        let reach = (toolpaths.layers[0].paths.iter())
+            .filter(|p| p.kind == PathKind::PrimeTower)
+            .flat_map(|p| &p.points)
+            .map(|p| (p[0] - 150.0).abs())
+            .fold(0.0, f64::max);
+        assert!(reach > 12.0 && reach < 13.0, "{reach}");
+
+        // A tower at the edge of the bed has no room for one.
+        settings.prime_tower_x = 10.0;
+        let edge =
+            |settings: &Settings| tower_volumes(&generate(&mesh, settings).unwrap(), settings)[0];
+        let with = edge(&settings);
+        settings.prime_tower_brim_width = 0.0;
+        assert_eq!(with, edge(&settings));
+    }
+
+    #[test]
+    fn a_printer_that_flushes_itself_only_primes_into_the_tower() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 40.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        settings.prime_volume = 45.0;
+        settings.toolchange_gcode = "G1 E{flush_length_1}".into();
+        settings.set("flush_volumes", "0,900;900,0").unwrap();
+        let mesh = two_cubes(10.0, 2.0);
+        let mut diagnostics = Diagnostics::new();
+        let toolpaths = generate_reporting(&mesh, &settings, &mut diagnostics).unwrap();
+        assert!(diagnostics.is_empty(), "{:?}", diagnostics.codes());
+        // Far less than the purges: the prime volume, or the least a layer
+        // needs for the one above.
+        let solid = 39.1 * 39.1 * 0.2;
+        for volume in tower_volumes(&toolpaths, &settings) {
+            assert!(volume < 0.2 * solid, "{volume}");
+        }
     }
 
     #[test]

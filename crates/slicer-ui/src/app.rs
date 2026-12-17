@@ -36,7 +36,7 @@ use slicer_ui::profiles::{
 };
 use slicer_ui::project::{
     ProjectInfo, ProjectSettings, is_orca_project, is_project, load_orca_project, load_project,
-    project_file_name, save_project, with_project_extension,
+    project_file_name, project_printer, save_project, with_project_extension,
 };
 use slicer_ui::scene::{mesh_matrix, segment_owner};
 use slicer_ui::settings::{CommonSettings, SettingsFile, load_settings};
@@ -61,6 +61,7 @@ mod home_page;
 mod layer_panel;
 mod layer_plot;
 mod paint_panel;
+mod plate_panel;
 mod printer_picker;
 mod project_page;
 mod project_picture;
@@ -309,6 +310,9 @@ pub struct App {
     clipboard: Option<Item>,
     /// The printer or filament dialog, if open.
     profile_dialog: Option<ProfileKind>,
+    /// The printer the opened project of another slicer was saved for, to
+    /// offer it; a project does not choose the printer itself.
+    project_printer: Option<String>,
     /// Whether the filament slots and flush volumes are open.
     filament_window: bool,
     /// What is typed into the kind fields of the filament window, by slot.
@@ -415,6 +419,7 @@ impl App {
             color_by: ColorBy::LineType,
             clipboard: None,
             profile_dialog: None,
+            project_printer: None,
             filament_window: false,
             filament_drafts: BTreeMap::new(),
             wizard: (!setup.done).then(|| Wizard::new(&setup)),
@@ -647,6 +652,7 @@ impl App {
         };
         remember(&mut self.recent, path);
         self.recent_entries.remove(path);
+        self.project_printer = (!own).then(|| project_printer(bytes)).flatten();
         let settings = project.settings;
         self.info = project.info;
         self.use_settings_files(settings.files.clone());
@@ -795,6 +801,7 @@ impl App {
         self.tree = None;
         self.reset_drafts(None);
         self.project_path = None;
+        self.project_printer = None;
         self.info = ProjectInfo::default();
         self.confirm_new = false;
         self.tab = Tab::Plate;
@@ -895,9 +902,11 @@ impl App {
     /// Keeps the check of the plate up to date: starts it once the plate
     /// has stayed unchanged for [`CHECK_DELAY`] and collects its result.
     fn poll_check(&mut self, ctx: &egui::Context) {
-        let settings = match &self.current {
-            Ok(settings) if !self.plate.items.is_empty() && self.plate.check(settings).is_ok() => {
-                settings.clone()
+        let settings = match self.shown_plate_settings() {
+            Some(settings)
+                if !self.plate.items.is_empty() && self.plate.check(&settings).is_ok() =>
+            {
+                settings
             }
             _ => {
                 self.check = None;
@@ -964,9 +973,16 @@ impl App {
             .filter(|check| {
                 check.serial == self.plate.serial
                     && check.placements == self.plate.placements()
-                    && self.current.as_ref() == Ok(&check.settings)
+                    && self.shown_plate_settings().as_ref() == Some(&check.settings)
             })
             .and_then(|check| check.outcome.as_ref())
+    }
+
+    /// The settings the plate shown prints with: the project's with the
+    /// plate's own values over them; `None` while they cannot be built.
+    fn shown_plate_settings(&self) -> Option<Settings> {
+        let settings = self.current.as_ref().ok()?;
+        Some(self.plate.apply(settings))
     }
 
     /// Why slicing is not possible now, if it is not.
@@ -976,7 +992,7 @@ impl App {
             Err(error) if !self.plate.items.is_empty() => return Some(error.message.clone()),
             Err(_) => &self.base,
         };
-        if let Err(error) = self.plate.check(settings) {
+        if let Err(error) = self.plate.check(&self.plate.apply(settings)) {
             return Some(error.message);
         }
         match self.check_outcome() {
@@ -986,10 +1002,10 @@ impl App {
     }
 
     fn start_slice(&mut self, ctx: &egui::Context) {
-        let Ok(settings) = &self.current else {
+        let Some(settings) = self.shown_plate_settings() else {
             return;
         };
-        let own = match self.plate.own_settings(settings) {
+        let own = match self.plate.own_settings(&settings) {
             Ok(own) => own,
             Err(error) => {
                 self.note(Level::Error, error.message);
@@ -998,7 +1014,7 @@ impl App {
         };
         let request = SliceRequest {
             objects: self.plate.meshes(),
-            settings: settings.clone(),
+            settings,
             own,
         };
         let request = self.calibrated(request);
@@ -1059,13 +1075,18 @@ impl App {
                     ),
                 );
                 self.notes.extend(result.warnings.iter().map(Note::from));
-                if let Ok(settings) = &self.current {
+                if let Some(settings) = self.shown_plate_settings() {
                     self.moves = None;
+                    // The first slice with several filaments opens in their
+                    // colours, as in Orca Slicer.
+                    if self.sliced.is_none() && result.output.stats.extruders.len() > 1 {
+                        self.color_by = ColorBy::Filament;
+                    }
                     self.sliced = Some(Sliced {
                         gcode: GcodeIndex::new(&result.output.gcode),
                         lengths: length_by_kind(&result.toolpaths.layers),
                         result,
-                        settings: settings.clone(),
+                        settings,
                         placements: self.plate.placements(),
                         serial: self.plate.serial,
                     });
@@ -1092,7 +1113,7 @@ impl App {
         self.sliced.as_ref().is_some_and(|sliced| {
             sliced.serial == self.plate.serial
                 && sliced.placements == self.plate.placements()
-                && self.current.as_ref() == Ok(&sliced.settings)
+                && self.shown_plate_settings().as_ref() == Some(&sliced.settings)
         })
     }
 
@@ -1229,6 +1250,26 @@ impl App {
         let process_summary = format!("{} mm", shown.layer_height);
         let mut remove = None;
 
+        if let Some(name) = self.project_printer.clone()
+            && self.base.printer_preset != name
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                tr("The project was saved for {}. Without it the filament changes of that printer are missing.")
+                    .replace("{}", &name),
+            );
+            ui.horizontal(|ui| {
+                if ui.button(tr("Use this printer")).clicked() {
+                    self.read_settings_files(&[slicer_ui::profiles::preset_path(&name)]);
+                    self.project_printer = None;
+                }
+                if ui.button(tr("Keep mine")).clicked() {
+                    self.project_printer = None;
+                }
+            });
+            ui.add_space(6.0);
+        }
+
         if Self::section_head(ui, Icon::Printer, "Printer", &printer_summary) {
             ui.horizontal(|ui| {
                 if let Some(chosen) = self.profiles.combo(ui, &paths, 0, 32.0) {
@@ -1304,6 +1345,16 @@ impl App {
 
         if Self::section_head(ui, Icon::Objects, "Objects", &objects_summary) {
             self.objects(ui);
+            ui.add_space(6.0);
+        }
+
+        let plate_summary = if self.plate.name.is_empty() {
+            (self.plates.current() + 1).to_string()
+        } else {
+            self.plate.name.clone()
+        };
+        if Self::section_head(ui, Icon::Arrange, "Plate", &plate_summary) {
+            self.plate_panel(ui, &shown);
             ui.add_space(6.0);
         }
 
@@ -3266,6 +3317,8 @@ impl App {
                                     ui.label(format!("{:.1}", travel / total_time * 100.0));
                                     ui.end_row();
                                 });
+                        } else if self.color_by == ColorBy::Filament {
+                            legend_filaments(ui, stats, &sliced.settings);
                         } else if let Some((lo, hi)) = range {
                             color_scale(ui, lo, hi, self.color_by.unit());
                         }
@@ -3388,7 +3441,10 @@ impl App {
                 let models = if *count == 1 { "model" } else { "models" };
                 let button = ui
                     .add(egui::Button::selectable(index == current, text))
-                    .on_hover_text(format!("Plate {}: {count} {models}", index + 1));
+                    .on_hover_text(match self.plates.name(index, &self.plate) {
+                        "" => format!("Plate {}: {count} {models}", index + 1),
+                        name => format!("Plate {} ({name}): {count} {models}", index + 1),
+                    });
                 if button.clicked() {
                     self.show_plate(index);
                 }
@@ -3842,6 +3898,11 @@ impl App {
         let scene = Scene {
             bed,
             bed_round: settings.bed_round,
+            // Where the prime tower will stand; the preview shows the one
+            // that was sliced.
+            tower: Some(self.plate.apply(settings))
+                .filter(|s| self.tab == Tab::Plate && s.extruder_count > 1)
+                .map(|s| [s.prime_tower_x, s.prime_tower_y, s.prime_tower_width]),
             height: settings.max_print_height,
             serial: self.plate.serial,
             models,
@@ -3865,6 +3926,7 @@ impl App {
                 .filter(|_| self.tab == Tab::Plate)
                 .map(|paint| (paint.brush, self.filament_colours())),
         };
+        let tower = scene.tower;
         let (event, response) = self.view3d.show(ui, &scene);
         if self.face_mode
             || ((self.paint.is_some() || self.measure.is_some()) && self.tab == Tab::Plate)
@@ -3945,6 +4007,11 @@ impl App {
                     item.placement.scale = scale.clamp(min, max);
                 }
             }
+            Event::MoveTower(delta) => {
+                if let Some(tower) = tower {
+                    self.move_tower(tower, bed, delta);
+                }
+            }
             Event::Move(index, [dx, dy]) => {
                 self.plate.select_only(index);
                 if let Some(item) = self.plate.items.get_mut(index) {
@@ -3971,7 +4038,53 @@ fn volume_color(kind: VolumeKind, selected: bool) -> [u8; 3] {
     }
 }
 
-/// A colour bar from `lo` to `hi` with its ends and middle labelled.
+/// The filaments of the print with their colour, length, weight and time.
+fn legend_filaments(ui: &mut egui::Ui, stats: &slicer_gcode::Stats, settings: &Settings) {
+    // With one extruder the print has no list of them: it is the totals.
+    let rows: Vec<(u32, f64, f64, f64)> = if stats.extruders.is_empty() {
+        vec![(
+            0,
+            stats.filament_length_mm,
+            stats.filament_weight_g,
+            stats.print_time_s,
+        )]
+    } else {
+        stats
+            .extruders
+            .iter()
+            .map(|e| {
+                (
+                    e.extruder,
+                    e.filament_length_mm,
+                    e.filament_weight_g,
+                    e.print_time_s,
+                )
+            })
+            .collect()
+    };
+    egui::Grid::new("legend_filaments")
+        .num_columns(5)
+        .spacing([10.0, 3.0])
+        .show(ui, |ui| {
+            ui.label("");
+            for title in ["Filament", "Length", "Weight", "Time"] {
+                ui.label(RichText::new(tr(title)).strong());
+            }
+            ui.end_row();
+            for (extruder, length, weight, time) in rows {
+                let [r, g, b] = filaments::slot_colour(settings, extruder as usize);
+                let (swatch, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(swatch, 1.0, Color32::from_rgb(r, g, b));
+                ui.label((extruder + 1).to_string());
+                ui.label(format!("{:.2} m", length / 1000.0));
+                ui.label(format!("{weight:.2} g"));
+                ui.label(format_duration(time));
+                ui.end_row();
+            }
+        });
+}
+
 /// Shows time and filament usage for the currently shown layer.
 fn legend_layer_usage(ui: &mut egui::Ui, layer: usize, usage: Option<&Usage>) {
     let Some(u) = usage else { return };
@@ -4033,6 +4146,7 @@ fn legend_object_usage(ui: &mut egui::Ui, rows: &[(String, Usage)]) {
         });
 }
 
+/// A colour bar from `lo` to `hi` with its ends and middle labelled.
 fn color_scale(ui: &mut egui::Ui, lo: f64, hi: f64, unit: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(240.0, 14.0), Sense::hover());
     let steps = 48;
@@ -4393,8 +4507,9 @@ impl eframe::App for App {
             self.wizard = None;
             self.finish_setup(end);
         }
-        // A change is one step once the mouse is let go.
-        if !ctx.input(|i| i.pointer.any_down()) {
+        // A change is one step once the mouse is let go, and a text once it
+        // is left.
+        if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
             self.plates.settle(&self.plate);
         }
     }
@@ -4483,6 +4598,7 @@ mod tests {
         let model = Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 2.0)).unwrap();
         app.plate.add(model, &app.base);
         app.project_path = Some(PathBuf::from("a.3mf"));
+        app.project_printer = Some("Bambu Lab X1 Carbon 0.4 nozzle".into());
 
         // Models on the plate are only discarded after asking.
         app.request_new_project();
@@ -4492,6 +4608,7 @@ mod tests {
         app.new_project();
         assert!(app.plate.items.is_empty());
         assert!(app.project_path.is_none());
+        assert!(app.project_printer.is_none());
         assert!(!app.confirm_new);
     }
 }

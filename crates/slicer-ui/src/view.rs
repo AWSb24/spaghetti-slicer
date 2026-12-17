@@ -14,6 +14,8 @@ pub const NO_VALUE: [u8; 3] = [0x80, 0x80, 0x80];
 pub enum ColorBy {
     /// The kind of every line, in fixed colours.
     LineType,
+    /// The colour of the filament that prints the line.
+    Filament,
     /// The speed it is printed at, from slow (blue) to fast (red).
     Speed,
     /// The height of its layer.
@@ -32,8 +34,9 @@ pub enum ColorBy {
 
 impl ColorBy {
     /// Every mode with its name for the legend.
-    pub const ALL: [(ColorBy, &'static str); 8] = [
+    pub const ALL: [(ColorBy, &'static str); 9] = [
         (ColorBy::LineType, "Line type"),
+        (ColorBy::Filament, "Filament"),
         (ColorBy::Speed, "Speed"),
         (ColorBy::LayerHeight, "Layer height"),
         (ColorBy::Width, "Line width"),
@@ -46,7 +49,7 @@ impl ColorBy {
     /// The unit of the values shown.
     pub fn unit(self) -> &'static str {
         match self {
-            ColorBy::LineType => "",
+            ColorBy::LineType | ColorBy::Filament => "",
             ColorBy::Speed => "mm/s",
             ColorBy::LayerHeight | ColorBy::Width => "mm",
             ColorBy::Flow => "mm³/s",
@@ -79,7 +82,7 @@ impl ColorBy {
         preview: Option<&PathPreview>,
     ) -> Option<f64> {
         match self {
-            ColorBy::LineType => None,
+            ColorBy::LineType | ColorBy::Filament => None,
             ColorBy::Speed => Some(preview.map_or_else(
                 || slicer_gcode::print_speed(settings, path, layer, index),
                 |p| p.speed_mm_s,
@@ -131,6 +134,9 @@ impl ColorBy {
         match (self.value(path, index, layer, settings, preview), range) {
             (Some(v), Some((lo, hi))) if hi > lo => gradient((v - lo) / (hi - lo)),
             (Some(_), _) => gradient(0.5),
+            (None, _) if self == ColorBy::Filament => {
+                crate::filaments::slot_colour(settings, path.extruder as usize)
+            }
             (None, _) if self == ColorBy::LineType => path_color(path.kind),
             (None, _) => NO_VALUE,
         }
@@ -388,6 +394,22 @@ mod tests {
     }
 
     #[test]
+    fn paths_take_the_colour_of_their_filament() {
+        let mut settings = Settings::default();
+        let mesh = slicer_core::Mesh::cuboid(10.0, 10.0, 1.0);
+        let toolpaths = slicer_fdm::generate(&mesh, &settings).unwrap();
+        settings.set("filament_colours", "#FF0000").unwrap();
+        let layer = &toolpaths.layers[0];
+        let mut path = layer.paths[0].clone();
+        let colour = |path: &Path| ColorBy::Filament.color(path, 0, layer, &settings, None, None);
+        assert_eq!(colour(&path), [255, 0, 0]);
+        // A slot without a colour of its own takes the first one.
+        path.extruder = 7;
+        assert_eq!(colour(&path), slicer_core::thumbnail::DEFAULT_COLORS[0]);
+        assert_eq!(ColorBy::Filament.range(&toolpaths, &settings, None), None);
+    }
+
+    #[test]
     fn writer_values_colour_the_preview() {
         let settings = Settings {
             nozzle_temp_first_layer: 215.0,
@@ -430,7 +452,7 @@ mod tests {
         );
         assert_eq!(fan, NO_VALUE);
         assert!(ColorBy::Temperature.needs_map() && !ColorBy::Speed.needs_map());
-        assert_eq!(ColorBy::ALL.len(), 8);
+        assert_eq!(ColorBy::ALL.len(), 9);
     }
 
     #[test]

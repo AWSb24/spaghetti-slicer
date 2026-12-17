@@ -5,6 +5,7 @@
 //! example a printer, a material and a process file; a later file overrides
 //! an earlier one. The files themselves are not tied to one of these roles.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -14,7 +15,10 @@ pub mod catalog;
 pub mod info;
 pub mod orca;
 pub use info::{SETTINGS_INFO, SettingInfo, UNITS, ValueKind, setting_info};
-pub use orca::{OrcaImport, import_orca, import_orca_values};
+pub use orca::{
+    OrcaImport, import_orca, import_orca_values, orca_filament_values, orca_plate_values,
+    orca_printer_name, orca_sequence_values,
+};
 
 /// G-code dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +409,37 @@ pub struct Settings {
     pub bed_temp: f64,
     /// Bed temperature on the first layer.
     pub bed_temp_first_layer: f64,
+    /// `nozzle_temp` of every extruder, separated by commas in the order of
+    /// the extruders. Extruders without an entry keep `nozzle_temp`.
+    pub filament_nozzle_temp: String,
+    /// `nozzle_temp_first_layer` of every extruder, like
+    /// `filament_nozzle_temp`.
+    pub filament_nozzle_temp_first_layer: String,
+    /// `bed_temp` of every extruder's filament, like `filament_nozzle_temp`.
+    /// The bed takes the highest of the filaments that print.
+    pub filament_bed_temp: String,
+    /// `bed_temp_first_layer` of every extruder's filament, like
+    /// `filament_bed_temp`.
+    pub filament_bed_temp_first_layer: String,
+    /// `flow_ratio` of every extruder's filament, like
+    /// `filament_nozzle_temp`; it takes the place of the flow ratio of
+    /// objects and height ranges too.
+    pub filament_flow_ratio: String,
+    /// `fan_speed` of every extruder, like `filament_nozzle_temp`; it takes
+    /// the place of the fan speed of objects and height ranges too.
+    pub filament_fan_speed: String,
+    /// `fan_off_layers` of every extruder, in whole layers, likewise.
+    pub filament_fan_off_layers: String,
+    /// `overhang_fan_speed` of every extruder, likewise.
+    pub filament_overhang_fan_speed: String,
+    /// `min_layer_time` of every extruder, likewise. A layer printed with
+    /// several filaments takes the longest of their times.
+    pub filament_min_layer_time: String,
+    /// `pressure_advance` of every extruder, likewise; written again after
+    /// every tool change to a filament with a value above 0.
+    pub filament_pressure_advance: String,
+    /// `retraction_length` of every extruder, likewise.
+    pub filament_retraction_length: String,
     /// Part cooling fan speed in percent.
     pub fan_speed: f64,
     /// Number of initial layers printed with the fan off.
@@ -908,6 +943,32 @@ pub struct Settings {
     /// printed as interface too, so that only the interface material
     /// touches the model there.
     pub support_interface_extruder: u32,
+    /// Extruder that prints the outer walls of all objects (counted from
+    /// 1); 0 keeps the extruder of the object or part. Like the other
+    /// `*_extruder` settings of line types it goes before the extruder of
+    /// the object or part and after painting: where triangles are painted
+    /// or coloured, their extruder prints every line type. Only with more
+    /// than one extruder (`extruder_count`); a number above it is reported
+    /// and counts as 0.
+    pub outer_wall_extruder: u32,
+    /// Extruder of the inner walls; 0 as in `outer_wall_extruder`. Gap fill
+    /// between the walls prints with the inner walls, or with the outer
+    /// ones when there is only one wall (`wall_loops`).
+    pub inner_wall_extruder: u32,
+    /// Extruder of the sparse infill; 0 as in `outer_wall_extruder`.
+    pub sparse_infill_extruder: u32,
+    /// Extruder of the solid infill inside the part and of bridges; 0 as in
+    /// `outer_wall_extruder`.
+    pub solid_infill_extruder: u32,
+    /// Extruder of the top surfaces and their ironing; 0 as in
+    /// `outer_wall_extruder`.
+    pub top_surface_extruder: u32,
+    /// Extruder of the solid infill of the first layer; 0 as in
+    /// `outer_wall_extruder`.
+    pub bottom_surface_extruder: u32,
+    /// Extruder of the brim; 0 keeps the one that prints the skirt. Has no
+    /// effect with a raft (`raft_layers`).
+    pub brim_extruder: u32,
     /// Side of the square tower that every tool change primes the new
     /// extruder into, on every layer up to the last tool change; 0 disables
     /// it. Only used with more than one extruder.
@@ -916,6 +977,19 @@ pub struct Settings {
     pub prime_tower_x: f64,
     /// Y of the centre of the prime tower on the bed.
     pub prime_tower_y: f64,
+    /// Where the tool change G-code purges by itself, as the printers that
+    /// flush into a chute do (it then uses `flush_length`): how much every
+    /// tool change primes into the tower, in mm³. The purge volumes
+    /// (`flush_volumes`) go to that G-code alone there.
+    pub prime_volume: f64,
+    /// After a change of filament, print the support still to come on the
+    /// layer first, with the new filament, and flush that much less. Only
+    /// with a printer that flushes into its chute, and only support without
+    /// a filament of its own.
+    pub flush_into_support: bool,
+    /// Width of the brim around the foot of the prime tower, on its lowest
+    /// layer, in mm; 0 prints none.
+    pub prime_tower_brim_width: f64,
     /// How much a tool change purges into the prime tower, in mm³ of
     /// filament, for every pair of extruders: `extruder_count` ×
     /// `extruder_count` numbers separated by commas, row by row, row i
@@ -1371,6 +1445,17 @@ impl Default for Settings {
             min_print_speed: 10.0,
             max_volumetric_speed: 0.0,
             filament_max_volumetric_speed: String::new(),
+            filament_nozzle_temp: String::new(),
+            filament_nozzle_temp_first_layer: String::new(),
+            filament_bed_temp: String::new(),
+            filament_bed_temp_first_layer: String::new(),
+            filament_flow_ratio: String::new(),
+            filament_fan_speed: String::new(),
+            filament_fan_off_layers: String::new(),
+            filament_overhang_fan_speed: String::new(),
+            filament_min_layer_time: String::new(),
+            filament_pressure_advance: String::new(),
+            filament_retraction_length: String::new(),
             max_external_volumetric_speed: 0.0,
             filament_max_external_volumetric_speed: String::new(),
             max_volumetric_extrusion_rate_slope: 0.0,
@@ -1488,9 +1573,19 @@ impl Default for Settings {
             support_soluble: false,
             support_extruder: 0,
             support_interface_extruder: 0,
+            outer_wall_extruder: 0,
+            inner_wall_extruder: 0,
+            sparse_infill_extruder: 0,
+            solid_infill_extruder: 0,
+            top_surface_extruder: 0,
+            bottom_surface_extruder: 0,
+            brim_extruder: 0,
             prime_tower_width: 15.0,
             prime_tower_x: 190.0,
             prime_tower_y: 190.0,
+            prime_volume: 45.0,
+            flush_into_support: false,
+            prime_tower_brim_width: 0.0,
             flush_volumes: String::new(),
             flush_multiplier: 1.0,
             flush_from_colours: false,
@@ -1701,6 +1796,16 @@ fn shell_count(layers: u32, thickness: f64, layer_height: f64) -> u32 {
 }
 
 fn volumetric_list(key: &'static str, text: &str) -> Result<Vec<f64>, SettingsError> {
+    number_list(key, text, 0.0, 1000.0)
+}
+
+/// Numbers separated by commas, each from `min` to `max`.
+fn number_list(
+    key: &'static str,
+    text: &str,
+    min: f64,
+    max: f64,
+) -> Result<Vec<f64>, SettingsError> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -1710,7 +1815,7 @@ fn volumetric_list(key: &'static str, text: &str) -> Result<Vec<f64>, SettingsEr
             let value: f64 = entry
                 .parse()
                 .map_err(|_| SettingsError::Parse(format!("{key}: '{entry}' is not a number")))?;
-            range(key, value, 0.0, 1000.0)?;
+            range(key, value, min, max)?;
             Ok(value)
         })
         .collect()
@@ -1908,6 +2013,9 @@ impl Settings {
         self.filament_colours()?;
         self.filament_types()?;
         self.filament_max_volumetric_speeds()?;
+        for (key, text, _, min, max) in self.filament_lists() {
+            number_list(key, text, min, max)?;
+        }
         self.pause_height_list()?;
         self.colour_change_height_list()?;
         self.extruder_change_list()?;
@@ -2008,6 +2116,145 @@ impl Settings {
         }
         changes.sort_by(|a, b| a.0.total_cmp(&b.0));
         Ok(changes)
+    }
+
+    /// The settings that differ from filament to filament: key, text, the
+    /// single value they take the place of, and its limits.
+    fn filament_lists(&self) -> [(&'static str, &str, f64, f64, f64); 11] {
+        [
+            (
+                "filament_nozzle_temp",
+                &self.filament_nozzle_temp,
+                self.nozzle_temp,
+                0.0,
+                500.0,
+            ),
+            (
+                "filament_nozzle_temp_first_layer",
+                &self.filament_nozzle_temp_first_layer,
+                self.nozzle_temp_first_layer,
+                0.0,
+                500.0,
+            ),
+            (
+                "filament_bed_temp",
+                &self.filament_bed_temp,
+                self.bed_temp,
+                0.0,
+                200.0,
+            ),
+            (
+                "filament_bed_temp_first_layer",
+                &self.filament_bed_temp_first_layer,
+                self.bed_temp_first_layer,
+                0.0,
+                200.0,
+            ),
+            (
+                "filament_flow_ratio",
+                &self.filament_flow_ratio,
+                self.flow_ratio,
+                0.5,
+                2.0,
+            ),
+            (
+                "filament_fan_speed",
+                &self.filament_fan_speed,
+                self.fan_speed,
+                0.0,
+                100.0,
+            ),
+            (
+                "filament_fan_off_layers",
+                &self.filament_fan_off_layers,
+                f64::from(self.fan_off_layers),
+                0.0,
+                1000.0,
+            ),
+            (
+                "filament_overhang_fan_speed",
+                &self.filament_overhang_fan_speed,
+                self.overhang_fan_speed,
+                0.0,
+                100.0,
+            ),
+            (
+                "filament_min_layer_time",
+                &self.filament_min_layer_time,
+                self.min_layer_time,
+                0.0,
+                600.0,
+            ),
+            (
+                "filament_pressure_advance",
+                &self.filament_pressure_advance,
+                self.pressure_advance,
+                0.0,
+                2.0,
+            ),
+            (
+                "filament_retraction_length",
+                &self.filament_retraction_length,
+                self.retraction_length,
+                0.0,
+                20.0,
+            ),
+        ]
+    }
+
+    /// Whether some temperature, flow, cooling or extrusion setting differs
+    /// from filament to filament.
+    pub fn has_filament_values(&self) -> bool {
+        (self.filament_lists().iter()).any(|(_, text, ..)| !text.trim().is_empty())
+    }
+
+    /// The settings the filament of extruder `tool` (from 0) prints with:
+    /// its temperatures, flow ratio and cooling from the lists `filament_…`
+    /// in place of the single values, where the lists have an entry for it.
+    pub fn for_filament(&self, tool: u32) -> Cow<'_, Settings> {
+        if !self.has_filament_values() {
+            return Cow::Borrowed(self);
+        }
+        let [
+            nozzle,
+            first,
+            bed,
+            bed_first,
+            flow,
+            fan,
+            fan_off,
+            overhang_fan,
+            layer_time,
+            pressure_advance,
+            retraction,
+        ] = self.filament_lists().map(|(key, text, single, min, max)| {
+            let list = number_list(key, text, min, max).unwrap_or_default();
+            list.get(tool as usize).copied().unwrap_or(single)
+        });
+        let mut own = self.clone();
+        own.nozzle_temp = nozzle;
+        own.nozzle_temp_first_layer = first;
+        own.bed_temp = bed;
+        own.bed_temp_first_layer = bed_first;
+        own.flow_ratio = flow;
+        own.fan_speed = fan;
+        // A speed above the one for short layers raises that one too.
+        own.fan_max_speed = own.fan_max_speed.max(fan);
+        own.fan_off_layers = fan_off.round() as u32;
+        own.overhang_fan_speed = overhang_fan;
+        own.min_layer_time = layer_time;
+        own.pressure_advance = pressure_advance;
+        own.retraction_length = retraction;
+        Cow::Owned(own)
+    }
+
+    /// The entry of `filament_flow_ratio` of extruder `tool`, if it has one.
+    pub fn filament_flow(&self, tool: u32) -> Option<f64> {
+        if self.filament_flow_ratio.trim().is_empty() {
+            return None;
+        }
+        let entry = self.filament_flow_ratio.split(',').nth(tool as usize)?;
+        entry.trim().parse().ok()
     }
 
     /// The limits of `filament_max_volumetric_speed` in mm³/s in the order
@@ -2576,9 +2823,53 @@ impl Settings {
                 0.0,
                 16.0,
             ),
+            (
+                "outer_wall_extruder",
+                f64::from(self.outer_wall_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "inner_wall_extruder",
+                f64::from(self.inner_wall_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "sparse_infill_extruder",
+                f64::from(self.sparse_infill_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "solid_infill_extruder",
+                f64::from(self.solid_infill_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "top_surface_extruder",
+                f64::from(self.top_surface_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "bottom_surface_extruder",
+                f64::from(self.bottom_surface_extruder),
+                0.0,
+                16.0,
+            ),
+            ("brim_extruder", f64::from(self.brim_extruder), 0.0, 16.0),
             ("prime_tower_width", self.prime_tower_width, 0.0, 100.0),
             ("prime_tower_x", self.prime_tower_x, tower_x.0, tower_x.1),
             ("prime_tower_y", self.prime_tower_y, tower_y.0, tower_y.1),
+            ("prime_volume", self.prime_volume, 0.0, 1000.0),
+            (
+                "prime_tower_brim_width",
+                self.prime_tower_brim_width,
+                0.0,
+                20.0,
+            ),
             ("flush_multiplier", self.flush_multiplier, 0.0, 10.0),
             ("outer_wall_speed", self.outer_wall_speed, 1.0, 1000.0),
             ("inner_wall_speed", self.inner_wall_speed, 1.0, 1000.0),
@@ -2805,6 +3096,19 @@ impl Settings {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn filaments_take_their_own_temperatures_and_flow() {
+        let mut settings = Settings::default();
+        assert!(matches!(settings.for_filament(1), Cow::Borrowed(_)));
+        settings.set("filament_nozzle_temp", "255,220").unwrap();
+        settings.set("filament_flow_ratio", "0.95").unwrap();
+        assert_eq!(settings.for_filament(1).nozzle_temp, 220.0);
+        // Without an entry the single value stays.
+        assert_eq!(settings.for_filament(1).flow_ratio, settings.flow_ratio);
+        assert_eq!(settings.for_filament(5).nozzle_temp, settings.nozzle_temp);
+        assert!(settings.set("filament_bed_temp", "60,999").is_err());
+    }
 
     #[test]
     fn defaults_are_valid_and_roundtrip() {

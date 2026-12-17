@@ -1225,6 +1225,7 @@ fn app_project() -> Vec<u8> {
             },
         ],
         plates: vec![vec![item(0, &[("wall_loops", "4")])], vec![item(1, &[])]],
+        plate_properties: Vec::new(),
     };
     write_project(&project, Vec::new()).unwrap()
 }
