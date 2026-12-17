@@ -1027,6 +1027,7 @@ pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
     let Ok(Value::Object(entries)) = serde_json::from_str(json) else {
         return Vec::new();
     };
+    let entries = one_per_filament(&entries).unwrap_or(entries);
     let Some(Value::Array(colours)) = entries.get("filament_colour") else {
         return Vec::new();
     };
@@ -1064,8 +1065,71 @@ pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
     .collect()
 }
 
+/// Filament settings of which a Bambu Studio project stores one column for
+/// every nozzle variant of a filament, not one for every filament
+/// (`filament_options_with_variant` in Orca's `PrintConfig.cpp`).
+const PER_VARIANT: &[&str] = &[
+    "nozzle_temperature",
+    "nozzle_temperature_initial_layer",
+    "filament_flow_ratio",
+    "filament_max_volumetric_speed",
+    "filament_max_external_volumetric_speed",
+    "filament_retraction_length",
+    "filament_z_hop",
+    "filament_z_hop_types",
+    "filament_retract_lift_above",
+    "filament_retract_lift_below",
+    "filament_retract_lift_enforce",
+    "filament_retract_restart_extra",
+    "filament_retract_length_toolchange",
+    "filament_retract_restart_extra_toolchange",
+    "filament_retraction_speed",
+    "filament_deretraction_speed",
+    "filament_retraction_minimum_travel",
+    "filament_retract_when_changing_layer",
+    "filament_wipe",
+    "filament_wipe_distance",
+    "filament_retract_before_wipe",
+    "enable_pressure_advance",
+    "pressure_advance",
+    "fan_min_speed",
+    "fan_max_speed",
+];
+
+/// Cuts the lists of [`PER_VARIANT`] down to the first column of every
+/// filament, the standard nozzle; `filament_self_index` names the filament
+/// of each column. `None` where there is nothing to cut.
+fn one_per_filament(entries: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let Value::Array(index) = entries.get("filament_self_index")? else {
+        return None;
+    };
+    let mut seen = Vec::new();
+    let mut columns = Vec::new();
+    for (column, filament) in index.iter().enumerate() {
+        if !seen.contains(&filament) {
+            seen.push(filament);
+            columns.push(column);
+        }
+    }
+    if columns.len() == index.len() {
+        return None;
+    }
+    let mut entries = entries.clone();
+    for (key, value) in &mut entries {
+        if PER_VARIANT.contains(&key.as_str())
+            && let Value::Array(values) = value
+            && values.len() == index.len()
+        {
+            *values = columns.iter().map(|&c| values[c].clone()).collect();
+        }
+    }
+    Some(entries)
+}
+
 /// Takes the settings of `entries` into `settings`; see [`import_orca`].
 fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> OrcaImport {
+    let cut = one_per_filament(entries);
+    let entries = cut.as_ref().unwrap_or(entries);
     let mut import = OrcaImport {
         name: entries.get("name").and_then(text),
         inherits: entries.get("inherits").and_then(text),
@@ -1817,5 +1881,20 @@ mod tests {
         assert!(import_orca("not json", &mut settings).is_err());
         assert!(import_orca("[1, 2]", &mut settings).is_err());
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn a_column_per_nozzle_variant_is_cut_to_one_per_filament() {
+        let json = r##"{
+            "filament_colour": ["#111111", "#222222"],
+            "filament_self_index": ["1", "2", "2"],
+            "nozzle_temperature": ["255", "220", "230"],
+            "filament_max_volumetric_speed": ["12", "16", "24"]
+        }"##;
+        let mut settings = Settings::default();
+        import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings.filament_max_volumetric_speed, "12,16");
+        let values = orca_filament_values(json);
+        assert_eq!(values, [("filament_nozzle_temp", "255,220".to_string())]);
     }
 }
