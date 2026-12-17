@@ -195,6 +195,7 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `prime_tower_fillet_wall` | true |  | `true`, `false` | Rounds the corners of a rib wall. |
 | `prime_tower_cone_angle` | 30 | ° | 0 to 90 | Opening angle of the cone of a cone wall in degrees. |
 | `prime_tower_rotation_angle` | 0 | ° | -360 to 360 | Turns the prime tower about its centre, in degrees counter-clockwise. |
+| `prime_tower_extruder` | 0 |  | 0 to 16 | The extruder that prints the wall of the prime tower, from 1; it takes part in every layer of the tower. 0 leaves the wall to the extruders that change there. |
 | `toolchange_ordering` | default |  | `default`, `cyclic` | In which order the extruders of a layer print. |
 | `toolchange_cyclic_order` |  |  | extruders like `3,1,2`, empty for none | The sequence of the cyclic order, extruders from 1 like `3,1,2`; those not named follow in ascending order. |
 | `toolchange_cyclic_first_layer` | false |  | `true`, `false` | The cyclic order holds on the first layer too. |

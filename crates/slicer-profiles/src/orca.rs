@@ -1020,6 +1020,10 @@ pub fn orca_plate_values(
         (!numbers.is_empty()).then(|| numbers.join(","))
     };
     for (ours, value) in [
+        (
+            "prime_tower_extruder",
+            word(["wipe_tower_filament"; 2]).filter(|v| v != "0"),
+        ),
         ("toolchange_ordering", word(["toolchange_ordering"; 2])),
         (
             "toolchange_cyclic_order",
@@ -2004,7 +2008,12 @@ mod tests {
             ]
         );
         // Bambu Studio's placeholder for no sequence.
-        let none = r#"{ "first_layer_print_sequence": ["0"] }"#;
+        let tower = r#"{ "wipe_tower_filament": "2" }"#;
+        assert_eq!(
+            orca_plate_values(tower, 0, &settings),
+            [("prime_tower_extruder", "2".to_string())]
+        );
+        let none = r#"{ "first_layer_print_sequence": ["0"], "wipe_tower_filament": "0" }"#;
         assert!(orca_plate_values(none, 0, &settings).is_empty());
     }
 

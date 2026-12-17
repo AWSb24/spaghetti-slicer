@@ -244,6 +244,7 @@ pub const PROCESS_TABS: [ProcessTab; 6] = [
                     "prime_tower_fillet_wall",
                     "prime_tower_cone_angle",
                     "prime_tower_rotation_angle",
+                    "prime_tower_extruder",
                     "toolchange_ordering",
                     "toolchange_cyclic_order",
                     "toolchange_cyclic_first_layer",

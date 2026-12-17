@@ -1029,6 +1029,10 @@ pub struct Settings {
     pub prime_tower_cone_angle: f64,
     /// Turns the prime tower about its centre, in degrees counter-clockwise.
     pub prime_tower_rotation_angle: f64,
+    /// The extruder that prints the wall of the prime tower, from 1; it
+    /// takes part in every layer of the tower. 0 leaves the wall to the
+    /// extruders that change there.
+    pub prime_tower_extruder: u32,
     /// In which order the extruders of a layer print.
     pub toolchange_ordering: ToolchangeOrdering,
     /// The sequence of the cyclic order, extruders from 1 like `3,1,2`;
@@ -1642,6 +1646,7 @@ impl Default for Settings {
             prime_tower_fillet_wall: true,
             prime_tower_cone_angle: 30.0,
             prime_tower_rotation_angle: 0.0,
+            prime_tower_extruder: 0,
             toolchange_ordering: ToolchangeOrdering::Default,
             toolchange_cyclic_order: String::new(),
             toolchange_cyclic_first_layer: false,
@@ -2947,6 +2952,12 @@ impl Settings {
             (
                 "bottom_surface_extruder",
                 f64::from(self.bottom_surface_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "prime_tower_extruder",
+                f64::from(self.prime_tower_extruder),
                 0.0,
                 16.0,
             ),

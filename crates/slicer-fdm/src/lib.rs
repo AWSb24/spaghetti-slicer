@@ -1840,10 +1840,29 @@ fn generate_together(
         .iter()
         .map(|(groups, _, _)| groups.iter().map(|(e, _)| *e).collect::<Vec<u32>>());
     let sequence = ToolOrder::new(settings);
-    for (index, order) in raft_extruders.into_iter().chain(listed).enumerate() {
-        let order = sequence.order(index, order, tool, &flush);
+    let listed: Vec<Vec<u32>> = raft_extruders.into_iter().chain(listed).collect();
+    for (index, order) in listed.iter().enumerate() {
+        let order = sequence.order(index, order.clone(), tool, &flush);
         tool = order.last().copied().unwrap_or(tool);
         orders.push(order);
+    }
+    // The extruder named for the prime tower prints its wall on every layer
+    // of the tower, so it takes part in all of them.
+    if let Some(wall) = tower_extruder(settings)
+        && let Some(last) = last_change(&orders)
+    {
+        let mut tool = extruder;
+        for (index, (order, listed)) in orders.iter_mut().zip(&listed).enumerate() {
+            let mut used = listed.clone();
+            if (raft_count..=last).contains(&index) && !used.contains(&wall) {
+                used.push(wall);
+                if let Some((groups, _, _)) = geometry.get_mut(index - raft_count) {
+                    groups.push((wall, Vec::new()));
+                }
+            }
+            *order = sequence.order(index, used, tool, &flush);
+            tool = order.last().copied().unwrap_or(tool);
+        }
     }
     // The prime tower stands on the raft, or goes down through it to the
     // bed where the raft changes tools itself.
@@ -2483,6 +2502,9 @@ struct PrimeTower {
     /// For every layer of the tower, the extruders that print a share of
     /// it, in printing order. The first one also prints the outline.
     shares: Vec<Vec<u32>>,
+    /// For every layer of the tower, the extruder that prints its wall and
+    /// brim: the first of its shares, or the one named for the tower.
+    drawers: Vec<Option<u32>>,
     /// With `flush_volumes`, for every layer with tool changes: the line
     /// each share prints, in the order of `shares`. `None` for a layer
     /// whose solid fill the shares split line by line.
@@ -2546,6 +2568,8 @@ impl PrimeTower {
         };
         let mut tool = orders.iter().flatten().next().copied()?;
         let mut shares = Vec::new();
+        let mut drawers = Vec::new();
+        let wall = tower_extruder(settings);
         let mut volumes = Vec::new();
         let mut layers = 0;
         for (index, order) in orders.iter().enumerate() {
@@ -2563,20 +2587,26 @@ impl PrimeTower {
                     });
                 }
             }
+            let named = wall.filter(|wall| order.contains(wall));
             if changed.is_empty() {
-                shares.push(order.first().copied().into_iter().collect());
+                shares.push(named.or(order.first().copied()).into_iter().collect());
             } else {
                 layers = index + 1;
                 shares.push(changed);
             }
+            drawers.push(named.or_else(|| shares.last().and_then(|s| s.first().copied())));
             volumes.push(volume);
         }
         if layers == 0 {
             return None;
         }
         shares.truncate(layers);
+        drawers.truncate(layers);
         for below in shares.iter_mut().take(start) {
             below.clear();
+        }
+        for below in drawers.iter_mut().take(start) {
+            *below = None;
         }
         let half = settings.prime_tower_width / 2.0;
         let (x, y) = (settings.prime_tower_x, settings.prime_tower_y);
@@ -2597,7 +2627,10 @@ impl PrimeTower {
                 }
                 let height = heights.get(index).copied().unwrap_or(settings.layer_height);
                 let section = width * height * flow_ratio;
-                let (lines, held) = purge_fill(&footprint, width, section, index, volume);
+                // The wall counts towards the purge of the change that
+                // prints it.
+                let outlined = drawers[index] == shares[index].first().copied();
+                let (lines, held) = purge_fill(&footprint, width, section, index, volume, outlined);
                 purges[index] = Some(lines);
                 let wanted: f64 = volume.iter().sum();
                 if let Some(held) = held {
@@ -2653,6 +2686,7 @@ impl PrimeTower {
             angle,
             plain,
             shares,
+            drawers,
             purges,
             short,
             layers,
@@ -2711,7 +2745,9 @@ impl PrimeTower {
     /// line of a solid fill when n extruders share the layer.
     fn push(&self, index: usize, extruder: u32, position: &mut Point, paths: &mut Vec<Path>) {
         let shares = self.shares.get(index);
-        if !shares.is_some_and(|shares| shares.contains(&extruder)) {
+        if !shares.is_some_and(|shares| shares.contains(&extruder))
+            && self.drawers.get(index) != Some(&Some(extruder))
+        {
             return;
         }
         // Laid out straight and turned afterwards.
@@ -2736,12 +2772,11 @@ impl PrimeTower {
         let Some(shares) = self.shares.get(index) else {
             return;
         };
-        let Some(share) = shares.iter().position(|&e| e == extruder) else {
-            return;
-        };
+        let share = shares.iter().position(|&e| e == extruder);
+        let draws = self.drawers.get(index) == Some(&Some(extruder));
         let width = self.width;
         // The brim goes down first, from the outside in.
-        if share == 0 && index == self.start {
+        if draws && index == self.start {
             for ring in (1..=self.brim).rev() {
                 let out = (f64::from(ring) - 0.5) * width;
                 push_loops(
@@ -2755,7 +2790,7 @@ impl PrimeTower {
                 );
             }
         }
-        if share == 0 {
+        if draws {
             let outline = contours(&polygon::offset(wall, -0.5 * width));
             let kind = PathKind::PrimeTower;
             push_loops(
@@ -2768,6 +2803,9 @@ impl PrimeTower {
                 paths,
             );
         }
+        let Some(share) = share else {
+            return;
+        };
         if let Some(Some(lines)) = self.purges.get(index) {
             let line = lines.get(share).cloned().unwrap_or_default();
             push_lines(vec![line], PathKind::PrimeTower, 0.0, position, paths);
@@ -2789,6 +2827,29 @@ impl PrimeTower {
         let join = 2.0 * shares.len() as f64 * width;
         push_lines(lines, PathKind::PrimeTower, join, position, paths);
     }
+}
+
+/// The extruder that `prime_tower_extruder` names to print the wall of the
+/// prime tower, counted from 0; `None` without a tower or for a number the
+/// printer does not have.
+fn tower_extruder(settings: &Settings) -> Option<u32> {
+    let number = settings.prime_tower_extruder;
+    let tower = settings.extruder_count > 1 && settings.prime_tower_width > 0.0;
+    (tower && number > 0 && number <= settings.extruder_count).then(|| number - 1)
+}
+
+/// The last layer of `orders` with a tool change.
+fn last_change(orders: &[Vec<u32>]) -> Option<usize> {
+    let mut tool = orders.iter().flatten().next().copied()?;
+    let mut last = None;
+    for (index, order) in orders.iter().enumerate() {
+        for &e in order {
+            if std::mem::replace(&mut tool, e) != e {
+                last = Some(index);
+            }
+        }
+    }
+    last
 }
 
 /// The walls of the layers of a prime tower about `centre`, before it is
@@ -2837,6 +2898,7 @@ fn purge_fill(
     section: f64,
     index: usize,
     volumes: &[f64],
+    outlined: bool,
 ) -> (Vec<Vec<Point>>, Option<f64>) {
     let direction = if index.is_multiple_of(2) {
         HatchDirection::Diagonal45
@@ -2861,7 +2923,7 @@ fn purge_fill(
         })
         .sum();
     let mut wanted: Vec<f64> = volumes.iter().map(|v| v / section).collect();
-    if let Some(first) = wanted.first_mut() {
+    if let Some(first) = wanted.first_mut().filter(|_| outlined) {
         *first = (*first - outline).max(0.0);
     }
     let solid = zigzag(width);
@@ -9277,6 +9339,35 @@ mod tests {
         );
         for path in toolpaths.layers.iter().flat_map(|layer| &layer.paths) {
             assert!(path.points.iter().all(|p| p[0] >= 0.0));
+        }
+    }
+
+    #[test]
+    fn an_extruder_of_its_own_can_print_the_wall_of_the_prime_tower() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 3;
+        settings.prime_tower_width = 20.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        let mesh = two_cubes(10.0, 1.0);
+        let plain = generate(&mesh, &settings).unwrap();
+        // A number the printer does not have is ignored.
+        settings.prime_tower_extruder = 4;
+        assert_eq!(generate(&mesh, &settings).unwrap(), plain);
+        // The third extruder prints no part of the model, only the wall.
+        settings.prime_tower_extruder = 3;
+        let toolpaths = generate(&mesh, &settings).unwrap();
+        assert_eq!(toolpaths.layers.len(), plain.layers.len());
+        for layer in &toolpaths.layers {
+            let third: Vec<&Path> = (layer.paths.iter()).filter(|p| p.extruder == 2).collect();
+            assert!(!third.is_empty(), "{}", layer.z);
+            assert!(third.iter().all(|p| p.kind == PathKind::PrimeTower));
+            // The wall itself, once, and by no other extruder.
+            assert!(third.iter().any(|p| p.closed));
+            assert!(
+                !(layer.paths.iter())
+                    .any(|p| p.extruder != 2 && p.kind == PathKind::PrimeTower && p.closed)
+            );
         }
     }
 
