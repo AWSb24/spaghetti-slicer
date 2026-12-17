@@ -964,13 +964,57 @@ pub fn orca_plate_values(
     {
         own.push(("prime_tower_brim_width", brim.to_string()));
     }
+    // Bambu Studio names the keys of the wall `prime_tower_…`, Orca Slicer
+    // `wipe_tower_…`.
+    let word = |keys: [&str; 2]| keys.iter().find_map(|&key| entries.get(key).and_then(text));
+    let wall = match word(["prime_tower_rib_wall"; 2]).as_deref() {
+        Some("1") => Some("rib".to_owned()),
+        Some("0") => Some("rectangle".to_owned()),
+        _ => word(["wipe_tower_wall_type"; 2]),
+    };
+    let flag = |value: String| match value.as_str() {
+        "1" => "true".to_owned(),
+        "0" => "false".to_owned(),
+        _ => value,
+    };
+    for (ours, value) in [
+        ("prime_tower_wall", wall),
+        (
+            "prime_tower_rib_width",
+            word(["prime_tower_rib_width", "wipe_tower_rib_width"]),
+        ),
+        (
+            "prime_tower_extra_rib_length",
+            word([
+                "prime_tower_extra_rib_length",
+                "wipe_tower_extra_rib_length",
+            ]),
+        ),
+        (
+            "prime_tower_fillet_wall",
+            word(["prime_tower_fillet_wall", "wipe_tower_fillet_wall"]).map(flag),
+        ),
+        ("prime_tower_cone_angle", word(["wipe_tower_cone_angle"; 2])),
+        (
+            "prime_tower_rotation_angle",
+            word(["wipe_tower_rotation_angle"; 2]),
+        ),
+    ] {
+        if let Some(value) = value
+            && checked.set(ours, &value).is_ok()
+        {
+            own.push((ours, value));
+        }
+    }
+    // Theirs is the front left corner, about which the tower is turned.
     let half = checked.prime_tower_width / 2.0;
-    for (theirs, ours) in [
-        ("wipe_tower_x", "prime_tower_x"),
-        ("wipe_tower_y", "prime_tower_y"),
+    let (sin, cos) = checked.prime_tower_rotation_angle.to_radians().sin_cos();
+    for (theirs, ours, out) in [
+        ("wipe_tower_x", "prime_tower_x", (cos - sin) * half),
+        ("wipe_tower_y", "prime_tower_y", (sin + cos) * half),
     ] {
         if let Some(corner) = number(theirs) {
-            let centre = ((corner + half) * 1000.0).round() / 1000.0;
+            let centre = ((corner + out) * 1000.0).round() / 1000.0;
             own.push((ours, centre.to_string()));
         }
     }
@@ -1908,6 +1952,38 @@ mod tests {
         settings.set("extruder_count", "4").unwrap();
         import_orca(r##"{ "filament_colour": ["#000000"] }"##, &mut settings).unwrap();
         assert_eq!(settings.extruder_count, 4);
+    }
+
+    #[test]
+    fn the_wall_of_the_prime_tower_comes_from_projects() {
+        let settings = Settings::default();
+        // Bambu Studio's names.
+        let json = r#"{ "prime_tower_rib_wall": "1", "prime_tower_rib_width": "8",
+            "prime_tower_extra_rib_length": "0", "prime_tower_fillet_wall": "0" }"#;
+        assert_eq!(
+            orca_plate_values(json, 0, &settings),
+            [
+                ("prime_tower_wall", "rib".to_string()),
+                ("prime_tower_rib_width", "8".to_string()),
+                ("prime_tower_extra_rib_length", "0".to_string()),
+                ("prime_tower_fillet_wall", "false".to_string()),
+            ]
+        );
+        // Orca Slicer's, and the position is that of the corner the tower
+        // is turned about.
+        let json = r#"{ "wipe_tower_wall_type": "cone", "wipe_tower_cone_angle": "20",
+            "wipe_tower_rotation_angle": "90", "prime_tower_width": "30",
+            "wipe_tower_x": "100", "wipe_tower_y": "100" }"#;
+        let values = orca_plate_values(json, 0, &settings);
+        let value = |key| {
+            let found = values.iter().find(|(k, _)| *k == key);
+            found.map(|(_, v)| v.as_str())
+        };
+        assert_eq!(value("prime_tower_wall"), Some("cone"));
+        assert_eq!(value("prime_tower_cone_angle"), Some("20"));
+        assert_eq!(value("prime_tower_rotation_angle"), Some("90"));
+        assert_eq!(value("prime_tower_x"), Some("85"));
+        assert_eq!(value("prime_tower_y"), Some("115"));
     }
 
     #[test]

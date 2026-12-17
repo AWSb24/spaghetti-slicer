@@ -250,6 +250,18 @@ pub enum SupportInterfacePattern {
     Grid,
 }
 
+/// The wall around the prime tower.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TowerWall {
+    /// Along the sides of the square.
+    Rectangle,
+    /// With ribs along both diagonals, which hold a tall tower down.
+    Rib,
+    /// With a round bulge on two sides that narrows upwards.
+    Cone,
+}
+
 /// Which top surfaces are ironed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -993,6 +1005,20 @@ pub struct Settings {
     /// Width of the brim around the foot of the prime tower, on its lowest
     /// layer, in mm; 0 prints none.
     pub prime_tower_brim_width: f64,
+    /// The wall around the prime tower.
+    pub prime_tower_wall: TowerWall,
+    /// Width of the ribs of a rib wall in mm, at most half the side of the
+    /// tower.
+    pub prime_tower_rib_width: f64,
+    /// How much longer than the diagonal the ribs of a rib wall are at the
+    /// foot of the tower, in mm; they shorten towards its top.
+    pub prime_tower_extra_rib_length: f64,
+    /// Rounds the corners of a rib wall.
+    pub prime_tower_fillet_wall: bool,
+    /// Opening angle of the cone of a cone wall in degrees.
+    pub prime_tower_cone_angle: f64,
+    /// Turns the prime tower about its centre, in degrees counter-clockwise.
+    pub prime_tower_rotation_angle: f64,
     /// How much a tool change purges into the prime tower, in mm³ of
     /// filament, for every pair of extruders: `extruder_count` ×
     /// `extruder_count` numbers separated by commas, row by row, row i
@@ -1590,6 +1616,12 @@ impl Default for Settings {
             prime_volume: 45.0,
             flush_into_support: false,
             prime_tower_brim_width: 0.0,
+            prime_tower_wall: TowerWall::Rectangle,
+            prime_tower_rib_width: 8.0,
+            prime_tower_extra_rib_length: 0.0,
+            prime_tower_fillet_wall: true,
+            prime_tower_cone_angle: 30.0,
+            prime_tower_rotation_angle: 0.0,
             flush_volumes: String::new(),
             flush_multiplier: 1.0,
             flush_from_colours: false,
@@ -2892,6 +2924,30 @@ impl Settings {
                 self.prime_tower_brim_width,
                 0.0,
                 20.0,
+            ),
+            (
+                "prime_tower_rib_width",
+                self.prime_tower_rib_width,
+                0.5,
+                50.0,
+            ),
+            (
+                "prime_tower_extra_rib_length",
+                self.prime_tower_extra_rib_length,
+                -300.0,
+                300.0,
+            ),
+            (
+                "prime_tower_cone_angle",
+                self.prime_tower_cone_angle,
+                0.0,
+                90.0,
+            ),
+            (
+                "prime_tower_rotation_angle",
+                self.prime_tower_rotation_angle,
+                -360.0,
+                360.0,
             ),
             ("flush_multiplier", self.flush_multiplier, 0.0, 10.0),
             ("outer_wall_speed", self.outer_wall_speed, 1.0, 1000.0),

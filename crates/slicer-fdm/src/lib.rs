@@ -20,6 +20,7 @@ mod seam_paint;
 mod sequential;
 mod stacks;
 mod support_volumes;
+mod tower_wall;
 mod tree;
 mod vase;
 
@@ -49,7 +50,7 @@ use slicer_core::slice::{slice_mesh, slice_mesh_counting};
 use slicer_core::{Contour, Diagnostic, Diagnostics, Mesh, Point, Shapes, parallel_map};
 use slicer_profiles::{
     BrimType, InfillPattern, SeamPosition, SeamSlopeType, Settings, SupportInterfacePattern,
-    SupportPattern, SupportStyle, WallGenerator, WallOrder,
+    SupportPattern, SupportStyle, TowerWall, WallGenerator, WallOrder,
 };
 
 use seam_paint::{NO_MARKS, SeamMarks};
@@ -1861,7 +1862,7 @@ fn generate_together(
     // The raft goes under everything the first layer prints.
     let mut first: Vec<&Shapes> = vec![&slices[0]];
     first.extend(supports.first().map(|(area, _)| area));
-    first.extend(tower.as_ref().map(|tower| &tower.footprint));
+    first.extend(tower.as_ref().map(|tower| &tower.base));
     let raft_footprint = match raft_settings.raft_layers {
         0 => Shapes::new(),
         _ => raft::footprint(&first, raft_settings),
@@ -1870,7 +1871,7 @@ fn generate_together(
     // around the objects and their supports, unless it would run over the
     // tower. On a raft the raft's lowest layer prints the skirt around it
     // instead of the model's first layer.
-    let tower_area = (tower.as_ref().map(|tower| &tower.footprint))
+    let tower_area = (tower.as_ref().map(|tower| &tower.base))
         .or(Some(&shared.tower).filter(|area| !area.is_empty()));
     let skirt_base = if !raft_footprint.is_empty() {
         Some((&raft_footprint, None, skirt.around.clone()))
@@ -1910,7 +1911,7 @@ fn generate_together(
         let overlap = slices
             .iter()
             .take(tower.layers.saturating_sub(raft_count))
-            .any(|slice| !polygon::intersection(slice, &tower.footprint).is_empty());
+            .any(|slice| !polygon::intersection(slice, &tower.base).is_empty());
         tower.report(overlap, settings, diagnostics);
     }
     // Every layer is counted twice: once in order, once for the travels.
@@ -2463,8 +2464,19 @@ fn push_work(piece: Work, position: &mut Point, paths: &mut Vec<Path>, marks: &S
 /// purges of the layer needs ([`purge_fill`]).
 // ponytail: a layer without tool changes stays solid.
 struct PrimeTower {
-    /// The square on the bed.
+    /// The square on the bed, before it is turned: what the fill and the
+    /// purges lie in.
     footprint: Shapes,
+    /// The wall of every layer before it is turned, where it is not the
+    /// square itself.
+    walls: Vec<Shapes>,
+    /// What the foot of the tower covers on the bed.
+    base: Shapes,
+    /// The centre the tower is turned about, and by how many degrees.
+    centre: Point,
+    angle: f64,
+    /// Whether ribs, cone or rotation were left out to stay on the bed.
+    plain: bool,
     /// For every layer of the tower, the extruders that print a share of
     /// it, in printing order. The first one also prints the outline.
     shares: Vec<Vec<u32>>,
@@ -2601,17 +2613,42 @@ impl PrimeTower {
                 }
             }
         }
+        let centre = [x, y];
+        let mut angle = settings.prime_tower_rotation_angle;
+        let mut walls = tower_walls(settings, centre, heights, layers);
+        let turned_shapes = |shapes: &Shapes, angle: f64| -> Shapes {
+            let mut shapes = shapes.clone();
+            for point in shapes.iter_mut().flatten().flatten() {
+                *point = tower_wall::turned(*point, centre, angle);
+            }
+            shapes
+        };
+        // What the foot covers, and how far that stays from the edges of
+        // the bed.
+        let foot = |walls: &[Shapes], angle: f64| {
+            let base = turned_shapes(walls.get(start).unwrap_or(&footprint), angle);
+            let room = (base.iter().flatten().flatten())
+                .flat_map(|&[px, py]| [px, settings.bed_size_x - px, py, settings.bed_size_y - py])
+                .fold(f64::INFINITY, f64::min);
+            (base, room)
+        };
+        let (mut base, mut room) = foot(&walls, angle);
+        // The settings keep the square on the bed, not what reaches past it.
+        let plain = room < -1e-9 && (!walls.is_empty() || angle != 0.0);
+        if plain {
+            angle = 0.0;
+            walls.clear();
+            (base, room) = foot(&walls, angle);
+        }
         // The brim ends at the edge of the bed.
-        let brim = [
-            x - half,
-            settings.bed_size_x - x - half,
-            y - half,
-            settings.bed_size_y - y - half,
-        ]
-        .into_iter()
-        .fold(settings.prime_tower_brim_width, f64::min);
+        let brim = room.min(settings.prime_tower_brim_width);
         Some(Self {
             footprint,
+            walls,
+            base,
+            centre,
+            angle,
+            plain,
             shares,
             purges,
             short,
@@ -2625,6 +2662,12 @@ impl PrimeTower {
     /// Warns where the tower stands on the model (`overlap`) and where its
     /// purges do not fit.
     fn report(&self, overlap: bool, settings: &Settings, diagnostics: &mut Diagnostics) {
+        if self.plain {
+            diagnostics.push(Diagnostic::warning(
+                "slicing.prime_tower_off_bed",
+                "the wall or the rotation of the prime tower would reach off the bed; it is printed as a plain square. Move it further from the edge",
+            ));
+        }
         if overlap {
             diagnostics.push(
                 Diagnostic::warning(
@@ -2664,6 +2707,29 @@ impl PrimeTower {
     /// `index`, if any: its stretch of the purge zig-zag, or every n-th
     /// line of a solid fill when n extruders share the layer.
     fn push(&self, index: usize, extruder: u32, position: &mut Point, paths: &mut Vec<Path>) {
+        let shares = self.shares.get(index);
+        if !shares.is_some_and(|shares| shares.contains(&extruder)) {
+            return;
+        }
+        // Laid out straight and turned afterwards.
+        let from = paths.len();
+        *position = tower_wall::turned(*position, self.centre, -self.angle);
+        self.push_straight(index, extruder, position, paths);
+        for point in paths[from..].iter_mut().flat_map(|path| &mut path.points) {
+            *point = tower_wall::turned(*point, self.centre, self.angle);
+        }
+        *position = tower_wall::turned(*position, self.centre, self.angle);
+    }
+
+    /// [`PrimeTower::push`] for a tower that is not turned.
+    fn push_straight(
+        &self,
+        index: usize,
+        extruder: u32,
+        position: &mut Point,
+        paths: &mut Vec<Path>,
+    ) {
+        let wall = self.walls.get(index).unwrap_or(&self.footprint);
         let Some(shares) = self.shares.get(index) else {
             return;
         };
@@ -2676,7 +2742,7 @@ impl PrimeTower {
             for ring in (1..=self.brim).rev() {
                 let out = (f64::from(ring) - 0.5) * width;
                 push_loops(
-                    contours(&polygon::offset(&self.footprint, out)),
+                    contours(&polygon::offset(wall, out)),
                     PathKind::PrimeTower,
                     width,
                     SeamPosition::Nearest,
@@ -2687,7 +2753,7 @@ impl PrimeTower {
             }
         }
         if share == 0 {
-            let outline = contours(&polygon::offset(&self.footprint, -0.5 * width));
+            let outline = contours(&polygon::offset(wall, -0.5 * width));
             let kind = PathKind::PrimeTower;
             push_loops(
                 outline,
@@ -2720,6 +2786,38 @@ impl PrimeTower {
         let join = 2.0 * shares.len() as f64 * width;
         push_lines(lines, PathKind::PrimeTower, join, position, paths);
     }
+}
+
+/// The walls of the layers of a prime tower about `centre`, before it is
+/// turned; none where the wall is the square itself.
+fn tower_walls(settings: &Settings, centre: Point, heights: &[f64], layers: usize) -> Vec<Shapes> {
+    if settings.prime_tower_wall == TowerWall::Rectangle {
+        return Vec::new();
+    }
+    let layer_height = |i| heights.get(i).copied().unwrap_or(settings.layer_height);
+    let height: f64 = (0..layers).map(layer_height).sum();
+    let side = settings.prime_tower_width;
+    let rib = tower_wall::RibWall {
+        rib_width: settings.prime_tower_rib_width,
+        extra_rib_length: settings.prime_tower_extra_rib_length,
+        fillet: settings.prime_tower_fillet_wall,
+    };
+    let mut z = 0.0;
+    (0..layers)
+        .map(|index| {
+            z += layer_height(index);
+            match settings.prime_tower_wall {
+                TowerWall::Cone => tower_wall::cone_outline(
+                    centre,
+                    side,
+                    z,
+                    height,
+                    settings.prime_tower_cone_angle,
+                ),
+                _ => tower_wall::rib_outline(centre, side, z, height, &rib),
+            }
+        })
+        .collect()
 }
 
 /// The lines of a layer of the prime tower for purges of `volumes` mm³, one
@@ -9144,6 +9242,69 @@ mod tests {
         let with = edge(&settings);
         settings.prime_tower_brim_width = 0.0;
         assert_eq!(with, edge(&settings));
+    }
+
+    #[test]
+    fn the_prime_tower_can_have_ribs_a_cone_and_be_turned() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 20.0;
+        settings.prime_tower_x = 150.0;
+        settings.prime_tower_y = 150.0;
+        let mesh = two_cubes(10.0, 2.0);
+        // How far the tower reaches from its centre on a layer, along X
+        // and Y.
+        let reach = |settings: &Settings, layer: usize| {
+            let toolpaths = generate(&mesh, settings).unwrap();
+            (toolpaths.layers[layer].paths.iter())
+                .filter(|p| p.kind == PathKind::PrimeTower)
+                .flat_map(|p| &p.points)
+                .fold([0.0_f64; 2], |most, p| {
+                    [0, 1].map(|axis| most[axis].max((p[axis] - 150.0).abs()))
+                })
+        };
+        let square = reach(&settings, 0);
+        assert!(square[0] < 10.0 && square[1] < 10.0, "{square:?}");
+
+        settings.prime_tower_wall = TowerWall::Rib;
+        let rib = reach(&settings, 0);
+        assert!(rib[0] > 11.0 && rib[1] > 11.0, "{rib:?}");
+
+        // Longer ribs are longest at the foot.
+        settings.prime_tower_extra_rib_length = 10.0;
+        let layers = generate(&mesh, &settings).unwrap().layers.len();
+        assert!(reach(&settings, 0)[0] > reach(&settings, layers - 1)[0] + 2.0);
+
+        settings.prime_tower_wall = TowerWall::Cone;
+        settings.prime_tower_cone_angle = 90.0;
+        let cone = reach(&settings, 0);
+        assert!(cone[0] < 10.0, "{cone:?}");
+
+        // Turned by 45 degrees the corners point along the axes.
+        settings.prime_tower_wall = TowerWall::Rectangle;
+        settings.prime_tower_rotation_angle = 45.0;
+        let turned = reach(&settings, 0);
+        assert!(turned[0] > 13.0 && turned[1] > 13.0, "{turned:?}");
+    }
+
+    #[test]
+    fn a_prime_tower_at_the_edge_of_the_bed_keeps_to_it() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 20.0;
+        settings.prime_tower_x = 10.0;
+        settings.prime_tower_y = 150.0;
+        settings.prime_tower_wall = TowerWall::Rib;
+        let mesh = two_cubes(10.0, 2.0);
+        let mut diagnostics = Diagnostics::new();
+        let toolpaths = generate_reporting(&mesh, &settings, &mut diagnostics).unwrap();
+        assert!(
+            (diagnostics.as_slice().iter()).any(|d| d.code == "slicing.prime_tower_off_bed"),
+            "{diagnostics:?}"
+        );
+        for path in toolpaths.layers.iter().flat_map(|layer| &layer.paths) {
+            assert!(path.points.iter().all(|p| p[0] >= 0.0));
+        }
     }
 
     #[test]

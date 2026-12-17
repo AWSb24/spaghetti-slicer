@@ -84,6 +84,7 @@ fn settings_reference_is_current() {
                 "support_pattern" => "`lines`, `grid`, `hollow`".to_string(),
                 "z_hop_type" => "`normal`, `slope`, `spiral`".to_string(),
                 "ironing_type" => "`top`, `all`".to_string(),
+                "prime_tower_wall" => "`rectangle`, `rib`, `cone`".to_string(),
                 "extrusion_mode" => "`relative`, `absolute`".to_string(),
                 "nozzle_type" => "`none`, `stainless_steel`, `hardened_steel`".to_string(),
                 "bed_type" => {
@@ -118,6 +119,7 @@ fn settings_reference_is_current() {
                 | "arrange_nonconvex"
                 | "flush_from_colours"
                 | "flush_into_support"
+                | "prime_tower_fillet_wall"
                 | "support_soluble"
                 | "support_on_build_plate_only"
                 | "firmware_retraction"
