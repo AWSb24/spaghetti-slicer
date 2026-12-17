@@ -57,6 +57,9 @@ pub struct Scene<'a> {
     /// The prime tower on the bed as `[x, y, width]` of its square's
     /// centre and side in millimetres; `None` to draw none.
     pub tower: Option<[f64; 3]>,
+    /// The outline of the tower's wall in bed coordinates (a rib or cone
+    /// wall, turned); empty draws and grabs its square.
+    pub tower_shape: Vec<Vec<[f64; 2]>>,
     /// Build height in millimetres, for the first camera position.
     pub height: f64,
     /// A number that changes whenever models are added or removed.
@@ -268,7 +271,7 @@ pub struct View3d {
     /// A view chosen before the camera existed; applied on the next frame.
     pending_view: Option<CameraView>,
     /// Bed and prime tower the bed buffers were made for.
-    bed_sent: Option<([f64; 2], bool, Option<[f64; 3]>)>,
+    bed_sent: Option<BedKey>,
     /// Plate the model buffers were made for.
     models_sent: Option<u64>,
     /// Uploaded again when it changes.
@@ -341,7 +344,8 @@ impl View3d {
         let refit = response.double_clicked() && scene.paint.is_none();
         if self
             .bed_sent
-            .is_some_and(|(bed, round, _)| (bed, round) != (scene.bed, scene.bed_round))
+            .as_ref()
+            .is_some_and(|&(bed, round, ..)| (bed, round) != (scene.bed, scene.bed_round))
             || refit
         {
             self.camera = None;
@@ -621,8 +625,8 @@ impl View3d {
                 && let Some(pos) = origin
             {
                 let (from, dir) = ray_at(camera, pos);
-                self.tower_drag =
-                    ray_plane_z(from, dir, 0.0).filter(|&point| on_tower(tower, point));
+                self.tower_drag = ray_plane_z(from, dir, 0.0)
+                    .filter(|&point| on_tower(tower, &scene.tower_shape, point));
             }
         }
         let delta = response.drag_delta();
@@ -978,8 +982,14 @@ impl View3d {
         let Ok(mut gpu) = self.gpu.lock() else {
             return;
         };
-        if self.bed_sent != Some((scene.bed, scene.bed_round, scene.tower)) {
-            self.bed_sent = Some((scene.bed, scene.bed_round, scene.tower));
+        let key = (
+            scene.bed,
+            scene.bed_round,
+            scene.tower,
+            scene.tower_shape.clone(),
+        );
+        if self.bed_sent.as_ref() != Some(&key) {
+            self.bed_sent = Some(key);
             let rgba = |c: egui::Color32| [c.r(), c.g(), c.b(), 255];
             let mut lines = bed_grid(
                 scene.bed,
@@ -988,7 +998,7 @@ impl View3d {
                 rgba(theme::BED_BORDER),
             );
             if let Some(tower) = scene.tower {
-                tower_outline(&mut lines, tower, [230, 140, 40, 255]);
+                tower_outline(&mut lines, tower, &scene.tower_shape, [230, 140, 40, 255]);
             }
             gpu.pending_bed = Some((bed_plate(scene.bed, scene.bed_round), lines));
         }
@@ -1508,11 +1518,30 @@ impl Gpu {
     }
 }
 
-/// Whether `point` on the bed lies in the square of the prime tower
-/// `[x, y, width]`.
-fn on_tower([x, y, width]: [f64; 3], point: [f32; 3]) -> bool {
-    let half = width / 2.0;
-    half > 0.0 && (f64::from(point[0]) - x).abs() <= half && (f64::from(point[1]) - y).abs() <= half
+/// What [`View3d`] remembers of the bed it sent: size, round, tower and the
+/// outline of the tower's wall.
+type BedKey = ([f64; 2], bool, Option<[f64; 3]>, Vec<Vec<[f64; 2]>>);
+
+/// Whether `point` on the bed lies on the prime tower `[x, y, width]`: in
+/// the contours of its wall if it has any, else in its square.
+fn on_tower([x, y, width]: [f64; 3], shape: &[Vec<[f64; 2]>], point: [f32; 3]) -> bool {
+    let (px, py) = (f64::from(point[0]), f64::from(point[1]));
+    if shape.is_empty() {
+        let half = width / 2.0;
+        return half > 0.0 && (px - x).abs() <= half && (py - y).abs() <= half;
+    }
+    // Even-odd rule over all contours.
+    let mut inside = false;
+    for contour in shape {
+        for (i, a) in contour.iter().enumerate() {
+            let b = contour[(i + 1) % contour.len()];
+            if (a[1] > py) != (b[1] > py) && px < a[0] + (py - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+            {
+                inside = !inside;
+            }
+        }
+    }
+    inside
 }
 
 #[cfg(test)]
@@ -1522,8 +1551,23 @@ mod tests {
     #[test]
     fn the_prime_tower_is_grabbed_by_its_square() {
         let tower = [100.0, 50.0, 20.0];
-        assert!(on_tower(tower, [109.0, 41.0, 0.0]));
-        assert!(!on_tower(tower, [111.0, 50.0, 0.0]));
-        assert!(!on_tower([100.0, 50.0, 0.0], [100.0, 50.0, 0.0]));
+        assert!(on_tower(tower, &[], [109.0, 41.0, 0.0]));
+        assert!(!on_tower(tower, &[], [111.0, 50.0, 0.0]));
+        assert!(!on_tower([100.0, 50.0, 0.0], &[], [100.0, 50.0, 0.0]));
+    }
+
+    #[test]
+    fn a_turned_tower_is_grabbed_by_its_outline() {
+        // A square turned by 45 degrees around (100, 50): a diamond.
+        let diamond = vec![vec![
+            [100.0, 40.0],
+            [110.0, 50.0],
+            [100.0, 60.0],
+            [90.0, 50.0],
+        ]];
+        let tower = [100.0, 50.0, 14.0];
+        assert!(on_tower(tower, &diamond, [104.0, 50.0, 0.0]));
+        // In the corner of its square, outside the diamond.
+        assert!(!on_tower(tower, &diamond, [106.0, 56.0, 0.0]));
     }
 }

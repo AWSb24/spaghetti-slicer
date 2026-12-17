@@ -3895,14 +3895,23 @@ impl App {
                 })
             })
             .collect();
+        // Where the prime tower will stand and its wall, as tall as the
+        // tallest object; the preview shows the one that was sliced.
+        let tower_settings = Some(self.plate.apply(settings))
+            .filter(|s| self.tab == Tab::Plate && s.extruder_count > 1);
+        let tower_height = (self.plate.items.iter())
+            .map(|item| item.model.size[2] * item.placement.scale)
+            .fold(0.0, f64::max);
         let scene = Scene {
             bed,
             bed_round: settings.bed_round,
-            // Where the prime tower will stand; the preview shows the one
-            // that was sliced.
-            tower: Some(self.plate.apply(settings))
-                .filter(|s| self.tab == Tab::Plate && s.extruder_count > 1)
+            tower: tower_settings
+                .as_ref()
                 .map(|s| [s.prime_tower_x, s.prime_tower_y, s.prime_tower_width]),
+            tower_shape: tower_settings
+                .as_ref()
+                .map(|s| slicer_fdm::tower_footprint(s, tower_height))
+                .unwrap_or_default(),
             height: settings.max_print_height,
             serial: self.plate.serial,
             models,

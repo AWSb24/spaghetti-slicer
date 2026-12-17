@@ -412,11 +412,32 @@ pub fn bed_grid(bed: [f64; 2], round: bool, grid: [u8; 4], border: [u8; 4]) -> L
     lines
 }
 
-/// Adds the outline of the prime tower, a square of side `tower[2]` around
-/// `(tower[0], tower[1])`, with its diagonals, to the lines of the bed.
-pub fn tower_outline(lines: &mut Lines, tower: [f64; 3], colour: [u8; 4]) {
+/// Adds the outline of the prime tower to the lines of the bed. `contours`
+/// are the closed outlines of its wall in bed coordinates (see
+/// `slicer_fdm::tower_footprint`), drawn as they are; without them the tower
+/// is a square of side `tower[2]` around `(tower[0], tower[1])`, with its
+/// diagonals.
+pub fn tower_outline(
+    lines: &mut Lines,
+    tower: [f64; 3],
+    contours: &[Vec<[f64; 2]>],
+    colour: [u8; 4],
+) {
     let (cx, cy, side) = (tower[0], tower[1], tower[2]);
     if side <= 0.0 {
+        return;
+    }
+    if !contours.is_empty() {
+        for contour in contours.iter().filter(|c| c.len() >= 2) {
+            for (i, a) in contour.iter().enumerate() {
+                let b = contour[(i + 1) % contour.len()];
+                lines.push(
+                    [a[0] as f32, a[1] as f32, 0.02],
+                    [b[0] as f32, b[1] as f32, 0.02],
+                    colour,
+                );
+            }
+        }
         return;
     }
     let half = side / 2.0;
@@ -742,7 +763,7 @@ mod tests {
     #[test]
     fn tower_outline_has_four_sides_and_two_diagonals() {
         let mut lines = Lines::default();
-        tower_outline(&mut lines, [50.0, 60.0, 10.0], [230, 140, 40, 255]);
+        tower_outline(&mut lines, [50.0, 60.0, 10.0], &[], [230, 140, 40, 255]);
         // Four sides and two diagonals, two ends each.
         assert_eq!(lines.positions.len(), 2 * 6);
         assert_eq!(lines.colors.len(), 2 * 6);
@@ -755,8 +776,20 @@ mod tests {
         assert!(ys.iter().all(|y| *y == 55.0 || *y == 65.0));
         // No side, no lines.
         let mut none = Lines::default();
-        tower_outline(&mut none, [50.0, 60.0, 0.0], [230, 140, 40, 255]);
+        tower_outline(&mut none, [50.0, 60.0, 0.0], &[], [230, 140, 40, 255]);
         assert!(none.positions.is_empty());
+    }
+
+    #[test]
+    fn tower_outline_draws_given_contours_closed() {
+        let mut lines = Lines::default();
+        let triangle = vec![vec![[0.0, 0.0], [10.0, 0.0], [5.0, 8.0]]];
+        tower_outline(&mut lines, [5.0, 3.0, 10.0], &triangle, [1, 2, 3, 255]);
+        // Three sides, two ends each, no diagonals.
+        assert_eq!(lines.positions.len(), 6);
+        assert!(lines.colors.iter().all(|c| *c == [1, 2, 3, 255]));
+        assert!(lines.positions.iter().all(|p| p[2] == 0.02));
+        assert_eq!(lines.positions[5], [0.0, 0.0, 0.02]);
     }
 
     #[test]

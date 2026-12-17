@@ -21,6 +21,7 @@ mod sequential;
 mod stacks;
 mod support_volumes;
 mod tool_order;
+mod tower_footprint;
 mod tower_wall;
 mod tree;
 mod vase;
@@ -37,6 +38,7 @@ pub use objects::{
 pub use plate::{ARRANGE_GAP, Placement, arrange, arrange_objects, footprint, top_view};
 pub use profile::{LayerProfile, MAX_PROFILE_POINTS};
 pub use support_volumes::{MAX_SUPPORT_VOLUMES, SupportVolume, SupportVolumeKind};
+pub use tower_footprint::tower_footprint;
 pub mod progress;
 
 pub use progress::{Progress, Step};
