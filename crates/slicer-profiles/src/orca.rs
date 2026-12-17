@@ -1147,6 +1147,18 @@ pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
             own.push((list, values.join(",")));
         }
     }
+    // The limits of the layer height, which variable layers keep to.
+    for key in ["min_layer_height", "max_layer_height"] {
+        let value = match entries.get(key) {
+            Some(Value::Array(values)) => values.first().and_then(text),
+            value => value.and_then(text),
+        };
+        if let Some(value) = value.and_then(|value| convert(Kind::Number, &value).ok())
+            && value.parse::<f64>().is_ok_and(|x| x > 0.0)
+        {
+            own.push((key, value));
+        }
+    }
     own
 }
 

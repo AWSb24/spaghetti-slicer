@@ -47,6 +47,7 @@ pub const PROJECT_CONFIG_PART: &str = "Metadata/project_settings.config";
 
 /// Name of the part with the G-code placed at layers.
 const LAYER_GCODE_PART: &str = "Metadata/custom_gcode_per_layer.xml";
+const LAYER_PROFILE_PART: &str = "Metadata/layer_heights_profile.txt";
 
 /// G-code placed at a layer of a plate in the preview of Orca Slicer or
 /// Bambu Studio.
@@ -260,6 +261,71 @@ pub fn read_object_names(bytes: &[u8]) -> Result<BTreeMap<u32, String>, ThreeMfE
         }
     }
     Ok(names)
+}
+
+/// The variable layer heights of the objects of a project of Orca Slicer or
+/// Bambu Studio, by their identifier: the height of the layers at heights
+/// above the foot of the object, both in millimetres. The file numbers the
+/// objects from 1 in the order of their identifiers.
+pub fn read_layer_profiles(bytes: &[u8]) -> Result<BTreeMap<u32, Vec<(f64, f64)>>, ThreeMfError> {
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| ThreeMfError::Archive(e.to_string()))?;
+    let mut package = Package::from_archive(archive);
+    let Some(profiles) = package.read_limited(LAYER_PROFILE_PART, MAX_CONFIG_BYTES)? else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(text) = package.read_limited(PLATE_PART, MAX_CONFIG_BYTES)? else {
+        return Ok(BTreeMap::new());
+    };
+    let mut ids = Vec::new();
+    let mut reader = quick_xml::Reader::from_str(&text);
+    loop {
+        let event = reader.read_event().map_err(|e| ThreeMfError::Xml {
+            part: PLATE_PART.to_string(),
+            message: e.to_string(),
+        })?;
+        match event {
+            Event::Start(element) if element.local_name().into_inner() == "object" => {
+                let [id] = attributes(&element, ["id"]);
+                ids.extend(id.and_then(|id| id.trim().parse::<u32>().ok()));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    ids.sort_unstable();
+    Ok(layer_profiles(&profiles, &ids))
+}
+
+/// The lines `object_id=<number>|z;height;z;height…` of the profiles, for
+/// the objects with the identifiers `ids` in their order. Of several points
+/// at one height the first counts.
+fn layer_profiles(text: &str, ids: &[u32]) -> BTreeMap<u32, Vec<(f64, f64)>> {
+    let mut profiles = BTreeMap::new();
+    for line in text.lines() {
+        let Some((object, values)) = line.split_once('|') else {
+            continue;
+        };
+        let id = (object.strip_prefix("object_id="))
+            .and_then(|number| number.trim().parse::<usize>().ok())
+            .and_then(|number| ids.get(number.checked_sub(1)?).copied());
+        let numbers: Option<Vec<f64>> = (values.trim().split(';'))
+            .map(|value| value.parse().ok().filter(|x: &f64| x.is_finite()))
+            .collect();
+        let (Some(id), Some(numbers)) = (id, numbers) else {
+            continue;
+        };
+        let mut points: Vec<(f64, f64)> = Vec::new();
+        for &[z, height] in numbers.as_chunks::<2>().0 {
+            if points.last().is_none_or(|last| z > last.0) {
+                points.push((z, height));
+            }
+        }
+        if !points.is_empty() {
+            profiles.insert(id, points);
+        }
+    }
+    profiles
 }
 
 /// The plates of `Metadata/model_settings.config`.
@@ -579,6 +645,14 @@ mod tests {
   </plate>
 </config>
 "#;
+
+    #[test]
+    fn layer_profiles_go_to_the_objects_by_their_order() {
+        let text = "object_id=2|0;0.2;0.2;0.2;0.2;0.1;5;0.3\nobject_id=7|0;0.2\n";
+        let profiles = layer_profiles(text, &[4, 9]);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[&9], [(0.0, 0.2), (0.2, 0.2), (5.0, 0.3)]);
+    }
 
     #[test]
     fn project_and_object_settings_are_read() {
