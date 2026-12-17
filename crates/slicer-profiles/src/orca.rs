@@ -915,6 +915,55 @@ pub fn import_orca_values<'a>(
     import_entries(&entries, settings)
 }
 
+/// The settings of an Orca or Bambu Studio project for its plate with
+/// index `plate` (from 0): the width of the prime tower and where it stands.
+/// Only projects give them; the towers of printer profiles are left out, as
+/// ours is square and purges everything, unlike theirs. Orca stores the lower
+/// left corner of the tower, we its centre, half a width further. `settings`
+/// are those of the project as imported.
+pub fn orca_plate_values(
+    json: &str,
+    plate: usize,
+    settings: &Settings,
+) -> Vec<(&'static str, String)> {
+    let Ok(Value::Object(entries)) = serde_json::from_str(json) else {
+        return Vec::new();
+    };
+    // The entry of the plate; a plate the list does not reach takes the
+    // first one.
+    let number = |key: &str| -> Option<f64> {
+        let value = match entries.get(key)? {
+            Value::Array(list) => list.get(plate).or_else(|| list.first())?,
+            single => single,
+        };
+        text(value)?.trim().parse().ok()
+    };
+    let mut own = Vec::new();
+    let off = entries.get("enable_prime_tower").and_then(text).as_deref() == Some("0");
+    let width = if off {
+        Some(0.0)
+    } else {
+        number("prime_tower_width")
+    };
+    let mut checked = settings.clone();
+    if let Some(width) = width
+        && checked.set("prime_tower_width", &width.to_string()).is_ok()
+    {
+        own.push(("prime_tower_width", width.to_string()));
+    }
+    let half = checked.prime_tower_width / 2.0;
+    for (theirs, ours) in [
+        ("wipe_tower_x", "prime_tower_x"),
+        ("wipe_tower_y", "prime_tower_y"),
+    ] {
+        if let Some(corner) = number(theirs) {
+            let centre = ((corner + half) * 1000.0).round() / 1000.0;
+            own.push((ours, centre.to_string()));
+        }
+    }
+    own
+}
+
 /// Takes the settings of `entries` into `settings`; see [`import_orca`].
 fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> OrcaImport {
     let mut import = OrcaImport {
@@ -922,6 +971,21 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
         inherits: entries.get("inherits").and_then(text),
         ..OrcaImport::default()
     };
+    // A project lists a colour for every filament: that many slots the
+    // plate has. Set first, as the purge volumes are checked against it. A
+    // filament profile lists one colour and leaves the count alone.
+    if let Some(Value::Array(colours)) = entries.get("filament_colour")
+        && colours.len() > 1
+    {
+        let count = colours.len().to_string();
+        if settings.set("extruder_count", &count).is_ok() {
+            import.taken.push((
+                "extruder_count".to_string(),
+                count,
+                "filament_colour".to_string(),
+            ));
+        }
+    }
     // Keys in a fixed order, so the report does not depend on the file.
     let mut keys: Vec<&String> = entries.keys().collect();
     keys.sort();
@@ -1534,6 +1598,51 @@ mod tests {
     }
 
     #[test]
+    fn a_project_sets_the_number_of_filaments() {
+        let json = r##"{
+            "filament_colour": ["#000000", "#FFFFFF", "#FF0000"],
+            "flush_volumes_matrix": ["0","1","2","3","0","4","5","6","0"]
+        }"##;
+        let mut settings = Settings::default();
+        let import = import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings.extruder_count, 3);
+        assert_eq!(settings.flush_volumes, "0,1,2;3,0,4;5,6,0");
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        // A filament profile names one colour.
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "4").unwrap();
+        import_orca(r##"{ "filament_colour": ["#000000"] }"##, &mut settings).unwrap();
+        assert_eq!(settings.extruder_count, 4);
+    }
+
+    #[test]
+    fn the_prime_tower_comes_from_projects() {
+        let json = r#"{ "enable_prime_tower": "1", "prime_tower_width": "35",
+            "wipe_tower_x": ["165", "40"], "wipe_tower_y": ["200.5", "210"] }"#;
+        let mut settings = Settings::default();
+        // Not from a profile, which the same keys may come from.
+        import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings, Settings::default());
+        assert_eq!(
+            orca_plate_values(json, 1, &settings),
+            [
+                ("prime_tower_width", "35".to_string()),
+                ("prime_tower_x", "57.5".to_string()),
+                ("prime_tower_y", "227.5".to_string())
+            ]
+        );
+        // A plate the lists do not reach takes the first entry.
+        assert_eq!(orca_plate_values(json, 7, &settings)[1].1, "182.5");
+        assert!(orca_plate_values("[", 0, &settings).is_empty());
+
+        let off = r#"{ "enable_prime_tower": "0", "prime_tower_width": "35" }"#;
+        assert_eq!(
+            orca_plate_values(off, 0, &settings),
+            [("prime_tower_width", "0".to_string())]
+        );
+    }
+
+    #[test]
     fn filament_colours_and_types_come_from_projects() {
         // As Bambu Studio stores them, one per filament, some with opacity.
         let project = r##"{
@@ -1550,12 +1659,14 @@ mod tests {
         // With as many extruders they are used.
         settings.set("extruder_count", "4").unwrap();
 
-        // Fewer extruders than filaments: left out, as the flush table.
+        // Fewer slots than filaments: the project's number takes their place.
         let mut two = Settings::default();
         two.set("extruder_count", "2").unwrap();
         let import = import_orca(project, &mut two).unwrap();
-        assert_eq!(import.skipped.len(), 2, "{:?}", import.skipped);
-        assert_eq!(two.filament_colours, "");
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(two.extruder_count, 4);
+        assert_eq!(two.filament_colours, settings.filament_colours);
+
         // A filament profile names one type and is taken as well.
         let filament = r#"{ "filament_type": ["PETG"], "filament_colour": ["oops"] }"#;
         let import = import_orca(filament, &mut two).unwrap();

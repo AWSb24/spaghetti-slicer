@@ -141,6 +141,19 @@ pub struct ObjectSettings {
     pub support_parts: usize,
 }
 
+/// A build plate of a project file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlateInfo {
+    /// Number of the plate (`plater_id`), from 1.
+    pub id: u32,
+    /// The name the user gave it; empty without one.
+    pub name: String,
+    /// Whether the plate prints in vase mode, if it says so.
+    pub spiral: Option<bool>,
+    /// Its own print order (`by layer`, `by object`), if it says so.
+    pub print_sequence: Option<String>,
+}
+
 /// The print settings a project file stores.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProjectSettings {
@@ -184,6 +197,88 @@ pub fn read_project_settings(bytes: &[u8]) -> Result<ProjectSettings, ThreeMfErr
         objects,
         layer_gcode,
     })
+}
+
+/// The plates of a project file of Orca Slicer or Bambu Studio, in the
+/// order of the file; empty for a file without plates.
+pub fn read_plates(bytes: &[u8]) -> Result<Vec<PlateInfo>, ThreeMfError> {
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| ThreeMfError::Archive(e.to_string()))?;
+    let mut package = Package::from_archive(archive);
+    match package.read_limited(PLATE_PART, MAX_CONFIG_BYTES)? {
+        Some(text) => plate_info(&text),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The plates of `Metadata/model_settings.config`.
+fn plate_info(text: &str) -> Result<Vec<PlateInfo>, ThreeMfError> {
+    let mut plates = Vec::new();
+    // The plate being read, and whether its `<model_instance>` is open:
+    // the metadata of an instance describes the object on the plate, not
+    // the plate.
+    let mut current: Option<PlateInfo> = None;
+    let mut in_instance = false;
+    let mut reader = quick_xml::Reader::from_str(text);
+    loop {
+        let event = reader.read_event().map_err(|e| ThreeMfError::Xml {
+            part: PLATE_PART.to_string(),
+            message: e.to_string(),
+        })?;
+        match event {
+            Event::Start(element) => match element.local_name().into_inner() {
+                "plate" => {
+                    current = Some(PlateInfo::default());
+                    in_instance = false;
+                }
+                "model_instance" if current.is_some() => in_instance = true,
+                _ => {}
+            },
+            Event::Empty(element) if element.local_name().into_inner() == "metadata" => {
+                let Some(plate) = current.as_mut().filter(|_| !in_instance) else {
+                    continue;
+                };
+                let [key, value] = attributes(&element, ["key", "value"]);
+                let (Some(key), Some(value)) = (key, value) else {
+                    continue;
+                };
+                match key.as_str() {
+                    "plater_id" => {
+                        if let Ok(id) = value.trim().parse::<u32>() {
+                            plate.id = id;
+                        }
+                    }
+                    "plater_name" => plate.name = value,
+                    "spiral_mode" => plate.spiral = parse_flag(&value),
+                    "print_sequence" => plate.print_sequence = Some(value),
+                    _ => {}
+                }
+            }
+            Event::End(element) => match element.local_name().into_inner() {
+                "plate" => {
+                    // A plate without a valid number is left out.
+                    if let Some(plate) = current.take().filter(|plate| plate.id != 0) {
+                        plates.push(plate);
+                    }
+                    in_instance = false;
+                }
+                "model_instance" => in_instance = false,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(plates)
+}
+
+/// A boolean written as `true` or `false`; `None` for anything else.
+fn parse_flag(text: &str) -> Option<bool> {
+    match text.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// The entries of `Metadata/custom_gcode_per_layer.xml`.
@@ -539,6 +634,66 @@ mod tests {
         for _ in 0..300 {
             let _ = read_project_settings(&crate::mutate(&original, &mut state));
         }
+    }
+
+    #[test]
+    fn plates_are_read_with_their_settings() {
+        let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="2">
+    <metadata key="name" value="Body"/>
+    <metadata key="plater_id" value="9"/>
+  </object>
+  <plate>
+    <metadata key="plater_id" value="3"/>
+    <metadata key="plater_name" value="Jewel &amp; Co"/>
+    <metadata key="print_sequence" value="by object"/>
+    <metadata key="spiral_mode" value="true"/>
+    <model_instance>
+      <metadata key="object_id" value="2"/>
+      <metadata key="instance_id" value="0"/>
+      <metadata key="plater_name" value="Not the plate"/>
+    </model_instance>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <metadata key="spiral_mode" value="false"/>
+  </plate>
+  <plate>
+    <metadata key="plater_name" value="No number"/>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="x"/>
+  </plate>
+</config>
+"#;
+        let bytes = write_package(&[(PLATE_PART, text)]).unwrap();
+        let plates = read_plates(&bytes).unwrap();
+        // The plates without a valid number are left out.
+        assert_eq!(
+            plates,
+            [
+                PlateInfo {
+                    id: 3,
+                    name: "Jewel & Co".into(),
+                    spiral: Some(true),
+                    print_sequence: Some("by object".into()),
+                },
+                PlateInfo {
+                    id: 1,
+                    name: String::new(),
+                    spiral: Some(false),
+                    print_sequence: None,
+                },
+            ]
+        );
+        // A file without the part has no plates.
+        let plain = crate::write_3mf(&slicer_core::Mesh::cuboid(1.0, 1.0, 1.0)).unwrap();
+        assert!(read_plates(&plain).unwrap().is_empty());
+        assert!(matches!(
+            read_plates(b"not a zip"),
+            Err(ThreeMfError::Archive(_))
+        ));
     }
 
     #[test]

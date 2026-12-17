@@ -14,7 +14,7 @@ pub mod catalog;
 pub mod info;
 pub mod orca;
 pub use info::{SETTINGS_INFO, SettingInfo, UNITS, ValueKind, setting_info};
-pub use orca::{OrcaImport, import_orca, import_orca_values};
+pub use orca::{OrcaImport, import_orca, import_orca_values, orca_plate_values};
 
 /// G-code dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
