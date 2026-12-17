@@ -224,7 +224,9 @@ pub fn plate_settings(
 ) -> Result<Vec<(&'static str, String)>, Diagnostic> {
     let mut own = config.map_or_else(Vec::new, |config| {
         let index = plate.saturating_sub(1) as usize;
-        slicer_profiles::orca_plate_values(config, index, settings)
+        let mut own = slicer_profiles::orca_plate_values(config, index, settings);
+        own.extend(slicer_profiles::orca_filament_values(config));
+        own
     });
     let plates =
         slicer_formats::read_plates(model.bytes).map_err(|e| named(model.name, e.diagnostic()))?;

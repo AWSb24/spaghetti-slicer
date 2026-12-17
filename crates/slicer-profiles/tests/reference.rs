@@ -140,6 +140,18 @@ fn settings_reference_is_current() {
                 "filament_max_volumetric_speed" | "filament_max_external_volumetric_speed" => {
                     "numbers from 0 to 1000 like `15,8`, one per extruder, empty for none".to_string()
                 }
+                "filament_nozzle_temp" | "filament_nozzle_temp_first_layer" => {
+                    "numbers from 0 to 500 like `255,220`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_bed_temp" | "filament_bed_temp_first_layer" => {
+                    "numbers from 0 to 200 like `70,55`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_flow_ratio" => {
+                    "numbers from 0.5 to 2 like `0.95,0.98`, one per extruder, empty for none"
+                        .to_string()
+                }
                 "flush_volumes" => {
                     "`extruder_count`² numbers of at least 0 in mm³, empty for none".to_string()
                 }

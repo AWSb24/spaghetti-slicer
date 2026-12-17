@@ -17,7 +17,9 @@ use slicer_formats::{
     PlateInfo, SupportPart, parse_3mf_plate_parts, read_object_names, read_plates,
     read_project_settings,
 };
-use slicer_profiles::{Settings, import_orca, import_orca_values, orca_plate_values};
+use slicer_profiles::{
+    Settings, import_orca, import_orca_values, orca_filament_values, orca_plate_values,
+};
 
 use crate::plate::{Item, Model, Placement, Plate, Volume, VolumeKind};
 use crate::settings::CommonSettings;
@@ -198,11 +200,16 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
                     format!("the project's print settings cannot be read: {e}"),
                 )
             })?;
-            let edits = report
+            let mut edits: BTreeMap<String, String> = report
                 .taken
                 .iter()
                 .map(|(key, value, _)| (key.clone(), value.clone()))
                 .collect();
+            for (key, value) in orca_filament_values(text) {
+                if imported.set(key, &value).is_ok() {
+                    edits.insert(key.to_owned(), value);
+                }
+            }
             (imported, edits, report.skipped.len())
         }
         None => (Settings::default(), BTreeMap::new(), 0),

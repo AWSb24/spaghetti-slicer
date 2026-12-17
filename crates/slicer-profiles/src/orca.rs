@@ -964,6 +964,51 @@ pub fn orca_plate_values(
     own
 }
 
+/// The temperatures and flow ratios of the filaments of an Orca or Bambu
+/// Studio project, as our lists `filament_…`, in the order of the slots.
+/// Only those in which the filaments differ: the others have their single
+/// value from [`import_orca`], which takes that of the first filament.
+pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
+    let Ok(Value::Object(entries)) = serde_json::from_str(json) else {
+        return Vec::new();
+    };
+    let Some(Value::Array(colours)) = entries.get("filament_colour") else {
+        return Vec::new();
+    };
+    let plate = entries.get("curr_bed_type").and_then(text);
+    let bed = (PLATES.iter())
+        .find(|(name, _)| Some(*name) == plate.as_deref())
+        .map_or("hot_plate_temp", |&(_, temp)| temp);
+    let bed_first = format!("{bed}_initial_layer");
+    [
+        ("nozzle_temperature", "filament_nozzle_temp"),
+        (
+            "nozzle_temperature_initial_layer",
+            "filament_nozzle_temp_first_layer",
+        ),
+        (bed, "filament_bed_temp"),
+        (bed_first.as_str(), "filament_bed_temp_first_layer"),
+        ("filament_flow_ratio", "filament_flow_ratio"),
+    ]
+    .into_iter()
+    .filter_map(|(theirs, ours)| {
+        let Some(Value::Array(values)) = entries.get(theirs) else {
+            return None;
+        };
+        // One value per filament, or the list says something else.
+        if values.len() != colours.len() {
+            return None;
+        }
+        let values: Vec<String> = values
+            .iter()
+            .map(|value| convert(Kind::Number, &text(value)?).ok())
+            .collect::<Option<_>>()?;
+        let differ = values.iter().any(|value| *value != values[0]);
+        differ.then(|| (ours, values.join(",")))
+    })
+    .collect()
+}
+
 /// Takes the settings of `entries` into `settings`; see [`import_orca`].
 fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> OrcaImport {
     let mut import = OrcaImport {
@@ -1640,6 +1685,29 @@ mod tests {
             orca_plate_values(off, 0, &settings),
             [("prime_tower_width", "0".to_string())]
         );
+    }
+
+    #[test]
+    fn filaments_that_differ_keep_their_temperatures() {
+        let json = r##"{
+            "filament_colour": ["#000000", "#FFFFFF"],
+            "curr_bed_type": "Textured PEI Plate",
+            "nozzle_temperature": ["255", "220"],
+            "nozzle_temperature_initial_layer": ["255", "255"],
+            "textured_plate_temp": ["70", "55"],
+            "textured_plate_temp_initial_layer": ["70"],
+            "hot_plate_temp": ["80", "55"],
+            "filament_flow_ratio": ["0.95", "0.98"]
+        }"##;
+        assert_eq!(
+            orca_filament_values(json),
+            [
+                ("filament_nozzle_temp", "255,220".to_string()),
+                ("filament_bed_temp", "70,55".to_string()),
+                ("filament_flow_ratio", "0.95,0.98".to_string())
+            ]
+        );
+        assert!(orca_filament_values("{}").is_empty());
     }
 
     #[test]

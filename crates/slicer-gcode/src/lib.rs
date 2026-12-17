@@ -8,7 +8,7 @@ mod estimate;
 mod preset;
 pub mod thumbnails;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::fmt::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1296,6 +1296,8 @@ struct Carry {
     paused: usize,
     /// How many of the heights of `colour_change_heights` it has passed.
     recoloured: usize,
+    /// The temperature the nozzle was last set to for a filament.
+    nozzle: f64,
 }
 
 /// What every layer needs from the whole print.
@@ -1321,6 +1323,9 @@ struct Context<'a> {
     initial: u32,
     /// Whether the start G-code selects that extruder itself.
     start_selects: bool,
+    /// The bed temperatures of the first layer and of the others: the
+    /// highest of the filaments that print.
+    bed: [f64; 2],
 }
 
 impl Context<'_> {
@@ -2424,12 +2429,15 @@ fn write_layer(
     );
     layer_gcode(w, carry, layer, context)?;
     if index == 1 && !carry.later {
+        let own = settings.for_filament(carry.selected.unwrap_or(context.initial));
         let mut temperatures = String::new();
-        if settings.nozzle_temp != settings.nozzle_temp_first_layer {
-            let _ = writeln!(temperatures, "M104 S{}", settings.nozzle_temp);
+        if own.nozzle_temp != own.nozzle_temp_first_layer {
+            let _ = writeln!(temperatures, "M104 S{}", own.nozzle_temp);
         }
-        if settings.bed_temp != settings.bed_temp_first_layer {
-            let _ = writeln!(temperatures, "M140 S{}", settings.bed_temp);
+        carry.nozzle = own.nozzle_temp;
+        let [first_bed, bed] = context.bed;
+        if bed != first_bed {
+            let _ = writeln!(temperatures, "M140 S{bed}");
         }
         w.command(temperatures);
     }
@@ -2514,7 +2522,17 @@ fn write_layer(
                 } else {
                     w.retract();
                 }
-                let values = toolchange_values(context.values, previous, next);
+                // Templates see the values of the filament changed to.
+                let own = settings.for_filament(next);
+                let theirs = settings.has_filament_values().then(|| {
+                    let mut values = own.placeholder_values();
+                    let [first_bed, bed] = context.bed;
+                    values.insert("bed_temp_first_layer".to_owned(), first_bed.to_string());
+                    values.insert("bed_temp".to_owned(), bed.to_string());
+                    values
+                });
+                let values =
+                    toolchange_values(theirs.as_ref().unwrap_or(context.values), previous, next);
                 let name = "toolchange_gcode";
                 let template = &settings.toolchange_gcode;
                 let mut block = fill(context.preset, template, name, &values, previous)?;
@@ -2537,6 +2555,23 @@ fn write_layer(
                     context.values,
                     context.preset,
                 )?;
+                // Heated to the temperature of the new filament before it
+                // purges and prints.
+                if settings.has_filament_values() {
+                    let temperature = if index == 0 && !carry.later {
+                        own.nozzle_temp_first_layer
+                    } else {
+                        own.nozzle_temp
+                    };
+                    if temperature != carry.nozzle {
+                        w.command(if settings.dialect == Dialect::RepRapFirmware {
+                            format!("G10 P{next} S{temperature}\nM116\n")
+                        } else {
+                            format!("M109 S{temperature}\n")
+                        });
+                        carry.nozzle = temperature;
+                    }
+                }
                 carry.restore_z = true;
             } else if !context.start_selects {
                 w.command(format!("T{next}\n"));
@@ -2628,10 +2663,13 @@ fn write_layer(
         let preview = PathPreview {
             speed_mm_s: speed,
             flow_mm3_s: filament_per_mm * context.filament_area * speed,
-            temperature_c: if index == 0 && !carry.later {
-                settings.nozzle_temp_first_layer
-            } else {
-                settings.nozzle_temp
+            temperature_c: {
+                let own = settings.for_filament(path.extruder);
+                if index == 0 && !carry.later {
+                    own.nozzle_temp_first_layer
+                } else {
+                    own.nozzle_temp
+                }
             },
             fan_percent: carry.fan,
             acceleration_mm_s2: w.writer_accel(),
@@ -3361,7 +3399,10 @@ fn filament_per_mm(
     layer: &Layer,
     filament_area: f64,
 ) -> f64 {
-    let filament_per_mm = settings.line_width * layer.height * own.flow_ratio / filament_area;
+    let flow_ratio = settings
+        .filament_flow(path.extruder)
+        .unwrap_or(own.flow_ratio);
+    let filament_per_mm = settings.line_width * layer.height * flow_ratio / filament_area;
     let filament_per_mm = if path.kind == PathKind::Bridge {
         filament_per_mm * settings.bridge_flow
     } else {
@@ -3662,6 +3703,26 @@ fn write_parts(
     let initial = (toolpaths.layers.iter().flat_map(|layer| &layer.paths))
         .find(|path| !path.points.is_empty())
         .map_or(0, |path| path.extruder);
+    // The print starts with the temperatures of its first filament, on a
+    // bed warm enough for all of them.
+    let mut begin = settings.for_filament(initial);
+    let mut bed = [settings.bed_temp_first_layer, settings.bed_temp];
+    if settings.has_filament_values() {
+        let used: BTreeSet<u32> = (toolpaths.layers.iter().flat_map(|layer| &layer.paths))
+            .map(|path| path.extruder)
+            .chain([initial])
+            .collect();
+        bed = used.iter().fold([0.0, 0.0], |[first, later], &tool| {
+            let own = settings.for_filament(tool);
+            [
+                f64::max(first, own.bed_temp_first_layer),
+                f64::max(later, own.bed_temp),
+            ]
+        });
+        let begin = begin.to_mut();
+        [begin.bed_temp_first_layer, begin.bed_temp] = bed;
+        start_values = begin.placeholder_values();
+    }
     start_values.insert("initial_extruder".to_owned(), initial.to_string());
     check_round_bed(toolpaths, settings)?;
     let preset = Preset::new(settings, toolpaths, initial)?;
@@ -3685,7 +3746,7 @@ fn write_parts(
             tools.sort_unstable();
             tools.dedup();
         }
-        start = with_temperatures(start, settings, (preset.nozzles() > 1, &tools));
+        start = with_temperatures(start, &begin, (preset.nozzles() > 1, &tools));
     }
     // The height of the top layer, for end G-code that moves clear of it.
     let mut end_values = values.clone();
@@ -3794,8 +3855,12 @@ fn write_parts(
         preset,
         initial,
         start_selects,
+        bed,
     };
-    let mut carry = Carry::default();
+    let mut carry = Carry {
+        nozzle: begin.nozzle_temp_first_layer,
+        ..Carry::default()
+    };
     // Layers are counted within their object: a layer no higher than the
     // one before starts the next object of a sequential print, which gets
     // the speed and fan of a first layer again.
@@ -8254,5 +8319,28 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             }
         }
         assert!(interface > 20 && support > 100, "{interface} {support}");
+    }
+
+    #[test]
+    fn filaments_print_at_their_own_temperatures() {
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "2").unwrap();
+        let plain = slice(&two_cubes(), &settings).gcode;
+        // Lists that say what the single values say change no move.
+        settings.set("filament_nozzle_temp", "210,230").unwrap();
+        settings
+            .set("filament_nozzle_temp_first_layer", "215,235")
+            .unwrap();
+        settings
+            .set("filament_bed_temp_first_layer", "60,80")
+            .unwrap();
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        // The bed for the warmer filament, the nozzle for the first one.
+        assert!(gcode.contains("M190 S80\n"), "{gcode}");
+        assert!(gcode.contains("M109 S215\n"), "{gcode}");
+        // Heated after the change, before printing.
+        let change = gcode.find("\nT1\n").unwrap();
+        assert!(gcode[change..].contains("M109 S235\n"), "{gcode}");
+        assert!(!plain.contains("M109 S235\n"));
     }
 }

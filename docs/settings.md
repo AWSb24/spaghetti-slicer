@@ -35,6 +35,11 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `nozzle_temp_first_layer` | 215 | °C | 0 to 500 | Nozzle temperature on the first layer. |
 | `bed_temp` | 60 | °C | 0 to 200 | Bed temperature after the first layer. |
 | `bed_temp_first_layer` | 60 | °C | 0 to 200 | Bed temperature on the first layer. |
+| `filament_nozzle_temp` |  | °C | numbers from 0 to 500 like `255,220`, one per extruder, empty for none | `nozzle_temp` of every extruder, separated by commas in the order of the extruders. Extruders without an entry keep `nozzle_temp`. |
+| `filament_nozzle_temp_first_layer` |  | °C | numbers from 0 to 500 like `255,220`, one per extruder, empty for none | `nozzle_temp_first_layer` of every extruder, like `filament_nozzle_temp`. |
+| `filament_bed_temp` |  | °C | numbers from 0 to 200 like `70,55`, one per extruder, empty for none | `bed_temp` of every extruder's filament, like `filament_nozzle_temp`. The bed takes the highest of the filaments that print. |
+| `filament_bed_temp_first_layer` |  | °C | numbers from 0 to 200 like `70,55`, one per extruder, empty for none | `bed_temp_first_layer` of every extruder's filament, like `filament_bed_temp`. |
+| `filament_flow_ratio` |  |  | numbers from 0.5 to 2 like `0.95,0.98`, one per extruder, empty for none | `flow_ratio` of every extruder's filament, like `filament_nozzle_temp`; it takes the place of the flow ratio of objects and height ranges too. |
 | `fan_speed` | 100 | % | 0 to 100 | Part cooling fan speed in percent. |
 | `fan_off_layers` | 1 |  | 0 or more | Number of initial layers printed with the fan off. |
 | `full_fan_speed_layer` | 0 |  | 0 to 10000 | Layer, counted from 1, from which the fan runs at full speed: on the layers between `fan_off_layers` and this one it rises evenly, so that the first layers cool gently. 0 turns the fan full on right after `fan_off_layers`. |

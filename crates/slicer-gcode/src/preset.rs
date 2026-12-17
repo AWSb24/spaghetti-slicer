@@ -235,22 +235,37 @@ impl Preset {
             .filter(|_| self.printer.vendor == "BBL" && self.nozzles() > 1)
             .unwrap_or(1);
         let mut set = |name: &str, value: Variable| print.insert(name.to_owned(), value);
-        let each = |x: f64| std::iter::repeat_n(x.round() as i64, filaments);
-        let bed = settings.bed_temp_first_layer;
-        set("temperature", ints(each(settings.nozzle_temp)));
-        set("nozzle_temperature", ints(each(settings.nozzle_temp)));
+        // The value of every filament, in the order of the extruders.
+        let own: Vec<_> = (0..filaments)
+            .map(|tool| settings.for_filament(u32::try_from(tool).unwrap_or(u32::MAX)))
+            .collect();
+        let each =
+            |value: fn(&Settings) -> f64| own.iter().map(move |own| value(own).round() as i64);
+        // The bed takes the highest of the filaments that print.
+        let highest = |value: fn(&Settings) -> f64| {
+            (own.iter().zip(used.iter()))
+                .filter(|(_, used)| **used)
+                .map(|(own, _)| value(own))
+                .reduce(f64::max)
+                .unwrap_or_else(|| value(settings))
+        };
+        let bed = highest(|s| s.bed_temp_first_layer);
+        let later_bed = highest(|s| s.bed_temp);
+        set("temperature", ints(each(|s| s.nozzle_temp)));
+        set("nozzle_temperature", ints(each(|s| s.nozzle_temp)));
         for name in [
             "first_layer_temperature",
             "nozzle_temperature_initial_layer",
         ] {
-            set(name, ints(each(settings.nozzle_temp_first_layer)));
+            set(name, ints(each(|s| s.nozzle_temp_first_layer)));
         }
-        set("bed_temperature", ints(each(settings.bed_temp)));
+        let every = |x: f64| std::iter::repeat_n(x.round() as i64, filaments);
+        set("bed_temperature", ints(every(later_bed)));
         for name in [
             "bed_temperature_initial_layer",
             "first_layer_bed_temperature",
         ] {
-            set(name, ints(each(bed)));
+            set(name, ints(every(bed)));
         }
         set(
             "bed_temperature_initial_layer_single",
