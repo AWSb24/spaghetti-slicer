@@ -55,6 +55,10 @@ enum Kind {
     /// setting (`max_volumetric_speed`), all of them as that setting with
     /// `filament_` before it if there are several.
     Volumetric,
+    /// A filament under an old name, where "1" meant no choice: 0 for us.
+    OldFilament,
+    /// Like [`Kind::OldFilament`], for the outer and the inner walls.
+    WallFilament,
 }
 
 /// Orca setting, our setting, and how to convert.
@@ -553,6 +557,50 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "support_interface_extruder",
         Kind::Number,
     ),
+    (
+        "outer_wall_filament_id",
+        "outer_wall_extruder",
+        Kind::Number,
+    ),
+    (
+        "inner_wall_filament_id",
+        "inner_wall_extruder",
+        Kind::Number,
+    ),
+    (
+        "sparse_infill_filament_id",
+        "sparse_infill_extruder",
+        Kind::Number,
+    ),
+    (
+        "internal_solid_filament_id",
+        "solid_infill_extruder",
+        Kind::Number,
+    ),
+    (
+        "top_surface_filament_id",
+        "top_surface_extruder",
+        Kind::Number,
+    ),
+    (
+        "bottom_surface_filament_id",
+        "bottom_surface_extruder",
+        Kind::Number,
+    ),
+    ("brim_filament_id", "brim_extruder", Kind::Number),
+    // The names before those: there "1" was the value that meant no choice
+    // of its own.
+    ("wall_filament", "outer_wall_extruder", Kind::WallFilament),
+    (
+        "sparse_infill_filament",
+        "sparse_infill_extruder",
+        Kind::OldFilament,
+    ),
+    (
+        "solid_infill_filament",
+        "solid_infill_extruder",
+        Kind::OldFilament,
+    ),
     ("outer_wall_speed", "outer_wall_speed", Kind::Number),
     ("inner_wall_speed", "inner_wall_speed", Kind::Number),
     ("sparse_infill_speed", "infill_speed", Kind::Number),
@@ -720,6 +768,9 @@ fn convert(kind: Kind, value: &str) -> Result<String, String> {
             Err(format!("relative value '{value}' has no counterpart"))
         }
         Kind::Number => Ok(value.to_string()),
+        Kind::OldFilament | Kind::WallFilament => {
+            Ok(if value == "1" { "0" } else { value }.to_string())
+        }
         Kind::Percent => Ok(number(value.trim_end_matches('%'))?.to_string()),
         Kind::Flag => match value {
             "1" | "true" => Ok("true".into()),
@@ -949,6 +1000,16 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                     ("bed_size_y".to_string(), y.to_string()),
                 ]),
                 None => Err("not a list of corners".to_string()),
+            }
+        } else if let Kind::WallFilament = kind {
+            match text(value) {
+                Some(value) => convert(*kind, &value).map(|own| {
+                    vec![
+                        ((*ours).to_string(), own.clone()),
+                        ("inner_wall_extruder".to_string(), own),
+                    ]
+                }),
+                None => Err("not a number".to_string()),
             }
         } else if let Kind::Table = kind {
             match table(value) {
@@ -1350,6 +1411,21 @@ mod tests {
         assert_eq!(settings.support_speed, 70.0);
         assert_eq!(settings.support_interface_speed, 35.0);
         assert_eq!(settings.support_interface_fan_speed, -1.0);
+
+        // Filaments for features; under the old names "1" means no choice.
+        let old = r#"{ "wall_filament": "1", "sparse_infill_filament": "1",
+            "solid_infill_filament": "3" }"#;
+        let old = import_orca(old, &mut settings).unwrap();
+        assert!(old.skipped.is_empty(), "{:?}", old.skipped);
+        assert_eq!(settings.outer_wall_extruder, 0);
+        assert_eq!(settings.inner_wall_extruder, 0);
+        assert_eq!(settings.sparse_infill_extruder, 0);
+        assert_eq!(settings.solid_infill_extruder, 3);
+        let walls = r#"{ "wall_filament": "2", "top_surface_filament_id": "1" }"#;
+        import_orca(walls, &mut settings).unwrap();
+        assert_eq!(settings.outer_wall_extruder, 2);
+        assert_eq!(settings.inner_wall_extruder, 2);
+        assert_eq!(settings.top_surface_extruder, 1);
 
         // The gaps around supports.
         let gaps = r#"{ "support_top_z_distance": "0.16", "support_bottom_z_distance": "0.2",

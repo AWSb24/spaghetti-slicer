@@ -908,6 +908,32 @@ pub struct Settings {
     /// printed as interface too, so that only the interface material
     /// touches the model there.
     pub support_interface_extruder: u32,
+    /// Extruder that prints the outer walls of all objects (counted from
+    /// 1); 0 keeps the extruder of the object or part. Like the other
+    /// `*_extruder` settings of line types it goes before the extruder of
+    /// the object or part and after painting: where triangles are painted
+    /// or coloured, their extruder prints every line type. Only with more
+    /// than one extruder (`extruder_count`); a number above it is reported
+    /// and counts as 0.
+    pub outer_wall_extruder: u32,
+    /// Extruder of the inner walls; 0 as in `outer_wall_extruder`. Gap fill
+    /// between the walls prints with the inner walls, or with the outer
+    /// ones when there is only one wall (`wall_loops`).
+    pub inner_wall_extruder: u32,
+    /// Extruder of the sparse infill; 0 as in `outer_wall_extruder`.
+    pub sparse_infill_extruder: u32,
+    /// Extruder of the solid infill inside the part and of bridges; 0 as in
+    /// `outer_wall_extruder`.
+    pub solid_infill_extruder: u32,
+    /// Extruder of the top surfaces and their ironing; 0 as in
+    /// `outer_wall_extruder`.
+    pub top_surface_extruder: u32,
+    /// Extruder of the solid infill of the first layer; 0 as in
+    /// `outer_wall_extruder`.
+    pub bottom_surface_extruder: u32,
+    /// Extruder of the brim; 0 keeps the one that prints the skirt. Has no
+    /// effect with a raft (`raft_layers`).
+    pub brim_extruder: u32,
     /// Side of the square tower that every tool change primes the new
     /// extruder into, on every layer up to the last tool change; 0 disables
     /// it. Only used with more than one extruder.
@@ -1488,6 +1514,13 @@ impl Default for Settings {
             support_soluble: false,
             support_extruder: 0,
             support_interface_extruder: 0,
+            outer_wall_extruder: 0,
+            inner_wall_extruder: 0,
+            sparse_infill_extruder: 0,
+            solid_infill_extruder: 0,
+            top_surface_extruder: 0,
+            bottom_surface_extruder: 0,
+            brim_extruder: 0,
             prime_tower_width: 15.0,
             prime_tower_x: 190.0,
             prime_tower_y: 190.0,
@@ -2576,6 +2609,43 @@ impl Settings {
                 0.0,
                 16.0,
             ),
+            (
+                "outer_wall_extruder",
+                f64::from(self.outer_wall_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "inner_wall_extruder",
+                f64::from(self.inner_wall_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "sparse_infill_extruder",
+                f64::from(self.sparse_infill_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "solid_infill_extruder",
+                f64::from(self.solid_infill_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "top_surface_extruder",
+                f64::from(self.top_surface_extruder),
+                0.0,
+                16.0,
+            ),
+            (
+                "bottom_surface_extruder",
+                f64::from(self.bottom_surface_extruder),
+                0.0,
+                16.0,
+            ),
+            ("brim_extruder", f64::from(self.brim_extruder), 0.0, 16.0),
             ("prime_tower_width", self.prime_tower_width, 0.0, 100.0),
             ("prime_tower_x", self.prime_tower_x, tower_x.0, tower_x.1),
             ("prime_tower_y", self.prime_tower_y, tower_y.0, tower_y.1),

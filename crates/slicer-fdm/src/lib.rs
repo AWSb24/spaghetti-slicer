@@ -3,6 +3,7 @@
 mod adaptive;
 mod arrange;
 mod comb;
+mod features;
 mod infill;
 mod lightning;
 pub mod load;
@@ -1190,6 +1191,21 @@ fn generate_together(
         settings.support_interface_extruder,
         support_tool,
     );
+    for (key, number) in features::named(settings) {
+        if number > count {
+            diagnostics.push(
+                Diagnostic::warning(
+                    "slicing.missing_feature_extruder",
+                    format!(
+                        "{key} asks for extruder {number}, but the printer has {count} (extruder_count); the extruder of the object prints it"
+                    ),
+                )
+                .with("key", key)
+                .with("extruder", number)
+                .with("extruder_count", count),
+            );
+        }
+    }
     let (min, max) = mesh.bounds().ok_or(FdmError::EmptyModel)?;
     let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
     let volume = [
@@ -1543,6 +1559,8 @@ fn generate_together(
     // part of the layer that its objects cover. Where objects of different
     // extruders overlap, the higher extruder takes the overlap, so that a
     // part placed into another one (an inlay, a label) keeps its colour.
+    // Where painting decides the extruder, on every layer.
+    let mut painted_areas: Vec<Shapes> = Vec::new();
     let extruder_regions: Vec<(u32, Vec<Shapes>)> = if count > 1 && used.len() > 1 {
         // With compensation of their own several groups cut the regions of
         // the extruders to size (see `objects::split`), so these take the
@@ -1566,11 +1584,15 @@ fn generate_together(
             top: f64::from(settings.top_layer_count().max(1)) * settings.layer_height,
             bottom: f64::from(settings.bottom_layer_count().max(1)) * settings.layer_height,
         };
-        let own = painted::regions(&mesh, &used, &cut_heights, &depths).unwrap_or_else(|| {
-            (used.iter())
+        let own = match painted::regions(&mesh, &used, &cut_heights, &depths) {
+            Some(regions) => {
+                painted_areas = regions.painted;
+                regions.own
+            }
+            None => (used.iter())
                 .map(|&e| slice_mesh(&with_extruder(&mesh, e), &cut_heights))
-                .collect()
-        });
+                .collect(),
+        };
         let own: Vec<Vec<Shapes>> = own
             .into_iter()
             .map(|own| compensated(negatives::apply(own, &cuts), extruder_compensation))
@@ -1684,8 +1706,29 @@ fn generate_together(
         let shared = shared_work(&slices, &supports, &heights, index, &layer_plate, &skirt);
         // Skirt and brim lead the work of `extruder`, to be laid around the
         // prime tower or the raft once those are known.
-        let adhesion = shared.adhesion.len();
-        let mut groups = vec![(extruder, shared.adhesion)];
+        // The brim leaves them for the extruder of its own, except on a
+        // raft, around which it is laid later.
+        let brim_tool = features::extruder_of(&layer_plate, PathKind::Brim)
+            .filter(|&tool| tool != extruder && raft_settings.raft_layers == 0);
+        let (brim, around): (Vec<Work>, Vec<Work>) = shared
+            .adhesion
+            .into_iter()
+            .partition(|work| brim_tool.is_some() && is_brim(work));
+        let adhesion = around.len();
+        let mut groups = vec![(extruder, around)];
+        if let Some(tool) = brim_tool {
+            add_work(&mut groups, tool, brim);
+        }
+        // From a change of extruder up it prints every line type too.
+        let changed = changes.iter().any(|&(at, _)| tops[index] >= at - 1e-6);
+        let by_feature = |work: Vec<Work>, own: u32, settings: &Settings| {
+            if changed {
+                return vec![(own, work)];
+            }
+            let none = Shapes::new();
+            let painted = painted_areas.get(index).unwrap_or(&none);
+            features::split(work, own, settings, painted)
+        };
         if support_tool == extruder && interface_tool == extruder {
             groups[0].1.extend(shared.support);
             groups[0].1.extend(shared.interface);
@@ -1721,7 +1764,9 @@ fn generate_together(
                     cut_heights: &cut_heights,
                 },
             );
-            add_work(&mut groups, extruder, with_widths(work, layer_settings));
+            for (tool, work) in by_feature(work, extruder, layer_settings) {
+                add_work(&mut groups, tool, with_widths(work, layer_settings));
+            }
             if groups.len() > 1 {
                 groups.retain(|(_, work)| !work.is_empty());
             }
@@ -1752,7 +1797,9 @@ fn generate_together(
                 },
             );
             thin |= region_thin;
-            add_work(&mut groups, *e, with_widths(work, layer_settings));
+            for (tool, work) in by_feature(work, *e, layer_settings) {
+                add_work(&mut groups, tool, with_widths(work, layer_settings));
+            }
         }
         // A sliver of a region too small to print is no reason for a tool
         // change, which the prime tower would have to be printed for too.
@@ -1849,6 +1896,11 @@ fn generate_together(
             let layer_plate = widened(settings, index, first_width);
             let mut laid = Vec::new();
             adhesion_work(base, *support, around, index == 0, &layer_plate, &mut laid);
+            if features::extruder_of(&layer_plate, PathKind::Brim)
+                .is_some_and(|tool| tool != extruder && raft_settings.raft_layers == 0)
+            {
+                laid.retain(|work| !is_brim(work));
+            }
             work.splice(..*adhesion, laid);
         }
     }
@@ -3465,6 +3517,14 @@ fn tidy_support(area: Shapes) -> Shapes {
                 .collect()
         })
         .collect()
+}
+
+/// Whether `work` is a piece of the brim.
+fn is_brim(work: &Work) -> bool {
+    matches!(
+        work,
+        Work::Loops(_, PathKind::Brim, ..) | Work::Polylines(_, PathKind::Brim, _)
+    )
 }
 
 /// Adds `work` to what extruder `e` prints in `groups`, which stay in

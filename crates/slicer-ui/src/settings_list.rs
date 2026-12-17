@@ -25,7 +25,7 @@ pub type ProcessTab = (
 /// The process settings of the side panel in tabs, as slicers usually
 /// group them: each tab has named groups with their keys in the order
 /// shown. Everything else is in the list of all settings.
-pub const PROCESS_TABS: [ProcessTab; 5] = [
+pub const PROCESS_TABS: [ProcessTab; 6] = [
     (
         "Quality",
         &[
@@ -188,6 +188,21 @@ pub const PROCESS_TABS: [ProcessTab; 5] = [
                 ],
             ),
         ],
+    ),
+    (
+        "Multimaterial",
+        &[(
+            "Filament for features",
+            &[
+                "outer_wall_extruder",
+                "inner_wall_extruder",
+                "sparse_infill_extruder",
+                "solid_infill_extruder",
+                "top_surface_extruder",
+                "bottom_surface_extruder",
+                "brim_extruder",
+            ],
+        )],
     ),
     (
         "Others",
