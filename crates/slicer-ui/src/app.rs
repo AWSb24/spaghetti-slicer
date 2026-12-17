@@ -57,12 +57,17 @@ use crate::wizard::{Wizard, WizardEnd};
 
 mod calibrate;
 mod device;
+mod home_page;
 mod layer_panel;
 mod layer_plot;
 mod paint_panel;
 mod plate_panel;
 mod printer_picker;
 mod project_page;
+mod project_picture;
+
+use home_page::HomeAction;
+use project_picture::RecentEntry;
 
 /// How serious a message in the side panel is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +105,7 @@ const INFO_SECONDS: f64 = 6.0;
 /// What the central area shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Home,
     Plate,
     Preview,
     Device,
@@ -354,6 +360,13 @@ pub struct App {
     device: device::Device,
     /// What the project says about itself, shown on the Project tab.
     info: ProjectInfo,
+    /// The projects opened or saved last, newest first, for the Home tab.
+    recent: Vec<PathBuf>,
+    /// What the Home tab shows of the recent projects, as far as read.
+    recent_entries: BTreeMap<PathBuf, RecentEntry>,
+    /// Whether the question about discarding the models of the plates is
+    /// open, before a new project starts.
+    confirm_new: bool,
 }
 
 impl App {
@@ -368,6 +381,9 @@ impl App {
         set_language(Language::from_code(language.as_deref().unwrap_or("en")));
         let setup = stored("setup").map_or_else(Setup::default, |text| Setup::from_text(&text));
         let last: Vec<PathBuf> = stored("files")
+            .map(|text| text.lines().map(PathBuf::from).collect())
+            .unwrap_or_default();
+        let recent: Vec<PathBuf> = stored("recent")
             .map(|text| text.lines().map(PathBuf::from).collect())
             .unwrap_or_default();
         let base = Settings::default();
@@ -385,7 +401,11 @@ impl App {
             sliced: None,
             project_path: None,
             layer: 0,
-            tab: Tab::Plate,
+            tab: if paths.is_empty() {
+                Tab::Home
+            } else {
+                Tab::Plate
+            },
             notes: Vec::new(),
             view3d: View3d::default(),
             themed: false,
@@ -425,6 +445,9 @@ impl App {
                 stored("device_start").is_none_or(|start| start == "true"),
             ),
             info: ProjectInfo::default(),
+            recent,
+            recent_entries: BTreeMap::new(),
+            confirm_new: false,
             setup,
         };
         app.refresh_builtin();
@@ -502,6 +525,12 @@ impl App {
             .map(|(path, _)| path.to_string_lossy().into_owned())
             .collect();
         storage.set_string("files", files.join("\n"));
+        let recent: Vec<String> = self
+            .recent
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        storage.set_string("recent", recent.join("\n"));
         let (address, key, start) = self.device.stored();
         storage.set_string("device_target", address.to_owned());
         storage.set_string("device_key", key.to_owned());
@@ -621,6 +650,8 @@ impl App {
             Ok(loaded) => loaded,
             Err(error) => return self.note(Level::Error, format!("{name}: {}", error.message)),
         };
+        remember(&mut self.recent, path);
+        self.recent_entries.remove(path);
         self.project_printer = (!own).then(|| project_printer(bytes)).flatten();
         let settings = project.settings;
         self.info = project.info;
@@ -716,10 +747,88 @@ impl App {
         match written {
             Ok(()) => {
                 self.project_path = Some(path.to_path_buf());
+                remember(&mut self.recent, path);
+                self.recent_entries.remove(path);
                 self.note(Level::Info, format!("Saved project {name}"));
             }
             Err(text) => self.note(Level::Error, text),
         }
+    }
+
+    /// Reads one recent project not read yet: one a frame, so that large
+    /// files do not stall the window all at once.
+    fn load_recent_entry(&mut self, ctx: &egui::Context) {
+        // The browser cannot reopen files, and lists none.
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        let missing = self
+            .recent
+            .iter()
+            .find(|path| !self.recent_entries.contains_key(*path));
+        if let Some(path) = missing {
+            let entry = project_picture::read(ctx, path);
+            self.recent_entries.insert(path.clone(), entry);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Starts a new project, or asks first when models would be lost.
+    fn request_new_project(&mut self) {
+        if self.plates.model_counts(&self.plate).iter().sum::<usize>() > 0 {
+            self.confirm_new = true;
+        } else {
+            self.new_project();
+        }
+    }
+
+    /// Empties the plates and everything that belongs to the project.
+    fn new_project(&mut self) {
+        let serial = self.plate.serial + 1;
+        self.plates = Plates::new();
+        self.plate = Plate::default();
+        self.plate.serial = serial;
+        self.view3d.forget_models();
+        self.sliced = None;
+        self.job = None;
+        self.queue.clear();
+        self.check = None;
+        self.cut = None;
+        self.face_mode = false;
+        self.paint = None;
+        self.measure = None;
+        self.layers = None;
+        self.tree = None;
+        self.reset_drafts(None);
+        self.project_path = None;
+        self.project_printer = None;
+        self.info = ProjectInfo::default();
+        self.confirm_new = false;
+        self.tab = Tab::Plate;
+    }
+
+    /// Asks whether the models on the plates may be discarded.
+    fn confirm_new_window(&mut self, ctx: &egui::Context) {
+        if !self.confirm_new {
+            return;
+        }
+        egui::Window::new(tr("New project"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(tr(
+                    "Discard the models on the plates? Unsaved changes are lost.",
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Discard and start new")).clicked() {
+                        self.new_project();
+                    }
+                    if ui.button(tr("Cancel")).clicked() {
+                        self.confirm_new = false;
+                    }
+                });
+            });
     }
 
     fn pick_project(&mut self, ctx: &egui::Context) {
@@ -2465,6 +2574,9 @@ impl App {
                     }
                 });
                 ui.separator();
+                if ui.button(tr("New project")).clicked() {
+                    self.request_new_project();
+                }
                 if ui
                     .add(egui::Button::new(tr("Open project…")).shortcut_text("Ctrl+O"))
                     .on_hover_text(tr(
@@ -2539,19 +2651,30 @@ impl App {
             self.calibration_menu(ui);
             ui.add_space(8.0);
             for (tab, icon, name) in [
+                (Tab::Home, Icon::Home, ""),
                 (Tab::Plate, Icon::Prepare, "Prepare"),
                 (Tab::Preview, Icon::Preview, "Preview"),
                 (Tab::Device, Icon::Printer, "Device"),
                 (Tab::Project, Icon::Project, "Project"),
             ] {
-                if main_tab(ui, icon, name, self.tab == tab).clicked() {
+                let mut response = main_tab(ui, icon, name, self.tab == tab);
+                if tab == Tab::Home {
+                    response = response.on_hover_text(tr("Home"));
+                }
+                if response.clicked() {
                     self.tab = tab;
+                    // A file that was missing may be back.
+                    self.recent_entries.retain(|_, entry| entry.exists);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.add_space(8.0);
-                self.slice_controls(ui);
+                // Nothing to slice on the start page; a running slice can
+                // still be cancelled there.
+                if self.tab != Tab::Home || self.job.is_some() {
+                    self.slice_controls(ui);
+                }
             });
         });
     }
@@ -3601,8 +3724,8 @@ impl App {
             }
             return;
         }
-        // The Device and Project tabs have no plate to edit.
-        if matches!(self.tab, Tab::Device | Tab::Project) {
+        // The Home, Device and Project tabs have no plate to edit.
+        if matches!(self.tab, Tab::Home | Tab::Device | Tab::Project) {
             return;
         }
         if command && self.tab == Tab::Plate && pressed(egui::Key::A) {
@@ -4174,8 +4297,13 @@ fn pill(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> Pill {
 /// A main tab in the top bar: icon and name, filled with the dark accent
 /// when open.
 fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Response {
-    let name = tr(name);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(128.0, 36.0), Sense::click());
+    // A tab without a name is its icon alone.
+    let (name, width, icon_x) = if name.is_empty() {
+        ("", 40.0, 20.0)
+    } else {
+        (tr(name), 128.0, 28.0)
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
     let painter = ui.painter();
     if open {
         painter.rect_filled(rect, 0.0, theme::ACCENT_DARK);
@@ -4183,7 +4311,7 @@ fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Resp
         painter.rect_filled(rect, 0.0, theme::WIDGET_HOVER);
     }
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 28.0, rect.center().y),
+        Pos2::new(rect.left() + icon_x, rect.center().y),
         Vec2::splat(16.0),
     );
     icons::paint(painter, icon_rect, icon, theme::TEXT);
@@ -4195,6 +4323,16 @@ fn main_tab(ui: &mut egui::Ui, icon: Icon, name: &str, open: bool) -> egui::Resp
         if open { Color32::WHITE } else { theme::TEXT },
     );
     response
+}
+
+/// How many projects the list of recent ones keeps.
+const RECENT_MAX: usize = 18;
+
+/// Puts `path` at the front of the recent projects.
+fn remember(recent: &mut Vec<PathBuf>, path: &Path) {
+    recent.retain(|other| other != path);
+    recent.insert(0, path.to_path_buf());
+    recent.truncate(RECENT_MAX);
 }
 
 /// The text of a settings file or built-in profile, or what went wrong.
@@ -4236,14 +4374,16 @@ impl eframe::App for App {
         egui::Panel::top("top")
             .frame(egui::Frame::new().fill(theme::PANEL))
             .show(ui, |ui| self.top_bar(ui));
-        egui::Panel::left("side")
-            .resizable(true)
-            .default_size(350.0)
-            .min_size(300.0)
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
-            });
+        if self.tab != Tab::Home {
+            egui::Panel::left("side")
+                .resizable(true)
+                .default_size(350.0)
+                .min_size(300.0)
+                .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
+                });
+        }
         let usage = self.plate.extruder_usage();
         filament_window(
             &ctx,
@@ -4279,9 +4419,29 @@ impl eframe::App for App {
         );
         self.calibration_window(&ctx);
         self.printer_picker(&ctx);
+        self.confirm_new_window(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::CANVAS))
             .show(ui, |ui| {
+                if self.tab == Tab::Home {
+                    let canvas = ui.available_rect_before_wrap();
+                    self.load_recent_entry(&ctx);
+                    match home_page::show(ui, &self.recent, &self.recent_entries) {
+                        Some(HomeAction::New) => self.request_new_project(),
+                        Some(HomeAction::Open) => self.pick_project(&ctx),
+                        Some(HomeAction::Recent(path)) => self.open_paths(&[path]),
+                        Some(HomeAction::Forget(path)) => {
+                            self.recent.retain(|other| *other != path);
+                        }
+                        Some(HomeAction::ClearAll) => {
+                            self.recent.clear();
+                            self.recent_entries.clear();
+                        }
+                        None => {}
+                    }
+                    self.notifications(&ctx, canvas, 0.0);
+                    return;
+                }
                 if self.tab == Tab::Device {
                     let canvas = ui.available_rect_before_wrap();
                     self.device_page(ui);
@@ -4398,6 +4558,10 @@ mod tests {
             app.notes
         );
         assert_eq!(app.project_path.as_deref(), Some(path.as_path()));
+        // It is listed as recent, with the picture the file carries.
+        assert_eq!(app.recent, std::slice::from_ref(&path));
+        let entry = project_picture::read(&egui::Context::default(), &path);
+        assert!(entry.exists && entry.picture.is_some() && entry.date.is_some());
         let bytes = platform::read(&path).unwrap();
         assert!(is_project(&bytes));
         assert_eq!(load_project(&bytes).unwrap().0.plates[0].items.len(), 1);
@@ -4407,5 +4571,44 @@ mod tests {
         app.save_project_now();
         assert!(path.exists());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn remember_keeps_the_newest_first_without_duplicates() {
+        let project = |index: usize| PathBuf::from(format!("project-{index}.3mf"));
+        let mut recent = Vec::new();
+        for index in 0..RECENT_MAX + 2 {
+            remember(&mut recent, &project(index));
+        }
+        assert_eq!(recent.len(), RECENT_MAX);
+        assert_eq!(recent[0], project(RECENT_MAX + 1));
+        assert_eq!(recent[RECENT_MAX - 1], project(2));
+
+        // One already in the list moves to the front instead of repeating.
+        remember(&mut recent, &project(5));
+        assert_eq!(recent.len(), RECENT_MAX);
+        assert_eq!(recent[0], project(5));
+        assert_eq!(recent[1], project(RECENT_MAX + 1));
+        assert_eq!(recent.iter().filter(|path| **path == project(5)).count(), 1);
+    }
+
+    #[test]
+    fn new_project_empties_the_plate() {
+        let mut app = App::new(&[], None);
+        let model = Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 2.0)).unwrap();
+        app.plate.add(model, &app.base);
+        app.project_path = Some(PathBuf::from("a.3mf"));
+        app.project_printer = Some("Bambu Lab X1 Carbon 0.4 nozzle".into());
+
+        // Models on the plate are only discarded after asking.
+        app.request_new_project();
+        assert!(app.confirm_new);
+        assert_eq!(app.plate.items.len(), 1);
+
+        app.new_project();
+        assert!(app.plate.items.is_empty());
+        assert!(app.project_path.is_none());
+        assert!(app.project_printer.is_none());
+        assert!(!app.confirm_new);
     }
 }

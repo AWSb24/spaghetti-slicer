@@ -12,6 +12,14 @@ use crate::theme;
 /// An icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    /// The Home tab: a house.
+    Home,
+    /// A new project: a plus in a box.
+    NewFile,
+    /// Open a project: an arrow into an open box.
+    OpenFile,
+    /// A link that leaves the program: an arrow out of a box.
+    External,
     /// The Prepare tab: a cube.
     Prepare,
     /// The Preview tab: stacked layers.
@@ -191,6 +199,33 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.5, 0.65), (0.5, 0.95)]);
             line(&[(0.05, 0.5), (0.35, 0.5)]);
             line(&[(0.65, 0.5), (0.95, 0.5)]);
+        }
+        Icon::NewFile => {
+            closed(&[(0.08, 0.08), (0.92, 0.08), (0.92, 0.92), (0.08, 0.92)]);
+            line(&[(0.5, 0.3), (0.5, 0.7)]);
+            line(&[(0.3, 0.5), (0.7, 0.5)]);
+        }
+        Icon::OpenFile => {
+            line(&[(0.35, 0.08), (0.08, 0.08), (0.08, 0.92), (0.92, 0.92)]);
+            line(&[(0.92, 0.92), (0.92, 0.08), (0.65, 0.08)]);
+            line(&[(0.5, 0.15), (0.5, 0.68)]);
+            line(&[(0.32, 0.5), (0.5, 0.68), (0.68, 0.5)]);
+        }
+        Icon::External => {
+            line(&[
+                (0.45, 0.15),
+                (0.12, 0.15),
+                (0.12, 0.88),
+                (0.85, 0.88),
+                (0.85, 0.55),
+            ]);
+            line(&[(0.58, 0.1), (0.9, 0.1), (0.9, 0.42)]);
+            line(&[(0.9, 0.1), (0.45, 0.55)]);
+        }
+        Icon::Home => {
+            line(&[(0.08, 0.52), (0.5, 0.12), (0.92, 0.52)]);
+            line(&[(0.2, 0.42), (0.2, 0.9), (0.8, 0.9), (0.8, 0.42)]);
+            line(&[(0.42, 0.9), (0.42, 0.62), (0.58, 0.62), (0.58, 0.9)]);
         }
         Icon::Project => {
             closed(&[

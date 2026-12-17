@@ -91,8 +91,8 @@ Arbeitsablauf fehlt oder ist nur über Umwege erreichbar.
 
 | Bereich | Orca Slicer | Bambu Studio | Spaghetti Slicer | Delta |
 |---|---|---|---|---|
-| Hauptfenster | Prepare/Preview/Device, Calibration, Projektseite; linke Leiste, 3D, untere Statusleiste | Prepare/Preview/Device, Kalibrierung im Menü; ähnliche Hülle | Prepare/Preview/Device/Project, linke Leiste, 3D, Meldungen | **nah**: Statusleiste, Preferences und Hilfe fehlen |
-| Datei-Lifecycle | Neu, Öffnen, Zuletzt geöffnet, Speichern, Speichern unter, Import, Export, Projekt zusammenführen | dito, plus Bambu-Cloud und Drucksendung | Öffnen, Speichern, Speichern unter, Import, Export | **nah**: „Neu“ und „Zuletzt geöffnet“ fehlen; Cloud bewusst nicht |
+| Hauptfenster | Prepare/Preview/Device, Calibration, Projektseite; linke Leiste, 3D, untere Statusleiste | Prepare/Preview/Device, Kalibrierung im Menü; ähnliche Hülle | Start/Prepare/Preview/Device/Project, linke Leiste, 3D, Meldungen | **nah**: Statusleiste, Preferences und Hilfe fehlen |
+| Datei-Lifecycle | Neu, Öffnen, Zuletzt geöffnet, Speichern, Speichern unter, Import, Export, Projekt zusammenführen | dito, plus Bambu-Cloud und Drucksendung | Neu, Öffnen, Zuletzt geöffnet (im Start-Tab), Speichern, Speichern unter, Import, Export | **nah**: Projekt zusammenführen und Beenden fehlen; Cloud bewusst nicht |
 | Prepare-Werkzeugleiste | Hinzufügen, Text, Messen, Teilen, Boolesch, Zusammenbauen, Schneiden, Malen, Stützen, mehr | ähnlich, mit Bambu-spezifischen Werkzeugen | Hinzufügen, Anordnen, Undo/Redo, Duplizieren, Nur verschieben, Drehen, Auf Fläche, Malen, Messen, Schichthöhen, Auto-Ausrichten, Spiegeln, Schneiden, Zentrieren, 90°-Drehen, Löschen; Boolesch und Teilen im Kontextmenü | **nah**: Text und Zusammenbauen fehlen |
 | Transformieren | Numerische Felder, Ringe, Platzieren auf Fläche, Sperren, „umbenennen“ | numerische Felder und Griffe | Ringe und Griffe (auch nur Verschieben oder Drehen), Positions-/Dreh-/Skalierfelder, Größe, Spiegel, Auto-Ausrichten | **nah**: absolute Werte und einige Sperren fehlen |
 | Geometrie | Schneiden mit Profil, Boolesch, Teilen, Messen, Reparieren, Vereinfachen, Text | ähnlich | Schneiden (auch geneigt, Dübel), Auf Fläche, Auto-Ausrichten, Spiegeln, Vereinigung, Differenz, Schnittmenge, Teilen in zusammenhängende Stücke, Messen zwischen zwei Punkten, Netzreparatur beim Slicen | **nah**: kürzester Abstand zweier Modelle, Vereinfachen und Text fehlen |
@@ -171,8 +171,8 @@ vorhanden ist (heute gibt es keinen `egui_kittest`- oder Browser-UI-Test).
   Offen wie bei P1-1.*
 - [ ] **P1-3** Datei-Menü enthält Neu, Öffnen, Zuletzt geöffnet, Speichern,
   Speichern unter und Beenden. „Neu“ fragt bei ungespeicherten Änderungen nach
-  und setzt Platte, Auswahl, Historie und Vorschau zurück; die letzten zehn
-  Projekte werden gespeichert und fehlende Pfade still entfernt.
+  und setzt Platte, Auswahl, Historie und Vorschau zurück; die letzten 18
+  Projekte (wie Orca) werden gespeichert und fehlende Pfade still entfernt.
 - [ ] **P1-4** Bearbeiten-Menü enthält Rückgängig, Wiederholen, Ausschneiden,
   Kopieren, Einfügen, Löschen und Alles auswählen mit denselben Tastenkürzeln
   wie die 3D-Ansicht.

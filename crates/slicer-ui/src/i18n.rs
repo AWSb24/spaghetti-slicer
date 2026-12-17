@@ -306,6 +306,11 @@ fn german(text: &str) -> Option<&'static str> {
         "Name of the project" => "Name des Projekts",
         "Negative volume" => "Negativvolumen",
         "New plate" => "Neue Platte",
+        "New project" => "Neues Projekt",
+        "Discard the models on the plates? Unsaved changes are lost." => {
+            "Modelle auf den Druckplatten verwerfen? Nicht Gespeichertes geht verloren."
+        }
+        "Discard and start new" => "Verwerfen und neu beginnen",
         "Next" => "Weiter",
         "No printer matches the search." => "Kein Drucker passt zur Suche.",
         "No purge volumes; every tool change shares the solid tower layer" => {
@@ -358,6 +363,20 @@ fn german(text: &str) -> Option<&'static str> {
         "Profile folder…" => "Profilordner…",
         "Progress" => "Fortschritt",
         "Project" => "Projekt",
+        "Home" => "Start",
+        "Recently opened" => "Zuletzt geöffnet",
+        "Projects you open or save appear here." => {
+            "Geöffnete oder gespeicherte Projekte erscheinen hier."
+        }
+        "Remove from this list" => "Aus dieser Liste entfernen",
+        "File is missing" => "Datei fehlt",
+        "Recent" => "Zuletzt",
+        "Create new project" => "Neues Projekt anlegen",
+        "Open project" => "Projekt öffnen",
+        "The browser cannot open a file again by itself." => {
+            "Der Browser kann eine Datei nicht von selbst erneut öffnen."
+        }
+        "User manual" => "Handbuch",
         "Put on plate" => "Auf die Platte legen",
         "Quality" => "Qualität",
         "Ready" => "Fertig",

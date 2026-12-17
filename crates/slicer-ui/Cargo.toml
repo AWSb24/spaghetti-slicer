@@ -39,10 +39,13 @@ toml = "1.2.1"
 # lines. `persistence` keeps the setup assistant's choice and the settings
 # files in use between runs (in the browser: local storage). X11 and Wayland libraries are loaded at run time, so building on
 # Linux needs no system packages.
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "persistence", "x11", "wayland"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "links", "persistence", "x11", "wayland"] }
 # File dialogs: native on Windows and macOS, the desktop portal over D-Bus on
 # Linux (no GTK needed).
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+# Decodes the pictures of project files shown on the Home tab; already
+# built for slicer-formats.
+png = "0.18.1"
 # A clock that also works in the browser (the std one panics there); on the
 # desktop it is the std one.
 web-time = "1.1.0"
@@ -53,6 +56,8 @@ web-time = "1.1.0"
 # Uploads the current G-code to Moonraker or OctoPrint. The browser has no
 # threads or raw sockets for this; the Device tab says so there.
 slicer-send.workspace = true
+# The local time of a project's last change, on the Home tab.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2.130"
