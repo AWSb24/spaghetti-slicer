@@ -969,6 +969,41 @@ pub fn orca_plate_values(
     own
 }
 
+/// Whether a plate of an Orca or Bambu Studio project prints object by
+/// object, as our settings; `plate` is the plate's own `print_sequence`,
+/// which goes before the project's. The clearances of the print head come
+/// with it. Empty if neither says anything, and `None` where the plate
+/// prints by object but the project does not say how much room the head
+/// needs: then it stays layer by layer, as ours could be too small.
+pub fn orca_sequence_values(
+    json: &str,
+    plate: Option<&str>,
+) -> Option<Vec<(&'static str, String)>> {
+    let entries = match serde_json::from_str(json) {
+        Ok(Value::Object(entries)) => entries,
+        _ => Map::new(),
+    };
+    let project = entries.get("print_sequence").and_then(text);
+    let by_object = match plate.or(project.as_deref()) {
+        Some("by object") => true,
+        _ if plate.is_some() && project.as_deref() == Some("by object") => false,
+        _ => return Some(Vec::new()),
+    };
+    if !by_object {
+        return Some(vec![("sequential_print", "false".to_string())]);
+    }
+    let number = |key: &str| convert(Kind::Number, &text(entries.get(key)?)?).ok();
+    // Bambu Studio gives the widest radius of its head by a name of its own.
+    let radius =
+        number("extruder_clearance_max_radius").or_else(|| number("extruder_clearance_radius"))?;
+    let gantry = number("extruder_clearance_height_to_rod")?;
+    Some(vec![
+        ("sequential_print", "true".to_string()),
+        ("extruder_clearance_radius", radius),
+        ("gantry_height", gantry),
+    ])
+}
+
 /// The temperatures and flow ratios of the filaments of an Orca or Bambu
 /// Studio project, as our lists `filament_…`, in the order of the slots.
 /// Only those in which the filaments differ: the others have their single
@@ -1690,6 +1725,19 @@ mod tests {
             orca_plate_values(off, 0, &settings),
             [("prime_tower_width", "0".to_string())]
         );
+    }
+
+    #[test]
+    fn printing_by_object_needs_the_clearances_of_the_head() {
+        let json = r#"{ "print_sequence": "by layer",
+            "extruder_clearance_max_radius": "68",
+            "extruder_clearance_height_to_rod": "34" }"#;
+        assert_eq!(orca_sequence_values(json, None), Some(Vec::new()));
+        let values = orca_sequence_values(json, Some("by object")).unwrap();
+        assert_eq!(values[0], ("sequential_print", "true".to_string()));
+        assert_eq!(values[1].1, "68");
+        assert_eq!(values[2].1, "34");
+        assert_eq!(orca_sequence_values("{}", Some("by object")), None);
     }
 
     #[test]

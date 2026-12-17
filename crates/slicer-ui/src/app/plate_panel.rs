@@ -8,11 +8,14 @@ use slicer_ui::i18n::tr;
 use crate::theme;
 
 /// Keys that may be overridden per plate.
-const PLATE_KEYS: [&str; 4] = [
+const PLATE_KEYS: [&str; 7] = [
     "prime_tower_x",
     "prime_tower_y",
     "prime_tower_width",
     "spiral_vase",
+    "sequential_print",
+    "extruder_clearance_radius",
+    "gantry_height",
 ];
 
 impl super::App {
@@ -96,6 +99,21 @@ impl super::App {
             self.plate
                 .settings
                 .insert("spiral_vase".to_owned(), vase.to_string());
+        }
+
+        let mut one_by_one = self
+            .plate
+            .settings
+            .get("sequential_print")
+            .map(|v| v == "true")
+            .unwrap_or(shown.sequential_print);
+        if ui
+            .checkbox(&mut one_by_one, tr("Print object by object"))
+            .changed()
+        {
+            self.plate
+                .settings
+                .insert("sequential_print".to_owned(), one_by_one.to_string());
         }
 
         if !self.plate.settings.is_empty() && ui.button(tr("Use the project's values")).clicked() {

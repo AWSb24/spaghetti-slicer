@@ -238,6 +238,7 @@ fn german(text: &str) -> Option<&'static str> {
         "No prime tower" => "Kein Reinigungsturm",
         "Plate name" => "Plattenname",
         "Points" => "Punkte",
+        "Print object by object" => "Objekt für Objekt drucken",
         "Reset" => "Zurücksetzen",
         "Select an object to edit its layer profile." => {
             "Wähle ein Objekt, um sein Schichtprofil zu bearbeiten."

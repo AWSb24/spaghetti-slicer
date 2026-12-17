@@ -230,11 +230,15 @@ pub fn plate_settings(
     });
     let plates =
         slicer_formats::read_plates(model.bytes).map_err(|e| named(model.name, e.diagnostic()))?;
-    if let Some(vase) = (plates.iter())
-        .find(|info| info.id == plate)
-        .and_then(|info| info.spiral)
-    {
+    let info = plates.iter().find(|info| info.id == plate);
+    if let Some(vase) = info.and_then(|info| info.spiral) {
         own.push(("spiral_vase", vase.to_string()));
+    }
+    let sequence = info.and_then(|info| info.print_sequence.as_deref());
+    if let Some(values) =
+        slicer_profiles::orca_sequence_values(config.unwrap_or_default(), sequence)
+    {
+        own.extend(values);
     }
     Ok(own)
 }

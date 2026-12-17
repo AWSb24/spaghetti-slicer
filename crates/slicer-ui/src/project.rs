@@ -19,6 +19,7 @@ use slicer_formats::{
 };
 use slicer_profiles::{
     Settings, import_orca, import_orca_values, orca_filament_values, orca_plate_values,
+    orca_sequence_values,
 };
 
 use crate::plate::{Item, Model, Placement, Plate, Volume, VolumeKind};
@@ -251,7 +252,13 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
             &mut skipped_object_settings,
         )?;
         if let Some(info) = infos.first() {
-            own_values(&mut plate, info, stored.config.as_deref(), &imported);
+            own_values(
+                &mut plate,
+                info,
+                stored.config.as_deref(),
+                &imported,
+                &mut warnings,
+            );
         }
         plates.push(plate);
     } else {
@@ -269,22 +276,14 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
                 origin,
                 &mut skipped_object_settings,
             )?;
-            own_values(&mut plate, info, stored.config.as_deref(), &imported);
-            plates.push(plate);
-        }
-    }
-    for info in &infos {
-        if info.print_sequence.as_deref() == Some("by object") {
-            warnings.push(
-                Diagnostic::warning(
-                    "project.print_sequence",
-                    format!(
-                        "plate {} prints object by object in the file; it is printed layer by layer here",
-                        info.id
-                    ),
-                )
-                .with("plate", info.id),
+            own_values(
+                &mut plate,
+                info,
+                stored.config.as_deref(),
+                &imported,
+                &mut warnings,
             );
+            plates.push(plate);
         }
     }
     if skipped_object_settings > 0 {
@@ -310,7 +309,13 @@ pub fn load_orca_project(bytes: &[u8]) -> Result<(Project, Diagnostics), Diagnos
 
 /// Gives `plate` what the project says about it alone: its name, where its
 /// prime tower stands and whether it prints in vase mode.
-fn own_values(plate: &mut Plate, info: &PlateInfo, config: Option<&str>, imported: &Settings) {
+fn own_values(
+    plate: &mut Plate,
+    info: &PlateInfo,
+    config: Option<&str>,
+    imported: &Settings,
+    warnings: &mut Diagnostics,
+) {
     plate.name = info.name.clone();
     let index = info.id.saturating_sub(1) as usize;
     plate.settings = orca_plate_values(config.unwrap_or_default(), index, imported)
@@ -321,6 +326,24 @@ fn own_values(plate: &mut Plate, info: &PlateInfo, config: Option<&str>, importe
         plate
             .settings
             .insert("spiral_vase".to_owned(), spiral.to_string());
+    }
+    let sequence = info.print_sequence.as_deref();
+    match orca_sequence_values(config.unwrap_or_default(), sequence) {
+        Some(values) => plate.settings.extend(
+            values
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value)),
+        ),
+        None => warnings.push(
+            Diagnostic::warning(
+                "project.print_sequence",
+                format!(
+                    "plate {} prints object by object in the file, but the file does not say how much room the print head needs; it is printed layer by layer here",
+                    info.id
+                ),
+            )
+            .with("plate", info.id),
+        ),
     }
 }
 
