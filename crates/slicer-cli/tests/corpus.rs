@@ -674,22 +674,31 @@ fn private_corpus() -> std::path::PathBuf {
 #[ignore = "reads the private project files in corpus/"]
 fn project_extruders_of_real_files() {
     let dir = private_corpus();
-    // File, plates, build items per plate, filament colours.
-    let cases: [(&str, &[usize], &str); 3] = [
+    // File, plates, build items per plate, filament colours, and the
+    // extruders its meshes use (from 0).
+    let cases: [(&str, &[usize], &str, &[u32]); 3] = [
         (
             "Spool Shelf 20mm print profile.3mf",
             &[2, 1],
             "#000000,#0000FF,#FF0000,#161616",
+            &[0],
         ),
-        ("Washer Vaccum bag.3mf", &[10], "#0080C0,#A03CF7,#161616"),
+        (
+            "Washer Vaccum bag.3mf",
+            &[10],
+            "#0080C0,#A03CF7,#161616",
+            &[0],
+        ),
         (
             "XL CRYSTAL DRAGON Anna.3mf",
             &[1],
             "#0080FF,#F0F0F0,#AE96D4,#0078BF,#BCBCBC,#F99963,#FFFFFF,#DE4343,#161616",
+            // Parts of it are painted in the second colour.
+            &[0, 1],
         ),
     ];
     let mut read = 0;
-    for (file, plates, colours) in cases {
+    for (file, plates, colours, used) in cases {
         let Ok(bytes) = std::fs::read(dir.join(file)) else {
             println!("{file}: not there, skipped");
             continue;
@@ -711,8 +720,14 @@ fn project_extruders_of_real_files() {
             );
             assert_eq!(objects.len(), items, "{file} plate {}", index + 1);
             for object in &objects {
-                assert_eq!(object.mesh.used_extruders(), [0], "{file} {}", object.id);
-                assert!(object.mesh.extruders.is_empty(), "{file} {}", object.id);
+                assert_eq!(object.mesh.used_extruders(), used, "{file} {}", object.id);
+                // Only painted or coloured meshes name extruders.
+                assert_eq!(
+                    object.mesh.extruders.is_empty(),
+                    used == [0],
+                    "{file} {}",
+                    object.id
+                );
                 assert!(object.modifier_extruders.is_empty(), "{file} {}", object.id);
             }
         }
@@ -730,7 +745,7 @@ fn project_extruders_of_real_files() {
             .unwrap_or_else(|e| panic!("{file}: {}", e.message));
         assert_eq!(plate.settings.filament_colours, colours, "{file}");
         for mesh in &plate.objects.meshes {
-            assert_eq!(mesh.used_extruders(), [0], "{file}");
+            assert_eq!(mesh.used_extruders(), used, "{file}");
         }
         assert!(plate.objects.modifiers.iter().all(Vec::is_empty), "{file}");
     }

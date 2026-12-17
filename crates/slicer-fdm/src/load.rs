@@ -212,6 +212,37 @@ fn listed(keys: &[&str]) -> String {
     text
 }
 
+/// What plate `plate` (from 1) of a project of Orca Slicer or Bambu Studio
+/// prints differently from the project's other plates: where its prime tower
+/// stands, and whether it prints in vase mode. `config` are the project's
+/// settings, `settings` those of the project as imported.
+pub fn plate_settings(
+    model: Model,
+    config: Option<&str>,
+    plate: u32,
+    settings: &Settings,
+) -> Result<Vec<(&'static str, String)>, Diagnostic> {
+    let mut own = config.map_or_else(Vec::new, |config| {
+        let index = plate.saturating_sub(1) as usize;
+        let mut own = slicer_profiles::orca_plate_values(config, index, settings);
+        own.extend(slicer_profiles::orca_filament_values(config));
+        own
+    });
+    let plates =
+        slicer_formats::read_plates(model.bytes).map_err(|e| named(model.name, e.diagnostic()))?;
+    let info = plates.iter().find(|info| info.id == plate);
+    if let Some(vase) = info.and_then(|info| info.spiral) {
+        own.push(("spiral_vase", vase.to_string()));
+    }
+    let sequence = info.and_then(|info| info.print_sequence.as_deref());
+    if let Some(values) =
+        slicer_profiles::orca_sequence_values(config.unwrap_or_default(), sequence)
+    {
+        own.extend(values);
+    }
+    Ok(own)
+}
+
 /// Layers the settings of the whole project stored in a project file of
 /// Orca Slicer or Bambu Studio over `base`. Returns what the file stores,
 /// `None` if it is not a 3MF file. Settings without a counterpart are
@@ -266,6 +297,10 @@ pub fn project_base(
     }
     use slicer_formats::LayerGcode;
     let plate = plate.unwrap_or(1);
+    for (key, value) in plate_settings(model, stored.config.as_deref(), plate, base)? {
+        // A value our settings reject stays as it was.
+        let _ = base.set(key, &value);
+    }
     let entries: Vec<&LayerGcode> = (stored.layer_gcode.iter())
         .filter(|entry| entry.plate == plate)
         .collect();
@@ -1146,7 +1181,10 @@ pub fn read_project_plate(
             .with("plate", index + 1),
         ));
     }
-    let base = project.settings.settings().map_err(|e| named(name, e))?;
+    let mut base = project.settings.settings().map_err(|e| named(name, e))?;
+    if let Some(plate) = project.plate_properties.get(index) {
+        plate.apply(&mut base);
+    }
     let settings = settings(base)?;
     let (meshes, own) = project
         .plate_input(index, &settings)
@@ -1855,6 +1893,7 @@ mod tests {
                     volumes: Vec::new(),
                 }],
             ],
+            plate_properties: Vec::new(),
         };
         let bytes = write_project(&project, Vec::new()).unwrap();
         let model = Model {

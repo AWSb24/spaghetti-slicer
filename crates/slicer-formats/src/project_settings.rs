@@ -36,6 +36,8 @@
 //! The values are returned as text; turning them into settings is up to the
 //! caller (`slicer_profiles::orca`).
 
+use std::collections::BTreeMap;
+
 use quick_xml::events::Event;
 
 use crate::threemf::{PLATE_PART, Package, ThreeMfError, attributes};
@@ -45,6 +47,7 @@ pub const PROJECT_CONFIG_PART: &str = "Metadata/project_settings.config";
 
 /// Name of the part with the G-code placed at layers.
 const LAYER_GCODE_PART: &str = "Metadata/custom_gcode_per_layer.xml";
+const LAYER_PROFILE_PART: &str = "Metadata/layer_heights_profile.txt";
 
 /// G-code placed at a layer of a plate in the preview of Orca Slicer or
 /// Bambu Studio.
@@ -141,6 +144,19 @@ pub struct ObjectSettings {
     pub support_parts: usize,
 }
 
+/// A build plate of a project file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlateInfo {
+    /// Number of the plate (`plater_id`), from 1.
+    pub id: u32,
+    /// The name the user gave it; empty without one.
+    pub name: String,
+    /// Whether the plate prints in vase mode, if it says so.
+    pub spiral: Option<bool>,
+    /// Its own print order (`by layer`, `by object`), if it says so.
+    pub print_sequence: Option<String>,
+}
+
 /// The print settings a project file stores.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProjectSettings {
@@ -184,6 +200,203 @@ pub fn read_project_settings(bytes: &[u8]) -> Result<ProjectSettings, ThreeMfErr
         objects,
         layer_gcode,
     })
+}
+
+/// The plates of a project file of Orca Slicer or Bambu Studio, in the
+/// order of the file; empty for a file without plates.
+pub fn read_plates(bytes: &[u8]) -> Result<Vec<PlateInfo>, ThreeMfError> {
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| ThreeMfError::Archive(e.to_string()))?;
+    let mut package = Package::from_archive(archive);
+    match package.read_limited(PLATE_PART, MAX_CONFIG_BYTES)? {
+        Some(text) => plate_info(&text),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The names of the objects of a project of Orca Slicer or Bambu Studio, by
+/// their identifier, also of those that set nothing of their own, which
+/// [`ProjectSettings::objects`] leaves out.
+pub fn read_object_names(bytes: &[u8]) -> Result<BTreeMap<u32, String>, ThreeMfError> {
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| ThreeMfError::Archive(e.to_string()))?;
+    let mut package = Package::from_archive(archive);
+    let mut names = BTreeMap::new();
+    let Some(text) = package.read_limited(PLATE_PART, MAX_CONFIG_BYTES)? else {
+        return Ok(names);
+    };
+    // The object being read, while outside its parts.
+    let (mut object, mut in_part) = (None, false);
+    let mut reader = quick_xml::Reader::from_str(&text);
+    loop {
+        let event = reader.read_event().map_err(|e| ThreeMfError::Xml {
+            part: PLATE_PART.to_string(),
+            message: e.to_string(),
+        })?;
+        match event {
+            Event::Start(element) => match element.local_name().into_inner() {
+                "object" => {
+                    let [id] = attributes(&element, ["id"]);
+                    object = id.and_then(|id| id.trim().parse::<u32>().ok());
+                }
+                "part" => in_part = true,
+                _ => {}
+            },
+            Event::Empty(element) if element.local_name().into_inner() == "metadata" => {
+                let [key, value] = attributes(&element, ["key", "value"]);
+                if let (Some(id), false, Some("name"), Some(value)) =
+                    (object, in_part, key.as_deref(), value)
+                    && !value.is_empty()
+                {
+                    names.insert(id, value);
+                }
+            }
+            Event::End(element) => match element.local_name().into_inner() {
+                "object" => object = None,
+                "part" => in_part = false,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(names)
+}
+
+/// The variable layer heights of the objects of a project of Orca Slicer or
+/// Bambu Studio, by their identifier: the height of the layers at heights
+/// above the foot of the object, both in millimetres. The file numbers the
+/// objects from 1 in the order of the model. Here that is the order of their
+/// identifiers, which rise with it in the project files seen so far.
+pub fn read_layer_profiles(bytes: &[u8]) -> Result<BTreeMap<u32, Vec<(f64, f64)>>, ThreeMfError> {
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| ThreeMfError::Archive(e.to_string()))?;
+    let mut package = Package::from_archive(archive);
+    let Some(profiles) = package.read_limited(LAYER_PROFILE_PART, MAX_CONFIG_BYTES)? else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(text) = package.read_limited(PLATE_PART, MAX_CONFIG_BYTES)? else {
+        return Ok(BTreeMap::new());
+    };
+    let mut ids = Vec::new();
+    let mut reader = quick_xml::Reader::from_str(&text);
+    loop {
+        let event = reader.read_event().map_err(|e| ThreeMfError::Xml {
+            part: PLATE_PART.to_string(),
+            message: e.to_string(),
+        })?;
+        match event {
+            Event::Start(element) if element.local_name().into_inner() == "object" => {
+                let [id] = attributes(&element, ["id"]);
+                ids.extend(id.and_then(|id| id.trim().parse::<u32>().ok()));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    ids.sort_unstable();
+    Ok(layer_profiles(&profiles, &ids))
+}
+
+/// The lines `object_id=<number>|z;height;z;height…` of the profiles, for
+/// the objects with the identifiers `ids` in their order. Of several points
+/// at one height the first counts.
+fn layer_profiles(text: &str, ids: &[u32]) -> BTreeMap<u32, Vec<(f64, f64)>> {
+    let mut profiles = BTreeMap::new();
+    for line in text.lines() {
+        let Some((object, values)) = line.split_once('|') else {
+            continue;
+        };
+        let id = (object.strip_prefix("object_id="))
+            .and_then(|number| number.trim().parse::<usize>().ok())
+            .and_then(|number| ids.get(number.checked_sub(1)?).copied());
+        let numbers: Option<Vec<f64>> = (values.trim().split(';'))
+            .map(|value| value.parse().ok().filter(|x: &f64| x.is_finite()))
+            .collect();
+        let (Some(id), Some(numbers)) = (id, numbers) else {
+            continue;
+        };
+        let mut points: Vec<(f64, f64)> = Vec::new();
+        for &[z, height] in numbers.as_chunks::<2>().0 {
+            if points.last().is_none_or(|last| z > last.0) {
+                points.push((z, height));
+            }
+        }
+        if !points.is_empty() {
+            profiles.insert(id, points);
+        }
+    }
+    profiles
+}
+
+/// The plates of `Metadata/model_settings.config`.
+fn plate_info(text: &str) -> Result<Vec<PlateInfo>, ThreeMfError> {
+    let mut plates = Vec::new();
+    // The plate being read, and whether its `<model_instance>` is open:
+    // the metadata of an instance describes the object on the plate, not
+    // the plate.
+    let mut current: Option<PlateInfo> = None;
+    let mut in_instance = false;
+    let mut reader = quick_xml::Reader::from_str(text);
+    loop {
+        let event = reader.read_event().map_err(|e| ThreeMfError::Xml {
+            part: PLATE_PART.to_string(),
+            message: e.to_string(),
+        })?;
+        match event {
+            Event::Start(element) => match element.local_name().into_inner() {
+                "plate" => {
+                    current = Some(PlateInfo::default());
+                    in_instance = false;
+                }
+                "model_instance" if current.is_some() => in_instance = true,
+                _ => {}
+            },
+            Event::Empty(element) if element.local_name().into_inner() == "metadata" => {
+                let Some(plate) = current.as_mut().filter(|_| !in_instance) else {
+                    continue;
+                };
+                let [key, value] = attributes(&element, ["key", "value"]);
+                let (Some(key), Some(value)) = (key, value) else {
+                    continue;
+                };
+                match key.as_str() {
+                    "plater_id" => {
+                        if let Ok(id) = value.trim().parse::<u32>() {
+                            plate.id = id;
+                        }
+                    }
+                    "plater_name" => plate.name = value,
+                    "spiral_mode" => plate.spiral = parse_flag(&value),
+                    "print_sequence" => plate.print_sequence = Some(value),
+                    _ => {}
+                }
+            }
+            Event::End(element) => match element.local_name().into_inner() {
+                "plate" => {
+                    // A plate without a valid number is left out.
+                    if let Some(plate) = current.take().filter(|plate| plate.id != 0) {
+                        plates.push(plate);
+                    }
+                    in_instance = false;
+                }
+                "model_instance" => in_instance = false,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(plates)
+}
+
+/// A boolean written as `true` or `false`; `None` for anything else.
+fn parse_flag(text: &str) -> Option<bool> {
+    match text.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// The entries of `Metadata/custom_gcode_per_layer.xml`.
@@ -435,6 +648,14 @@ mod tests {
 "#;
 
     #[test]
+    fn layer_profiles_go_to_the_objects_by_their_order() {
+        let text = "object_id=2|0;0.2;0.2;0.2;0.2;0.1;5;0.3\nobject_id=7|0;0.2\n";
+        let profiles = layer_profiles(text, &[4, 9]);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[&9], [(0.0, 0.2), (0.2, 0.2), (5.0, 0.3)]);
+    }
+
+    #[test]
     fn project_and_object_settings_are_read() {
         let bytes = write_package(&[
             (PROJECT_CONFIG_PART, "{ \"layer_height\": \"0.16\" }"),
@@ -539,6 +760,66 @@ mod tests {
         for _ in 0..300 {
             let _ = read_project_settings(&crate::mutate(&original, &mut state));
         }
+    }
+
+    #[test]
+    fn plates_are_read_with_their_settings() {
+        let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="2">
+    <metadata key="name" value="Body"/>
+    <metadata key="plater_id" value="9"/>
+  </object>
+  <plate>
+    <metadata key="plater_id" value="3"/>
+    <metadata key="plater_name" value="Jewel &amp; Co"/>
+    <metadata key="print_sequence" value="by object"/>
+    <metadata key="spiral_mode" value="true"/>
+    <model_instance>
+      <metadata key="object_id" value="2"/>
+      <metadata key="instance_id" value="0"/>
+      <metadata key="plater_name" value="Not the plate"/>
+    </model_instance>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <metadata key="spiral_mode" value="false"/>
+  </plate>
+  <plate>
+    <metadata key="plater_name" value="No number"/>
+  </plate>
+  <plate>
+    <metadata key="plater_id" value="x"/>
+  </plate>
+</config>
+"#;
+        let bytes = write_package(&[(PLATE_PART, text)]).unwrap();
+        let plates = read_plates(&bytes).unwrap();
+        // The plates without a valid number are left out.
+        assert_eq!(
+            plates,
+            [
+                PlateInfo {
+                    id: 3,
+                    name: "Jewel & Co".into(),
+                    spiral: Some(true),
+                    print_sequence: Some("by object".into()),
+                },
+                PlateInfo {
+                    id: 1,
+                    name: String::new(),
+                    spiral: Some(false),
+                    print_sequence: None,
+                },
+            ]
+        );
+        // A file without the part has no plates.
+        let plain = crate::write_3mf(&slicer_core::Mesh::cuboid(1.0, 1.0, 1.0)).unwrap();
+        assert!(read_plates(&plain).unwrap().is_empty());
+        assert!(matches!(
+            read_plates(b"not a zip"),
+            Err(ThreeMfError::Archive(_))
+        ));
     }
 
     #[test]

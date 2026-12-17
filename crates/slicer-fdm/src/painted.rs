@@ -24,6 +24,15 @@ pub(crate) struct Depths {
     pub(crate) bottom: f64,
 }
 
+/// The regions of the extruders where pieces have several of them.
+pub(crate) struct Regions {
+    /// For every extruder of `used`, what it prints on every layer.
+    pub(crate) own: Vec<Vec<Shapes>>,
+    /// On every layer, what painted or coloured triangles take away from
+    /// the extruder of most of their piece.
+    pub(crate) painted: Vec<Shapes>,
+}
+
 /// What every extruder of `used` prints on every layer: the slices of the
 /// pieces whose triangles all ask for it, and its part of the pieces with
 /// several extruders. `None` when no piece has several extruders; then the
@@ -33,7 +42,7 @@ pub(crate) fn regions(
     used: &[u32],
     cut_heights: &[f64],
     depths: &Depths,
-) -> Option<Vec<Vec<Shapes>>> {
+) -> Option<Regions> {
     let pieces = mesh.triangle_pieces();
     // The surface every piece gives to every extruder.
     let mut surface: BTreeMap<(u32, u32), f64> = BTreeMap::new();
@@ -76,6 +85,7 @@ pub(crate) fn regions(
             slice_mesh(&alone, cut_heights)
         })
         .collect();
+    let mut painted_over: Vec<Shapes> = vec![Shapes::new(); cut_heights.len()];
     let bases: BTreeSet<u32> = base.values().copied().collect();
     for b in bases {
         let whole = slice_mesh(&part(&|i| base_of(i) == Some(b)), cut_heights);
@@ -92,6 +102,9 @@ pub(crate) fn regions(
             own[k] = parallel_map(rest.len(), |index| {
                 polygon::union(&own[k][index], &taken[index])
             });
+            painted_over = parallel_map(rest.len(), |index| {
+                polygon::union(&painted_over[index], &taken[index])
+            });
         }
         if let Some(k) = used.iter().position(|&e| e == b) {
             own[k] = parallel_map(rest.len(), |index| {
@@ -99,7 +112,10 @@ pub(crate) fn regions(
             });
         }
     }
-    Some(own)
+    Some(Regions {
+        own,
+        painted: painted_over,
+    })
 }
 
 /// Area of triangle `i` of `mesh`.
@@ -259,7 +275,7 @@ mod tests {
         // The side at X = 10 on extruder 1: a band 1 mm deep goes to it,
         // the rest to extruder 0, which has more of the surface.
         let cube = painted_cube(10.0, |v| v[0] == 10.0);
-        let own = regions(&cube, &[0, 1], &[5.0], &DEPTHS).unwrap();
+        let own = regions(&cube, &[0, 1], &[5.0], &DEPTHS).unwrap().own;
         let area = |shapes: &Shapes| polygon::area(shapes);
         assert!((area(&own[1][0]) - 10.0).abs() < 1e-6, "{own:?}");
         assert!((area(&own[0][0]) - 90.0).abs() < 1e-6, "{own:?}");
@@ -282,7 +298,7 @@ mod tests {
             .map(|i| top.extruder(i).max(cube.extruder(i)))
             .collect();
         let heights = [0.1, 0.3, 0.7, 5.0, 8.9, 9.1, 9.9];
-        let own = regions(&cube, &[0, 1], &heights, &DEPTHS).unwrap();
+        let own = regions(&cube, &[0, 1], &heights, &DEPTHS).unwrap().own;
         let on_one: Vec<bool> = own[1].iter().map(|l| polygon::area(l) > 99.9).collect();
         assert_eq!(on_one, [true, true, false, false, false, true, true]);
         for (index, (first, second)) in own[0].iter().zip(&own[1]).enumerate() {
@@ -310,7 +326,7 @@ mod tests {
                 u32::from(z[0] != z[1] || z[1] != z[2])
             })
             .collect();
-        let own = regions(&l, &[0, 1], &[0.5], &DEPTHS).unwrap();
+        let own = regions(&l, &[0, 1], &[0.5], &DEPTHS).unwrap().own;
         let slice = polygon::union(&own[0][0], &own[1][0]);
         assert!((polygon::area(&slice) - 64.0).abs() < 1e-6);
         // The band is 1 mm wide: what is left is the slice shrunk by 1 mm,

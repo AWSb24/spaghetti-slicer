@@ -412,6 +412,25 @@ pub fn bed_grid(bed: [f64; 2], round: bool, grid: [u8; 4], border: [u8; 4]) -> L
     lines
 }
 
+/// Adds the outline of the prime tower, a square of side `tower[2]` around
+/// `(tower[0], tower[1])`, with its diagonals, to the lines of the bed.
+pub fn tower_outline(lines: &mut Lines, tower: [f64; 3], colour: [u8; 4]) {
+    let (cx, cy, side) = (tower[0], tower[1], tower[2]);
+    if side <= 0.0 {
+        return;
+    }
+    let half = side / 2.0;
+    let (x0, x1) = ((cx - half) as f32, (cx + half) as f32);
+    let (y0, y1) = ((cy - half) as f32, (cy + half) as f32);
+    let z = 0.02;
+    let corners = [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
+    for i in 0..4 {
+        lines.push(corners[i], corners[(i + 1) % 4], colour);
+    }
+    lines.push(corners[0], corners[2], colour);
+    lines.push(corners[1], corners[3], colour);
+}
+
 /// Every extrusion of every layer as a strand, leaving out the kinds in
 /// `hidden`; `color` gives each path's colour from the path, the number of
 /// its layer, the layer and the number of the path in [`Layer::paths`].
@@ -718,6 +737,26 @@ mod tests {
         let plate = bed_plate([25.0, 20.0], false);
         assert_eq!(plate.positions.len(), 6);
         assert!(plate.normals.iter().all(|n| *n == [0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn tower_outline_has_four_sides_and_two_diagonals() {
+        let mut lines = Lines::default();
+        tower_outline(&mut lines, [50.0, 60.0, 10.0], [230, 140, 40, 255]);
+        // Four sides and two diagonals, two ends each.
+        assert_eq!(lines.positions.len(), 2 * 6);
+        assert_eq!(lines.colors.len(), 2 * 6);
+        assert!(lines.colors.iter().all(|c| *c == [230, 140, 40, 255]));
+        assert!(lines.positions.iter().all(|p| p[2] == 0.02));
+        // The square spans 45..55 and 55..65.
+        let xs: Vec<f32> = lines.positions.iter().map(|p| p[0]).collect();
+        let ys: Vec<f32> = lines.positions.iter().map(|p| p[1]).collect();
+        assert!(xs.iter().all(|x| *x == 45.0 || *x == 55.0));
+        assert!(ys.iter().all(|y| *y == 55.0 || *y == 65.0));
+        // No side, no lines.
+        let mut none = Lines::default();
+        tower_outline(&mut none, [50.0, 60.0, 0.0], [230, 140, 40, 255]);
+        assert!(none.positions.is_empty());
     }
 
     #[test]

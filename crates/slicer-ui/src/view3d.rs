@@ -26,7 +26,7 @@ use slicer_ui::paint::{self, Brush};
 use slicer_ui::plate::{Model, Placement, bounds_2d, cut_normal, placed_outline};
 use slicer_ui::scene::{
     INDICES_PER_SEGMENT, Lines, Strands, Triangles, bed_grid, bed_plate, mesh_triangles,
-    model_matrix, pick, toolpath_strands,
+    model_matrix, pick, toolpath_strands, tower_outline,
 };
 
 use crate::icons::{self, Icon};
@@ -54,6 +54,9 @@ pub struct Scene<'a> {
     pub bed: [f64; 2],
     /// The bed is a circle of the diameter `bed[0]` instead of a rectangle.
     pub bed_round: bool,
+    /// The prime tower on the bed as `[x, y, width]` of its square's
+    /// centre and side in millimetres; `None` to draw none.
+    pub tower: Option<[f64; 3]>,
     /// Build height in millimetres, for the first camera position.
     pub height: f64,
     /// A number that changes whenever models are added or removed.
@@ -238,6 +241,8 @@ pub enum Event {
     Select(Option<usize>),
     /// Dragged a model across the bed by this many millimetres.
     Move(usize, [f64; 2]),
+    /// Dragged the prime tower across the bed by this many millimetres.
+    MoveTower([f64; 2]),
     /// Turned a model with its ring to this rotation in degrees.
     Turn(usize, f64),
     /// Scaled a model with its corner box to this factor.
@@ -262,8 +267,8 @@ pub struct View3d {
     camera: Option<OrbitCamera>,
     /// A view chosen before the camera existed; applied on the next frame.
     pending_view: Option<CameraView>,
-    /// Bed the bed buffers were made for.
-    bed_sent: Option<([f64; 2], bool)>,
+    /// Bed and prime tower the bed buffers were made for.
+    bed_sent: Option<([f64; 2], bool, Option<[f64; 3]>)>,
     /// Plate the model buffers were made for.
     models_sent: Option<u64>,
     /// Uploaded again when it changes.
@@ -273,6 +278,9 @@ pub struct View3d {
     /// The model being dragged, the height it was grabbed at and where the
     /// pointer was on that plane last.
     dragging: Option<(usize, f32, [f32; 3])>,
+    /// The point on the bed under the pointer while the prime tower is
+    /// being dragged.
+    tower_drag: Option<[f32; 3]>,
     /// The handle being dragged.
     grip: Option<Grip>,
     gpu: Arc<Mutex<Gpu>>,
@@ -333,7 +341,7 @@ impl View3d {
         let refit = response.double_clicked() && scene.paint.is_none();
         if self
             .bed_sent
-            .is_some_and(|bed| bed != (scene.bed, scene.bed_round))
+            .is_some_and(|(bed, round, _)| (bed, round) != (scene.bed, scene.bed_round))
             || refit
         {
             self.camera = None;
@@ -608,6 +616,13 @@ impl View3d {
                     self.dragging = Some((index, point[2], point));
                     event = Event::Select(Some(index));
                 }
+            } else if scene.paint.is_none()
+                && let Some(tower) = scene.tower
+                && let Some(pos) = origin
+            {
+                let (from, dir) = ray_at(camera, pos);
+                self.tower_drag =
+                    ray_plane_z(from, dir, 0.0).filter(|&point| on_tower(tower, point));
             }
         }
         let delta = response.drag_delta();
@@ -637,6 +652,17 @@ impl View3d {
                     self.dragging = Some((index, z, point));
                 }
             }
+        } else if let Some(last) = self.tower_drag {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (origin, dir) = ray_at(camera, pos);
+                if let Some(point) = ray_plane_z(origin, dir, 0.0) {
+                    let moved = [f64::from(point[0] - last[0]), f64::from(point[1] - last[1])];
+                    if moved != [0.0, 0.0] {
+                        event = Event::MoveTower(moved);
+                    }
+                    self.tower_drag = Some(point);
+                }
+            }
         } else if response.dragged_by(PointerButton::Primary) && !shift {
             camera.rotate(delta.x, delta.y);
         } else if response.dragged() {
@@ -644,6 +670,7 @@ impl View3d {
         }
         if response.drag_stopped() {
             self.dragging = None;
+            self.tower_drag = None;
         }
         // Also when the tool was put away in the middle of a stroke.
         if response.drag_stopped()
@@ -951,18 +978,19 @@ impl View3d {
         let Ok(mut gpu) = self.gpu.lock() else {
             return;
         };
-        if self.bed_sent != Some((scene.bed, scene.bed_round)) {
-            self.bed_sent = Some((scene.bed, scene.bed_round));
+        if self.bed_sent != Some((scene.bed, scene.bed_round, scene.tower)) {
+            self.bed_sent = Some((scene.bed, scene.bed_round, scene.tower));
             let rgba = |c: egui::Color32| [c.r(), c.g(), c.b(), 255];
-            gpu.pending_bed = Some((
-                bed_plate(scene.bed, scene.bed_round),
-                bed_grid(
-                    scene.bed,
-                    scene.bed_round,
-                    rgba(theme::BED_GRID),
-                    rgba(theme::BED_BORDER),
-                ),
-            ));
+            let mut lines = bed_grid(
+                scene.bed,
+                scene.bed_round,
+                rgba(theme::BED_GRID),
+                rgba(theme::BED_BORDER),
+            );
+            if let Some(tower) = scene.tower {
+                tower_outline(&mut lines, tower, [230, 140, 40, 255]);
+            }
+            gpu.pending_bed = Some((bed_plate(scene.bed, scene.bed_round), lines));
         }
         if self.models_sent != Some(scene.serial) {
             self.models_sent = Some(scene.serial);
@@ -1477,5 +1505,25 @@ impl Gpu {
             replace(gl, &mut self.paths, Buffers::strands(gl, paths))?;
         }
         Ok(())
+    }
+}
+
+/// Whether `point` on the bed lies in the square of the prime tower
+/// `[x, y, width]`.
+fn on_tower([x, y, width]: [f64; 3], point: [f32; 3]) -> bool {
+    let half = width / 2.0;
+    half > 0.0 && (f64::from(point[0]) - x).abs() <= half && (f64::from(point[1]) - y).abs() <= half
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_tower;
+
+    #[test]
+    fn the_prime_tower_is_grabbed_by_its_square() {
+        let tower = [100.0, 50.0, 20.0];
+        assert!(on_tower(tower, [109.0, 41.0, 0.0]));
+        assert!(!on_tower(tower, [111.0, 50.0, 0.0]));
+        assert!(!on_tower([100.0, 50.0, 0.0], [100.0, 50.0, 0.0]));
     }
 }

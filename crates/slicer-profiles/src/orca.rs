@@ -55,6 +55,10 @@ enum Kind {
     /// setting (`max_volumetric_speed`), all of them as that setting with
     /// `filament_` before it if there are several.
     Volumetric,
+    /// A filament under an old name, where "1" meant no choice: 0 for us.
+    OldFilament,
+    /// Like [`Kind::OldFilament`], for the outer and the inner walls.
+    WallFilament,
 }
 
 /// Orca setting, our setting, and how to convert.
@@ -553,6 +557,50 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "support_interface_extruder",
         Kind::Number,
     ),
+    (
+        "outer_wall_filament_id",
+        "outer_wall_extruder",
+        Kind::Number,
+    ),
+    (
+        "inner_wall_filament_id",
+        "inner_wall_extruder",
+        Kind::Number,
+    ),
+    (
+        "sparse_infill_filament_id",
+        "sparse_infill_extruder",
+        Kind::Number,
+    ),
+    (
+        "internal_solid_filament_id",
+        "solid_infill_extruder",
+        Kind::Number,
+    ),
+    (
+        "top_surface_filament_id",
+        "top_surface_extruder",
+        Kind::Number,
+    ),
+    (
+        "bottom_surface_filament_id",
+        "bottom_surface_extruder",
+        Kind::Number,
+    ),
+    ("brim_filament_id", "brim_extruder", Kind::Number),
+    // The names before those: there "1" was the value that meant no choice
+    // of its own.
+    ("wall_filament", "outer_wall_extruder", Kind::WallFilament),
+    (
+        "sparse_infill_filament",
+        "sparse_infill_extruder",
+        Kind::OldFilament,
+    ),
+    (
+        "solid_infill_filament",
+        "solid_infill_extruder",
+        Kind::OldFilament,
+    ),
     ("outer_wall_speed", "outer_wall_speed", Kind::Number),
     ("inner_wall_speed", "inner_wall_speed", Kind::Number),
     ("sparse_infill_speed", "infill_speed", Kind::Number),
@@ -720,6 +768,9 @@ fn convert(kind: Kind, value: &str) -> Result<String, String> {
             Err(format!("relative value '{value}' has no counterpart"))
         }
         Kind::Number => Ok(value.to_string()),
+        Kind::OldFilament | Kind::WallFilament => {
+            Ok(if value == "1" { "0" } else { value }.to_string())
+        }
         Kind::Percent => Ok(number(value.trim_end_matches('%'))?.to_string()),
         Kind::Flag => match value {
             "1" | "true" => Ok("true".into()),
@@ -864,13 +915,371 @@ pub fn import_orca_values<'a>(
     import_entries(&entries, settings)
 }
 
+/// The settings of an Orca or Bambu Studio project for its plate with
+/// index `plate` (from 0): the width of the prime tower and where it stands.
+/// Only projects give them; the towers of printer profiles are left out, as
+/// ours is square and purges everything, unlike theirs. Orca stores the lower
+/// left corner of the tower, we its centre, half a width further. `settings`
+/// are those of the project as imported.
+pub fn orca_plate_values(
+    json: &str,
+    plate: usize,
+    settings: &Settings,
+) -> Vec<(&'static str, String)> {
+    let Ok(Value::Object(entries)) = serde_json::from_str(json) else {
+        return Vec::new();
+    };
+    // The entry of the plate; a plate the list does not reach takes the
+    // first one.
+    let number = |key: &str| -> Option<f64> {
+        let value = match entries.get(key)? {
+            Value::Array(list) => list.get(plate).or_else(|| list.first())?,
+            single => single,
+        };
+        text(value)?.trim().parse().ok()
+    };
+    let mut own = Vec::new();
+    let off = entries.get("enable_prime_tower").and_then(text).as_deref() == Some("0");
+    let width = if off {
+        Some(0.0)
+    } else {
+        number("prime_tower_width")
+    };
+    let mut checked = settings.clone();
+    if let Some(width) = width
+        && checked.set("prime_tower_width", &width.to_string()).is_ok()
+    {
+        own.push(("prime_tower_width", width.to_string()));
+    }
+    if let Some(volume) = number("prime_volume")
+        && checked.set("prime_volume", &volume.to_string()).is_ok()
+    {
+        own.push(("prime_volume", volume.to_string()));
+    }
+    // A negative width stands for one the slicer chooses, which we do not.
+    if let Some(brim) = number("prime_tower_brim_width")
+        && checked
+            .set("prime_tower_brim_width", &brim.to_string())
+            .is_ok()
+    {
+        own.push(("prime_tower_brim_width", brim.to_string()));
+    }
+    let half = checked.prime_tower_width / 2.0;
+    for (theirs, ours) in [
+        ("wipe_tower_x", "prime_tower_x"),
+        ("wipe_tower_y", "prime_tower_y"),
+    ] {
+        if let Some(corner) = number(theirs) {
+            let centre = ((corner + half) * 1000.0).round() / 1000.0;
+            own.push((ours, centre.to_string()));
+        }
+    }
+    own
+}
+
+/// The printer preset an Orca or Bambu Studio project was saved for, as
+/// its `printer_settings_id` names it.
+pub fn orca_printer_name(json: &str) -> Option<String> {
+    let entries: Value = serde_json::from_str(json).ok()?;
+    text(entries.get("printer_settings_id")?).filter(|name| !name.is_empty())
+}
+
+/// Whether a plate of an Orca or Bambu Studio project prints object by
+/// object, as our settings; `plate` is the plate's own `print_sequence`,
+/// which goes before the project's. The clearances of the print head come
+/// with it. Empty if neither says anything, and `None` where the plate
+/// prints by object but the project does not say how much room the head
+/// needs: then it stays layer by layer, as ours could be too small.
+pub fn orca_sequence_values(
+    json: &str,
+    plate: Option<&str>,
+) -> Option<Vec<(&'static str, String)>> {
+    let entries = match serde_json::from_str(json) {
+        Ok(Value::Object(entries)) => entries,
+        _ => Map::new(),
+    };
+    let project = entries.get("print_sequence").and_then(text);
+    let by_object = match plate.or(project.as_deref()) {
+        Some("by object") => true,
+        _ if plate.is_some() && project.as_deref() == Some("by object") => false,
+        _ => return Some(Vec::new()),
+    };
+    if !by_object {
+        return Some(vec![("sequential_print", "false".to_string())]);
+    }
+    let number = |key: &str| convert(Kind::Number, &text(entries.get(key)?)?).ok();
+    // Bambu Studio gives the widest radius of its head by a name of its own.
+    let radius =
+        number("extruder_clearance_max_radius").or_else(|| number("extruder_clearance_radius"))?;
+    let gantry = number("extruder_clearance_height_to_rod")?;
+    Some(vec![
+        ("sequential_print", "true".to_string()),
+        ("extruder_clearance_radius", radius),
+        ("gantry_height", gantry),
+    ])
+}
+
+/// The temperatures and flow ratios of the filaments of an Orca or Bambu
+/// Studio project, as our lists `filament_…`, in the order of the slots.
+/// Only those in which the filaments differ: the others have their single
+/// value from [`import_orca`], which takes that of the first filament.
+pub fn orca_filament_values(json: &str) -> Vec<(&'static str, String)> {
+    let Ok(Value::Object(entries)) = serde_json::from_str(json) else {
+        return Vec::new();
+    };
+    let entries = one_per_filament(&entries).unwrap_or(entries);
+    let Some(Value::Array(colours)) = entries.get("filament_colour") else {
+        return Vec::new();
+    };
+    let plate = entries.get("curr_bed_type").and_then(text);
+    let bed = (PLATES.iter())
+        .find(|(name, _)| Some(*name) == plate.as_deref())
+        .map_or("hot_plate_temp", |&(_, temp)| temp);
+    let bed_first = format!("{bed}_initial_layer");
+    let mut own: Vec<(&'static str, String)> = [
+        ("nozzle_temperature", "filament_nozzle_temp"),
+        (
+            "nozzle_temperature_initial_layer",
+            "filament_nozzle_temp_first_layer",
+        ),
+        (bed, "filament_bed_temp"),
+        (bed_first.as_str(), "filament_bed_temp_first_layer"),
+        ("filament_flow_ratio", "filament_flow_ratio"),
+        ("fan_max_speed", "filament_fan_speed"),
+        ("close_fan_the_first_x_layers", "filament_fan_off_layers"),
+    ]
+    .into_iter()
+    .filter_map(|(theirs, ours)| {
+        let values = filament_numbers(&entries, theirs, colours.len())?;
+        let differ = values.iter().any(|value| *value != values[0]);
+        differ.then(|| (ours, values.join(",")))
+    })
+    .collect();
+    // Not read from printer and filament profiles, so even values that all
+    // filaments share are taken from a project.
+    let off = |key: &str, filament: usize| match entries.get(key) {
+        Some(Value::Array(values)) => values.get(filament).and_then(text).as_deref() == Some("0"),
+        _ => false,
+    };
+    // Without its switch a filament has no fan speed of its own for
+    // overhangs, and no shortest layer time.
+    let overhang = filament_numbers(&entries, "overhang_fan_speed", colours.len()).map(|values| {
+        let usual = filament_numbers(&entries, "fan_max_speed", colours.len());
+        (values.into_iter().enumerate())
+            .map(|(filament, value)| match &usual {
+                Some(usual) if off("enable_overhang_bridge_fan", filament) => {
+                    usual[filament].clone()
+                }
+                _ => value,
+            })
+            .collect::<Vec<_>>()
+    });
+    let layer_time =
+        filament_numbers(&entries, "slow_down_layer_time", colours.len()).map(|values| {
+            (values.into_iter().enumerate())
+                .map(|(filament, value)| {
+                    if off("slow_down_for_layer_cooling", filament) {
+                        "0".to_string()
+                    } else {
+                        value
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+    // The slowest speed that layer time slows down to goes with it.
+    if layer_time.is_some()
+        && let Some(Value::Array(speeds)) = entries.get("slow_down_min_speed")
+        && let Some(speed) = speeds.first().and_then(text)
+        && let Ok(speed) = convert(Kind::Number, &speed)
+    {
+        own.push(("min_print_speed", speed));
+    }
+    for (values, single, list) in [
+        (
+            overhang,
+            "overhang_fan_speed",
+            "filament_overhang_fan_speed",
+        ),
+        (layer_time, "min_layer_time", "filament_min_layer_time"),
+    ] {
+        if let Some(values) = values {
+            if values.iter().any(|value| *value != values[0]) {
+                own.push((list, values.join(",")));
+            } else if let Some(value) = values.into_iter().next() {
+                own.push((single, value));
+            }
+        }
+    }
+    // A filament without its own retraction (`nil`) takes that of the
+    // printer, one with pressure advance switched off none.
+    let printer = match entries.get("retraction_length") {
+        Some(Value::Array(values)) => values.first().and_then(text),
+        value => value.and_then(text),
+    };
+    let retraction = match (entries.get("filament_retraction_length"), printer) {
+        (Some(Value::Array(values)), Some(printer)) if values.len() == colours.len() => values
+            .iter()
+            .map(|value| {
+                let value = text(value).filter(|v| v != "nil");
+                convert(Kind::Number, value.as_ref().unwrap_or(&printer)).ok()
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let advance = filament_numbers(&entries, "pressure_advance", colours.len()).map(|values| {
+        (values.into_iter().enumerate())
+            .map(|(filament, value)| {
+                if off("enable_pressure_advance", filament) {
+                    "0".to_string()
+                } else {
+                    value
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    for (values, list) in [
+        (retraction, "filament_retraction_length"),
+        (advance, "filament_pressure_advance"),
+    ] {
+        if let Some(values) = values
+            && values.iter().any(|value| *value != values[0])
+        {
+            own.push((list, values.join(",")));
+        }
+    }
+    // The limits of the layer height, which variable layers keep to.
+    for key in ["min_layer_height", "max_layer_height"] {
+        let value = match entries.get(key) {
+            Some(Value::Array(values)) => values.first().and_then(text),
+            value => value.and_then(text),
+        };
+        if let Some(value) = value.and_then(|value| convert(Kind::Number, &value).ok())
+            && value.parse::<f64>().is_ok_and(|x| x > 0.0)
+        {
+            own.push((key, value));
+        }
+    }
+    own
+}
+
+/// The numbers of the list `key`, if it has one for each of `count`
+/// filaments.
+fn filament_numbers(entries: &Map<String, Value>, key: &str, count: usize) -> Option<Vec<String>> {
+    let Some(Value::Array(values)) = entries.get(key) else {
+        return None;
+    };
+    if values.len() != count {
+        return None;
+    }
+    (values.iter())
+        .map(|value| convert(Kind::Number, &text(value)?).ok())
+        .collect()
+}
+
+/// Filament settings of which a Bambu Studio project stores one column for
+/// every nozzle variant of a filament, not one for every filament
+/// (`filament_options_with_variant` in Orca's `PrintConfig.cpp`).
+const PER_VARIANT: &[&str] = &[
+    "nozzle_temperature",
+    "nozzle_temperature_initial_layer",
+    "filament_flow_ratio",
+    "filament_max_volumetric_speed",
+    "filament_max_external_volumetric_speed",
+    "filament_retraction_length",
+    "filament_z_hop",
+    "filament_z_hop_types",
+    "filament_retract_lift_above",
+    "filament_retract_lift_below",
+    "filament_retract_lift_enforce",
+    "filament_retract_restart_extra",
+    "filament_retract_length_toolchange",
+    "filament_retract_restart_extra_toolchange",
+    "filament_retraction_speed",
+    "filament_deretraction_speed",
+    "filament_retraction_minimum_travel",
+    "filament_retract_when_changing_layer",
+    "filament_wipe",
+    "filament_wipe_distance",
+    "filament_retract_before_wipe",
+    "enable_pressure_advance",
+    "pressure_advance",
+    "fan_min_speed",
+    "fan_max_speed",
+    // Not in Orca's list, but stored like this by Bambu Studio.
+    "slow_down_min_speed",
+];
+
+/// Cuts the lists of [`PER_VARIANT`] down to one column for every filament:
+/// that for the nozzle in use (`extruder_type` and `nozzle_volume_type`
+/// against `filament_extruder_variant`), else its first one;
+/// `filament_self_index` names the filament of each column. `None` where
+/// there is nothing to cut.
+fn one_per_filament(entries: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let Value::Array(index) = entries.get("filament_self_index")? else {
+        return None;
+    };
+    let first = |key| match entries.get(key) {
+        Some(Value::Array(values)) => values.first().and_then(text),
+        value => value.and_then(text),
+    };
+    let in_use = first("extruder_type")
+        .zip(first("nozzle_volume_type"))
+        .map(|(extruder, nozzle)| format!("{extruder} {nozzle}"));
+    let fits = |column: usize| match entries.get("filament_extruder_variant") {
+        Some(Value::Array(variants)) => variants.get(column).and_then(text) == in_use,
+        _ => false,
+    };
+    let mut seen: Vec<&Value> = Vec::new();
+    let mut columns: Vec<usize> = Vec::new();
+    for (column, filament) in index.iter().enumerate() {
+        match seen.iter().position(|&known| known == filament) {
+            None => {
+                seen.push(filament);
+                columns.push(column);
+            }
+            Some(at) if fits(column) && !fits(columns[at]) => columns[at] = column,
+            Some(_) => {}
+        }
+    }
+    if columns.len() == index.len() {
+        return None;
+    }
+    let mut entries = entries.clone();
+    for (key, value) in &mut entries {
+        if PER_VARIANT.contains(&key.as_str())
+            && let Value::Array(values) = value
+            && values.len() == index.len()
+        {
+            *values = columns.iter().map(|&c| values[c].clone()).collect();
+        }
+    }
+    Some(entries)
+}
+
 /// Takes the settings of `entries` into `settings`; see [`import_orca`].
 fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> OrcaImport {
+    let cut = one_per_filament(entries);
+    let entries = cut.as_ref().unwrap_or(entries);
     let mut import = OrcaImport {
         name: entries.get("name").and_then(text),
         inherits: entries.get("inherits").and_then(text),
         ..OrcaImport::default()
     };
+    // A project lists a colour for every filament: that many slots the
+    // plate has. Set first, as the purge volumes are checked against it. A
+    // filament profile lists one colour and leaves the count alone.
+    if let Some(Value::Array(colours)) = entries.get("filament_colour")
+        && colours.len() > 1
+    {
+        let count = colours.len().to_string();
+        if settings.set("extruder_count", &count).is_ok() {
+            import.taken.push((
+                "extruder_count".to_string(),
+                count,
+                "filament_colour".to_string(),
+            ));
+        }
+    }
     // Keys in a fixed order, so the report does not depend on the file.
     let mut keys: Vec<&String> = entries.keys().collect();
     keys.sort();
@@ -949,6 +1358,16 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                     ("bed_size_y".to_string(), y.to_string()),
                 ]),
                 None => Err("not a list of corners".to_string()),
+            }
+        } else if let Kind::WallFilament = kind {
+            match text(value) {
+                Some(value) => convert(*kind, &value).map(|own| {
+                    vec![
+                        ((*ours).to_string(), own.clone()),
+                        ("inner_wall_extruder".to_string(), own),
+                    ]
+                }),
+                None => Err("not a number".to_string()),
             }
         } else if let Kind::Table = kind {
             match table(value) {
@@ -1351,6 +1770,21 @@ mod tests {
         assert_eq!(settings.support_interface_speed, 35.0);
         assert_eq!(settings.support_interface_fan_speed, -1.0);
 
+        // Filaments for features; under the old names "1" means no choice.
+        let old = r#"{ "wall_filament": "1", "sparse_infill_filament": "1",
+            "solid_infill_filament": "3" }"#;
+        let old = import_orca(old, &mut settings).unwrap();
+        assert!(old.skipped.is_empty(), "{:?}", old.skipped);
+        assert_eq!(settings.outer_wall_extruder, 0);
+        assert_eq!(settings.inner_wall_extruder, 0);
+        assert_eq!(settings.sparse_infill_extruder, 0);
+        assert_eq!(settings.solid_infill_extruder, 3);
+        let walls = r#"{ "wall_filament": "2", "top_surface_filament_id": "1" }"#;
+        import_orca(walls, &mut settings).unwrap();
+        assert_eq!(settings.outer_wall_extruder, 2);
+        assert_eq!(settings.inner_wall_extruder, 2);
+        assert_eq!(settings.top_surface_extruder, 1);
+
         // The gaps around supports.
         let gaps = r#"{ "support_top_z_distance": "0.16", "support_bottom_z_distance": "0.2",
             "support_object_xy_distance": "0.5" }"#;
@@ -1458,6 +1892,87 @@ mod tests {
     }
 
     #[test]
+    fn a_project_sets_the_number_of_filaments() {
+        let json = r##"{
+            "filament_colour": ["#000000", "#FFFFFF", "#FF0000"],
+            "flush_volumes_matrix": ["0","1","2","3","0","4","5","6","0"]
+        }"##;
+        let mut settings = Settings::default();
+        let import = import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings.extruder_count, 3);
+        assert_eq!(settings.flush_volumes, "0,1,2;3,0,4;5,6,0");
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        // A filament profile names one colour.
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "4").unwrap();
+        import_orca(r##"{ "filament_colour": ["#000000"] }"##, &mut settings).unwrap();
+        assert_eq!(settings.extruder_count, 4);
+    }
+
+    #[test]
+    fn the_prime_tower_comes_from_projects() {
+        let json = r#"{ "enable_prime_tower": "1", "prime_tower_width": "35",
+            "wipe_tower_x": ["165", "40"], "wipe_tower_y": ["200.5", "210"] }"#;
+        let mut settings = Settings::default();
+        // Not from a profile, which the same keys may come from.
+        import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings, Settings::default());
+        assert_eq!(
+            orca_plate_values(json, 1, &settings),
+            [
+                ("prime_tower_width", "35".to_string()),
+                ("prime_tower_x", "57.5".to_string()),
+                ("prime_tower_y", "227.5".to_string())
+            ]
+        );
+        // A plate the lists do not reach takes the first entry.
+        assert_eq!(orca_plate_values(json, 7, &settings)[1].1, "182.5");
+        assert!(orca_plate_values("[", 0, &settings).is_empty());
+
+        let off = r#"{ "enable_prime_tower": "0", "prime_tower_width": "35" }"#;
+        assert_eq!(
+            orca_plate_values(off, 0, &settings),
+            [("prime_tower_width", "0".to_string())]
+        );
+    }
+
+    #[test]
+    fn printing_by_object_needs_the_clearances_of_the_head() {
+        let json = r#"{ "print_sequence": "by layer",
+            "extruder_clearance_max_radius": "68",
+            "extruder_clearance_height_to_rod": "34" }"#;
+        assert_eq!(orca_sequence_values(json, None), Some(Vec::new()));
+        let values = orca_sequence_values(json, Some("by object")).unwrap();
+        assert_eq!(values[0], ("sequential_print", "true".to_string()));
+        assert_eq!(values[1].1, "68");
+        assert_eq!(values[2].1, "34");
+        assert_eq!(orca_sequence_values("{}", Some("by object")), None);
+    }
+
+    #[test]
+    fn filaments_that_differ_keep_their_temperatures() {
+        let json = r##"{
+            "filament_colour": ["#000000", "#FFFFFF"],
+            "curr_bed_type": "Textured PEI Plate",
+            "nozzle_temperature": ["255", "220"],
+            "nozzle_temperature_initial_layer": ["255", "255"],
+            "textured_plate_temp": ["70", "55"],
+            "textured_plate_temp_initial_layer": ["70"],
+            "hot_plate_temp": ["80", "55"],
+            "filament_flow_ratio": ["0.95", "0.98"]
+        }"##;
+        assert_eq!(
+            orca_filament_values(json),
+            [
+                ("filament_nozzle_temp", "255,220".to_string()),
+                ("filament_bed_temp", "70,55".to_string()),
+                ("filament_flow_ratio", "0.95,0.98".to_string())
+            ]
+        );
+        assert!(orca_filament_values("{}").is_empty());
+    }
+
+    #[test]
     fn filament_colours_and_types_come_from_projects() {
         // As Bambu Studio stores them, one per filament, some with opacity.
         let project = r##"{
@@ -1474,12 +1989,14 @@ mod tests {
         // With as many extruders they are used.
         settings.set("extruder_count", "4").unwrap();
 
-        // Fewer extruders than filaments: left out, as the flush table.
+        // Fewer slots than filaments: the project's number takes their place.
         let mut two = Settings::default();
         two.set("extruder_count", "2").unwrap();
         let import = import_orca(project, &mut two).unwrap();
-        assert_eq!(import.skipped.len(), 2, "{:?}", import.skipped);
-        assert_eq!(two.filament_colours, "");
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(two.extruder_count, 4);
+        assert_eq!(two.filament_colours, settings.filament_colours);
+
         // A filament profile names one type and is taken as well.
         let filament = r#"{ "filament_type": ["PETG"], "filament_colour": ["oops"] }"#;
         let import = import_orca(filament, &mut two).unwrap();
@@ -1494,5 +2011,88 @@ mod tests {
         assert!(import_orca("not json", &mut settings).is_err());
         assert!(import_orca("[1, 2]", &mut settings).is_err());
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn a_column_per_nozzle_variant_is_cut_to_one_per_filament() {
+        let json = r##"{
+            "filament_colour": ["#111111", "#222222"],
+            "filament_self_index": ["1", "2", "2"],
+            "nozzle_temperature": ["255", "220", "230"],
+            "filament_max_volumetric_speed": ["12", "16", "24"]
+        }"##;
+        let mut settings = Settings::default();
+        import_orca(json, &mut settings).unwrap();
+        assert_eq!(settings.filament_max_volumetric_speed, "12,16");
+        let values = orca_filament_values(json);
+        assert_eq!(values, [("filament_nozzle_temp", "255,220".to_string())]);
+    }
+
+    #[test]
+    fn a_project_gives_the_cooling_of_its_filaments() {
+        let json = r##"{
+            "filament_colour": ["#111111", "#222222"],
+            "fan_max_speed": ["90", "100"],
+            "close_fan_the_first_x_layers": ["3", "1"],
+            "overhang_fan_speed": ["100", "100"],
+            "slow_down_layer_time": ["12", "6"]
+        }"##;
+        assert_eq!(
+            orca_filament_values(json),
+            [
+                ("filament_fan_speed", "90,100".to_string()),
+                ("filament_fan_off_layers", "3,1".to_string()),
+                ("overhang_fan_speed", "100".to_string()),
+                ("filament_min_layer_time", "12,6".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_column_of_the_nozzle_in_use_and_the_cooling_switches_count() {
+        let json = r##"{
+            "filament_colour": ["#111111", "#222222"],
+            "extruder_type": ["Direct Drive"],
+            "nozzle_volume_type": ["High Flow"],
+            "filament_self_index": ["1", "1", "2"],
+            "filament_extruder_variant": [
+                "Direct Drive Standard", "Direct Drive High Flow", "Direct Drive Standard"
+            ],
+            "nozzle_temperature": ["220", "230", "210"],
+            "fan_max_speed": ["90", "100"],
+            "overhang_fan_speed": ["100", "100"],
+            "enable_overhang_bridge_fan": ["0", "1"],
+            "slow_down_layer_time": ["12", "6"],
+            "slow_down_for_layer_cooling": ["1", "0"],
+            "slow_down_min_speed": ["20", "20", "20"]
+        }"##;
+        assert_eq!(
+            orca_filament_values(json),
+            [
+                ("filament_nozzle_temp", "230,210".to_string()),
+                ("filament_fan_speed", "90,100".to_string()),
+                ("min_print_speed", "20".to_string()),
+                ("filament_overhang_fan_speed", "90,100".to_string()),
+                ("filament_min_layer_time", "12,0".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_gives_retraction_and_pressure_advance_of_its_filaments() {
+        let json = r##"{
+            "filament_colour": ["#111111", "#222222"],
+            "retraction_length": ["0.8"],
+            "filament_retraction_length": ["nil", "0.5"],
+            "enable_pressure_advance": ["0", "1"],
+            "pressure_advance": ["0.02", "0.025"]
+        }"##;
+        assert_eq!(
+            orca_filament_values(json),
+            [
+                ("filament_retraction_length", "0.8,0.5".to_string()),
+                ("filament_pressure_advance", "0,0.025".to_string()),
+            ]
+        );
     }
 }

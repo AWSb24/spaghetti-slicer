@@ -87,6 +87,14 @@ impl<S> Plates<S> {
         (list, first)
     }
 
+    /// The name of the plate at `index`; `plate` is the current one.
+    pub fn name<'a>(&'a self, index: usize, plate: &'a Plate) -> &'a str {
+        if index == self.current {
+            return &plate.name;
+        }
+        self.slots.get(index).map_or("", |slot| &slot.plate.name)
+    }
+
     /// Every plate in order; `plate` is the current one.
     pub fn all<'a>(&'a self, plate: &'a Plate) -> Vec<&'a Plate> {
         (0..self.slots.len())

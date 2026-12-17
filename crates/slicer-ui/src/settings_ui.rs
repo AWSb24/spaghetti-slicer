@@ -656,8 +656,8 @@ pub fn filament_window(
                 RichText::new(tr(
                     "One slot per extruder (extruder_count). Colours and kinds go into the \
                      G-code container; objects and parts print with the slot they name. \
-                     Temperatures, flow and density come from the material profile and are \
-                     the same for all slots.",
+                     Temperatures and flow can differ per slot, below; density comes from \
+                     the material profile.",
                 ))
                 .small()
                 .color(theme::TEXT_WEAK),
@@ -726,6 +726,161 @@ pub fn filament_window(
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
             }
+
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(tr("Temperatures, flow and cooling per slot"))
+                .id_salt("filament_temperatures_header")
+                .show(ui, |ui| {
+                    // Key, list of the settings, single value, range and
+                    // drag speed of every column of the grid.
+                    let columns: [(&str, &str, f64, f64, f64, f64); 5] = [
+                        (
+                            "filament_nozzle_temp",
+                            &current.filament_nozzle_temp,
+                            current.nozzle_temp,
+                            0.0,
+                            500.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_nozzle_temp_first_layer",
+                            &current.filament_nozzle_temp_first_layer,
+                            current.nozzle_temp_first_layer,
+                            0.0,
+                            500.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_bed_temp",
+                            &current.filament_bed_temp,
+                            current.bed_temp,
+                            0.0,
+                            200.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_bed_temp_first_layer",
+                            &current.filament_bed_temp_first_layer,
+                            current.bed_temp_first_layer,
+                            0.0,
+                            200.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_flow_ratio",
+                            &current.filament_flow_ratio,
+                            current.flow_ratio,
+                            0.5,
+                            2.0,
+                            0.005,
+                        ),
+                    ];
+                    // The cooling settings get a grid of their own, so that
+                    // neither grid grows too wide.
+                    let cooling: [(&str, &str, f64, f64, f64, f64); 4] = [
+                        (
+                            "filament_fan_speed",
+                            &current.filament_fan_speed,
+                            current.fan_speed,
+                            0.0,
+                            100.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_fan_off_layers",
+                            &current.filament_fan_off_layers,
+                            f64::from(current.fan_off_layers),
+                            0.0,
+                            1000.0,
+                            0.1,
+                        ),
+                        (
+                            "filament_overhang_fan_speed",
+                            &current.filament_overhang_fan_speed,
+                            current.overhang_fan_speed,
+                            0.0,
+                            100.0,
+                            1.0,
+                        ),
+                        (
+                            "filament_min_layer_time",
+                            &current.filament_min_layer_time,
+                            current.min_layer_time,
+                            0.0,
+                            600.0,
+                            1.0,
+                        ),
+                    ];
+                    let temperatures_titles =
+                        ["Nozzle", "First layer", "Bed", "Bed first layer", "Flow"];
+                    let cooling_titles = [
+                        "Fan %",
+                        "Fan off layers",
+                        "Overhang fan %",
+                        "Min. layer time s",
+                    ];
+                    slot_grid(
+                        ui,
+                        "filament_temperatures",
+                        &temperatures_titles,
+                        &columns,
+                        count,
+                        editor,
+                        base,
+                        common,
+                        overrides,
+                    );
+                    ui.add_space(4.0);
+                    slot_grid(
+                        ui,
+                        "filament_cooling",
+                        &cooling_titles,
+                        &cooling,
+                        count,
+                        editor,
+                        base,
+                        common,
+                        overrides,
+                    );
+                    // Retraction and pressure advance get a grid of their own
+                    // as well.
+                    let extrusion: [(&str, &str, f64, f64, f64, f64); 2] = [
+                        (
+                            "filament_retraction_length",
+                            &current.filament_retraction_length,
+                            current.retraction_length,
+                            0.0,
+                            20.0,
+                            0.05,
+                        ),
+                        (
+                            "filament_pressure_advance",
+                            &current.filament_pressure_advance,
+                            current.pressure_advance,
+                            0.0,
+                            2.0,
+                            0.001,
+                        ),
+                    ];
+                    let extrusion_titles = ["Retraction mm", "Pressure advance"];
+                    ui.add_space(4.0);
+                    slot_grid(
+                        ui,
+                        "filament_extrusion",
+                        &extrusion_titles,
+                        &extrusion,
+                        count,
+                        editor,
+                        base,
+                        common,
+                        overrides,
+                    );
+                    for (key, ..) in columns.iter().chain(cooling.iter()).chain(extrusion.iter()) {
+                        if let Some(error) = editor.errors.get(*key) {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                    }
+                });
 
             ui.add_space(8.0);
             ui.separator();
@@ -862,6 +1017,65 @@ pub fn filament_window(
     if !still_open {
         *open = false;
     }
+}
+
+/// One grid of per-slot settings: a "Slot" column and one `DragValue`
+/// column for every entry of `columns`, which holds the key, the list of
+/// the setting, its single value, the range and the drag speed. `titles`
+/// names the columns in the header row.
+#[allow(clippy::too_many_arguments)]
+fn slot_grid(
+    ui: &mut egui::Ui,
+    id: &str,
+    titles: &[&str],
+    columns: &[(&str, &str, f64, f64, f64, f64)],
+    count: usize,
+    editor: &mut SettingsEditor,
+    base: &Settings,
+    common: &mut CommonSettings,
+    overrides: &str,
+) {
+    egui::Grid::new(id)
+        .num_columns(columns.len() + 1)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new(tr("Slot")).small().color(theme::TEXT_WEAK));
+            for name in titles {
+                ui.label(RichText::new(tr(name)).small().color(theme::TEXT_WEAK));
+            }
+            ui.end_row();
+            for index in 0..count {
+                ui.label(RichText::new(format!("T{}", index + 1)).small());
+                for (key, list, single, min, max, speed) in columns {
+                    let mut value = filaments::slot_value(list, index, *single);
+                    let mut drag = egui::DragValue::new(&mut value)
+                        .speed(*speed)
+                        .range(*min..=*max);
+                    // Layers are whole numbers.
+                    if *key == "filament_fan_off_layers" {
+                        drag = drag.fixed_decimals(0);
+                    }
+                    // Pressure advance is fine grained.
+                    if *key == "filament_pressure_advance" {
+                        drag = drag.fixed_decimals(3);
+                    }
+                    let response = ui.add(drag);
+                    if response.changed() {
+                        if *key == "filament_fan_off_layers" {
+                            value = value.round();
+                        }
+                        let _ = editor.edit(
+                            base,
+                            common,
+                            overrides,
+                            key,
+                            &filaments::set_slot_value(list, index, value, count, *single),
+                        );
+                    }
+                }
+                ui.end_row();
+            }
+        });
 }
 
 /// Applies the settings of a [`filaments::resize_plan`] in order; the

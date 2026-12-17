@@ -117,6 +117,7 @@ fn settings_reference_is_current() {
                 | "arrange_rotation"
                 | "arrange_nonconvex"
                 | "flush_from_colours"
+                | "flush_into_support"
                 | "support_soluble"
                 | "support_on_build_plate_only"
                 | "firmware_retraction"
@@ -139,6 +140,38 @@ fn settings_reference_is_current() {
                 "filament_type" => "kinds like `PLA,PETG`, one per extruder, empty for none".to_string(),
                 "filament_max_volumetric_speed" | "filament_max_external_volumetric_speed" => {
                     "numbers from 0 to 1000 like `15,8`, one per extruder, empty for none".to_string()
+                }
+                "filament_nozzle_temp" | "filament_nozzle_temp_first_layer" => {
+                    "numbers from 0 to 500 like `255,220`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_bed_temp" | "filament_bed_temp_first_layer" => {
+                    "numbers from 0 to 200 like `70,55`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_flow_ratio" => {
+                    "numbers from 0.5 to 2 like `0.95,0.98`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_fan_speed" | "filament_overhang_fan_speed" => {
+                    "numbers from 0 to 100 like `90,100`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_fan_off_layers" => {
+                    "numbers from 0 to 1000 like `3,1`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_min_layer_time" => {
+                    "numbers from 0 to 600 like `12,6`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_pressure_advance" => {
+                    "numbers from 0 to 2 like `0,0.025`, one per extruder, empty for none"
+                        .to_string()
+                }
+                "filament_retraction_length" => {
+                    "numbers from 0 to 20 like `0.8,0.5`, one per extruder, empty for none"
+                        .to_string()
                 }
                 "flush_volumes" => {
                     "`extruder_count`² numbers of at least 0 in mm³, empty for none".to_string()

@@ -106,6 +106,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Back view" => "Hinten",
         "Bambu Lab project (.gcode.3mf)" => "Bambu-Lab-Projekt (.gcode.3mf)",
         "Bed" => "Bett",
+        "Bed first layer" => "Bett erste Schicht",
         "Block" => "Sperren",
         "Bottom surface" => "Unterseite",
         "Bottom view" => "Unten",
@@ -178,11 +179,13 @@ fn german(text: &str) -> Option<&'static str> {
         "Filament settings" => "Filamenteinstellungen",
         "Filament slots" => "Filamentplätze",
         "Filament:" => "Filament:",
+        "Filament for features" => "Filament je Merkmal",
         "Filaments" => "Filamente",
         "Filaments and flush volumes" => "Filamente und Spülmengen",
         "Filaments…" => "Filamente…",
         "File" => "Datei",
         "Finish" => "Fertig",
+        "First layer" => "Erste Schicht",
         "Flow" => "Fluss",
         "Flush volumes" => "Spülmengen",
         "For example CC BY 4.0" => "Zum Beispiel CC BY 4.0",
@@ -217,6 +220,7 @@ fn german(text: &str) -> Option<&'static str> {
             "Sein Volumen wird aus dem Objekt genommen oder hält Stützen fern."
         }
         "Keep lower part" => "Unteren Teil behalten",
+        "Keep mine" => "Meinen behalten",
         "Keep upper part" => "Oberen Teil behalten",
         "Kept on this computer only, never written into a project" => {
             "Bleibt nur auf diesem Computer, kommt nie in ein Projekt"
@@ -230,8 +234,12 @@ fn german(text: &str) -> Option<&'static str> {
         "Layer heights" => "Schichthöhen",
         "Layer height in mm" => "Schichthöhe in mm",
         "Layer profile" => "Schichtprofil",
+        "Name" => "Name",
         "No points yet" => "Noch keine Punkte",
+        "No prime tower" => "Kein Reinigungsturm",
+        "Plate name" => "Plattenname",
         "Points" => "Punkte",
+        "Print object by object" => "Objekt für Objekt drucken",
         "Reset" => "Zurücksetzen",
         "Select an object to edit its layer profile." => {
             "Wähle ein Objekt, um sein Schichtprofil zu bearbeiten."
@@ -250,6 +258,16 @@ fn german(text: &str) -> Option<&'static str> {
         "Split into pieces" => "In Teile trennen",
         "Subtract the others from the first" => "Die anderen vom ersten abziehen",
         "Skirt, supports, tower" => "Schürze, Stützen, Turm",
+        "Fan %" => "Lüfter %",
+        "Fan off layers" => "Schichten ohne Lüfter",
+        "Overhang fan %" => "Überhang-Lüfter %",
+        "Min. layer time s" => "Min. Schichtzeit s",
+        "Retraction mm" => "Rückzug mm",
+        "Pressure advance" => "Pressure Advance",
+        "Temperatures, flow and cooling per slot" => "Temperaturen, Fluss und Kühlung je Slot",
+        "The project was saved for {}. Without it the filament changes of that printer are missing." => {
+            "Das Projekt wurde für {} gespeichert. Ohne diesen Drucker fehlen dessen Filamentwechsel."
+        }
         "Time:" => "Zeit:",
         "No layers to show" => "Keine Schichten anzuzeigen",
         "Total height" => "Gesamthöhe",
@@ -284,6 +302,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Move to the middle" => "In die Mitte setzen",
         "Move to the middle of the bed" => "In die Mitte des Betts setzen",
         "Multiplier" => "Faktor",
+        "Multimaterial" => "Mehrfarbdruck",
         "Name of the project" => "Name des Projekts",
         "Negative volume" => "Negativvolumen",
         "New plate" => "Neue Platte",
@@ -305,8 +324,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Object's or the file's filament" => "Filament des Objekts oder der Datei",
         "Objects" => "Objekte",
         "Offset" => "Versatz",
-        "One slot per extruder (extruder_count). Colours and kinds go into the G-code container; objects and parts print with the slot they name. Temperatures, flow and density come from the material profile and are the same for all slots." => {
-            "Ein Platz je Extruder (extruder_count). Farben und Sorten kommen in den G-Code-Container; Objekte und Teile drucken mit dem Platz, den sie nennen. Temperaturen, Fluss und Dichte kommen aus dem Materialprofil und gelten für alle Plätze."
+        "One slot per extruder (extruder_count). Colours and kinds go into the G-code container; objects and parts print with the slot they name. Temperatures and flow can differ per slot, below; density comes from the material profile." => {
+            "Ein Platz je Extruder (extruder_count). Farben und Sorten kommen in den G-Code-Container; Objekte und Teile drucken mit dem Platz, den sie nennen. Temperaturen und Fluss können je Platz abweichen, siehe unten; die Dichte kommt aus dem Materialprofil."
         }
         "Only changed" => "Nur geänderte",
         "Open project…" => "Projekt öffnen…",
@@ -440,6 +459,11 @@ fn german(text: &str) -> Option<&'static str> {
             "Für dieses Objekt ist ein Filament festgelegt; gemalte Farben wirken nicht."
         }
         "Time" => "Zeit",
+        "Tower width" => "Turmbreite",
+        "Use the project's values" => "Werte des Projekts verwenden",
+        "Use this printer" => "Diesen Drucker verwenden",
+        "Vase mode on this plate" => "Vasenmodus auf dieser Platte",
+        "Weight" => "Gewicht",
         "Title" => "Titel",
         "To" => "Bis",
         "Top" => "Oben",

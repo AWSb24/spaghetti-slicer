@@ -8,7 +8,8 @@ mod estimate;
 mod preset;
 pub mod thumbnails;
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::fmt::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -431,6 +432,10 @@ fn label(kind: PathKind) -> &'static str {
         PathKind::OverhangWall | PathKind::OverhangWallFull => "Overhang wall",
     }
 }
+
+/// The volume in mm³ that the support after a tool change soaks up, for the
+/// flush length of a printer preset.
+pub(crate) const SOAKED_UP: &str = "soaked_up";
 
 /// Values for the placeholders of `toolchange_gcode`: the settings and the
 /// extruders before and after the change.
@@ -1296,6 +1301,8 @@ struct Carry {
     paused: usize,
     /// How many of the heights of `colour_change_heights` it has passed.
     recoloured: usize,
+    /// The temperature the nozzle was last set to for a filament.
+    nozzle: f64,
 }
 
 /// What every layer needs from the whole print.
@@ -1321,6 +1328,9 @@ struct Context<'a> {
     initial: u32,
     /// Whether the start G-code selects that extruder itself.
     start_selects: bool,
+    /// The bed temperatures of the first layer and of the others: the
+    /// highest of the filaments that print.
+    bed: [f64; 2],
 }
 
 impl Context<'_> {
@@ -2409,14 +2419,16 @@ fn write_layer(
     let settings = w.settings;
     // The fan is set at the start of the layer as the first path wants it
     // (bridges and overhangs aside).
-    let first = layer
-        .paths
-        .iter()
-        .find(|p| !p.points.is_empty())
-        .map_or(settings, |p| {
-            context.toolpaths.settings_on(p, layer, settings)
-        });
-    let start_fan = layer_fan(first, index, time);
+    let first =
+        layer
+            .paths
+            .iter()
+            .find(|p| !p.points.is_empty())
+            .map_or(Cow::Borrowed(settings), |p| {
+                let own = context.toolpaths.settings_on(p, layer, settings);
+                own.for_filament(p.extruder)
+            });
+    let start_fan = layer_fan(&first, index, time);
     let _ = writeln!(
         w.out,
         ";LAYER_CHANGE\n;Z:{:.3}\n;HEIGHT:{:.3}",
@@ -2424,12 +2436,15 @@ fn write_layer(
     );
     layer_gcode(w, carry, layer, context)?;
     if index == 1 && !carry.later {
+        let own = settings.for_filament(carry.selected.unwrap_or(context.initial));
         let mut temperatures = String::new();
-        if settings.nozzle_temp != settings.nozzle_temp_first_layer {
-            let _ = writeln!(temperatures, "M104 S{}", settings.nozzle_temp);
+        if own.nozzle_temp != own.nozzle_temp_first_layer {
+            let _ = writeln!(temperatures, "M104 S{}", own.nozzle_temp);
         }
-        if settings.bed_temp != settings.bed_temp_first_layer {
-            let _ = writeln!(temperatures, "M140 S{}", settings.bed_temp);
+        carry.nozzle = own.nozzle_temp;
+        let [first_bed, bed] = context.bed;
+        if bed != first_bed {
+            let _ = writeln!(temperatures, "M140 S{bed}");
         }
         w.command(temperatures);
     }
@@ -2514,7 +2529,23 @@ fn write_layer(
                 } else {
                     w.retract();
                 }
-                let values = toolchange_values(context.values, previous, next);
+                // Templates see the values of the filament changed to.
+                let own = settings.for_filament(next);
+                let theirs = settings.has_filament_values().then(|| {
+                    let mut values = own.placeholder_values();
+                    let [first_bed, bed] = context.bed;
+                    values.insert("bed_temp_first_layer".to_owned(), first_bed.to_string());
+                    values.insert("bed_temp".to_owned(), bed.to_string());
+                    values
+                });
+                let mut values =
+                    toolchange_values(theirs.as_ref().unwrap_or(context.values), previous, next);
+                // What the support printed next soaks up need not be flushed.
+                if settings.flush_into_support {
+                    let after = layer.paths.get(number..).unwrap_or_default();
+                    let soaked = slicer_fdm::soaked_up(after, layer.height, settings);
+                    values.insert(SOAKED_UP.to_owned(), soaked.to_string());
+                }
                 let name = "toolchange_gcode";
                 let template = &settings.toolchange_gcode;
                 let mut block = fill(context.preset, template, name, &values, previous)?;
@@ -2537,9 +2568,39 @@ fn write_layer(
                     context.values,
                     context.preset,
                 )?;
+                // Each filament its own pressure advance; one without
+                // keeps what was set, as in Orca.
+                if !settings.filament_pressure_advance.trim().is_empty()
+                    && own.pressure_advance > 0.0
+                {
+                    w.command(pressure_advance(settings, own.pressure_advance));
+                }
+                // Heated to the temperature of the new filament before it
+                // purges and prints.
+                if settings.has_filament_values() {
+                    let temperature = if index == 0 && !carry.later {
+                        own.nozzle_temp_first_layer
+                    } else {
+                        own.nozzle_temp
+                    };
+                    if temperature != carry.nozzle {
+                        w.command(if settings.dialect == Dialect::RepRapFirmware {
+                            format!("G10 P{next} S{temperature}\nM116\n")
+                        } else {
+                            format!("M109 S{temperature}\n")
+                        });
+                        carry.nozzle = temperature;
+                    }
+                }
                 carry.restore_z = true;
             } else if !context.start_selects {
                 w.command(format!("T{next}\n"));
+                if !settings.filament_pressure_advance.trim().is_empty() {
+                    let value = settings.for_filament(next).pressure_advance;
+                    if value > 0.0 {
+                        w.command(pressure_advance(settings, value));
+                    }
+                }
             }
             carry.selected = Some(next);
             w.select(next as usize);
@@ -2590,14 +2651,16 @@ fn write_layer(
             w.unretract();
             w.go(first);
         }
-        w.retraction = Retraction::of(own);
+        // The filament in use retracts and cools as it wants to.
+        let filament = own.for_filament(path.extruder);
+        w.retraction = Retraction::of(&filament);
         let wanted = match path.kind {
-            PathKind::Bridge => own.bridge_fan_speed,
-            PathKind::OverhangWall | PathKind::OverhangWallFull => own.overhang_fan_speed,
-            PathKind::SupportInterface if own.support_interface_fan_speed >= 0.0 => {
-                own.support_interface_fan_speed
+            PathKind::Bridge => filament.bridge_fan_speed,
+            PathKind::OverhangWall | PathKind::OverhangWallFull => filament.overhang_fan_speed,
+            PathKind::SupportInterface if filament.support_interface_fan_speed >= 0.0 => {
+                filament.support_interface_fan_speed
             }
-            _ => layer_fan(own, index, time),
+            _ => layer_fan(&filament, index, time),
         };
         if wanted != carry.fan {
             carry.fan = wanted;
@@ -2628,10 +2691,13 @@ fn write_layer(
         let preview = PathPreview {
             speed_mm_s: speed,
             flow_mm3_s: filament_per_mm * context.filament_area * speed,
-            temperature_c: if index == 0 && !carry.later {
-                settings.nozzle_temp_first_layer
-            } else {
-                settings.nozzle_temp
+            temperature_c: {
+                let own = settings.for_filament(path.extruder);
+                if index == 0 && !carry.later {
+                    own.nozzle_temp_first_layer
+                } else {
+                    own.nozzle_temp
+                }
             },
             fan_percent: carry.fan,
             acceleration_mm_s2: w.writer_accel(),
@@ -3058,6 +3124,16 @@ fn define_objects(out: &mut String, toolpaths: &Toolpaths, settings: &Settings) 
     }
 }
 
+/// The command that sets the pressure advance to `value`.
+fn pressure_advance(settings: &Settings, value: f64) -> String {
+    match (settings.flavor, settings.dialect) {
+        (Flavor::Klipper, _) => format!("SET_PRESSURE_ADVANCE ADVANCE={value}\n"),
+        (_, Dialect::RepRapFirmware) => format!("M572 D0 S{value}\n"),
+        (_, Dialect::Repetier) => format!("M233 X{value} Y{value}\n"),
+        (Flavor::Marlin, _) => format!("M900 K{value}\n"),
+    }
+}
+
 /// The factor by which extrusion on `layer` slows down so that the layer
 /// takes at least `min_layer_time`, 1 if it takes that long anyway or the
 /// setting is off, and the time in seconds the layer then takes (0 when
@@ -3075,7 +3151,14 @@ fn slowdown(
     context: &Context,
 ) -> Result<(f64, f64), GcodeError> {
     let settings = w.settings;
-    let goal = settings.min_layer_time;
+    // A layer of several filaments cools as long as the slowest needs.
+    let goal = if settings.filament_min_layer_time.trim().is_empty() {
+        settings.min_layer_time
+    } else {
+        (layer.paths.iter())
+            .map(|path| settings.for_filament(path.extruder).min_layer_time)
+            .fold(0.0, f64::max)
+    };
     let fan_by_time = std::iter::once(settings)
         .chain(context.toolpaths.own_settings())
         .any(|s| s.fan_layer_time > 0.0);
@@ -3361,7 +3444,10 @@ fn filament_per_mm(
     layer: &Layer,
     filament_area: f64,
 ) -> f64 {
-    let filament_per_mm = settings.line_width * layer.height * own.flow_ratio / filament_area;
+    let flow_ratio = settings
+        .filament_flow(path.extruder)
+        .unwrap_or(own.flow_ratio);
+    let filament_per_mm = settings.line_width * layer.height * flow_ratio / filament_area;
     let filament_per_mm = if path.kind == PathKind::Bridge {
         filament_per_mm * settings.bridge_flow
     } else {
@@ -3662,6 +3748,26 @@ fn write_parts(
     let initial = (toolpaths.layers.iter().flat_map(|layer| &layer.paths))
         .find(|path| !path.points.is_empty())
         .map_or(0, |path| path.extruder);
+    // The print starts with the temperatures of its first filament, on a
+    // bed warm enough for all of them.
+    let mut begin = settings.for_filament(initial);
+    let mut bed = [settings.bed_temp_first_layer, settings.bed_temp];
+    if settings.has_filament_values() {
+        let used: BTreeSet<u32> = (toolpaths.layers.iter().flat_map(|layer| &layer.paths))
+            .map(|path| path.extruder)
+            .chain([initial])
+            .collect();
+        bed = used.iter().fold([0.0, 0.0], |[first, later], &tool| {
+            let own = settings.for_filament(tool);
+            [
+                f64::max(first, own.bed_temp_first_layer),
+                f64::max(later, own.bed_temp),
+            ]
+        });
+        let begin = begin.to_mut();
+        [begin.bed_temp_first_layer, begin.bed_temp] = bed;
+        start_values = begin.placeholder_values();
+    }
     start_values.insert("initial_extruder".to_owned(), initial.to_string());
     check_round_bed(toolpaths, settings)?;
     let preset = Preset::new(settings, toolpaths, initial)?;
@@ -3685,7 +3791,7 @@ fn write_parts(
             tools.sort_unstable();
             tools.dedup();
         }
-        start = with_temperatures(start, settings, (preset.nozzles() > 1, &tools));
+        start = with_temperatures(start, &begin, (preset.nozzles() > 1, &tools));
     }
     // The height of the top layer, for end G-code that moves clear of it.
     let mut end_values = values.clone();
@@ -3744,14 +3850,9 @@ fn write_parts(
         "G21\nG90\nM83\n"
     });
 
-    if settings.pressure_advance > 0.0 {
-        let value = settings.pressure_advance;
-        let _ = match (settings.flavor, settings.dialect) {
-            (Flavor::Klipper, _) => writeln!(w.out, "SET_PRESSURE_ADVANCE ADVANCE={value}"),
-            (_, Dialect::RepRapFirmware) => writeln!(w.out, "M572 D0 S{value}"),
-            (_, Dialect::Repetier) => writeln!(w.out, "M233 X{value} Y{value}"),
-            (Flavor::Marlin, _) => writeln!(w.out, "M900 K{value}"),
-        };
+    let advance = settings.for_filament(initial).pressure_advance;
+    if advance > 0.0 {
+        w.out.push_str(&pressure_advance(settings, advance));
     }
 
     if settings.label_objects {
@@ -3794,8 +3895,12 @@ fn write_parts(
         preset,
         initial,
         start_selects,
+        bed,
     };
-    let mut carry = Carry::default();
+    let mut carry = Carry {
+        nozzle: begin.nozzle_temp_first_layer,
+        ..Carry::default()
+    };
     // Layers are counted within their object: a layer no higher than the
     // one before starts the next object of a sequential print, which gets
     // the speed and fan of a first layer again.
@@ -4090,6 +4195,36 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
     use super::*;
     use slicer_core::Mesh;
+
+    #[test]
+    fn each_filament_has_its_own_pressure_advance_and_retraction() {
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "2").unwrap();
+        settings.set("retraction_length", "0.8").unwrap();
+        settings
+            .set("filament_pressure_advance", "0,0.025")
+            .unwrap();
+        settings
+            .set("filament_retraction_length", "0.8,0.5")
+            .unwrap();
+        assert_eq!(settings.for_filament(0).pressure_advance, 0.0);
+        assert_eq!(settings.for_filament(1).pressure_advance, 0.025);
+        assert_eq!(settings.for_filament(1).retraction_length, 0.5);
+        assert_eq!(pressure_advance(&settings, 0.025), "M900 K0.025\n");
+    }
+
+    #[test]
+    fn each_filament_cools_as_its_own_lists_say() {
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "2").unwrap();
+        settings.set("filament_fan_speed", "40,100").unwrap();
+        settings.set("filament_fan_off_layers", "3,1").unwrap();
+        let second = settings.for_filament(1);
+        assert_eq!(second.fan_speed, 100.0);
+        assert_eq!(second.fan_off_layers, 1);
+        assert_eq!(layer_fan(&second, 2, 100.0), 100.0);
+        assert_eq!(layer_fan(&settings.for_filament(0), 2, 100.0), 0.0);
+    }
 
     #[test]
     fn a_sink_gets_the_same_gcode_and_a_preview_the_same_map() {
@@ -8254,5 +8389,28 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
             }
         }
         assert!(interface > 20 && support > 100, "{interface} {support}");
+    }
+
+    #[test]
+    fn filaments_print_at_their_own_temperatures() {
+        let mut settings = Settings::default();
+        settings.set("extruder_count", "2").unwrap();
+        let plain = slice(&two_cubes(), &settings).gcode;
+        // Lists that say what the single values say change no move.
+        settings.set("filament_nozzle_temp", "210,230").unwrap();
+        settings
+            .set("filament_nozzle_temp_first_layer", "215,235")
+            .unwrap();
+        settings
+            .set("filament_bed_temp_first_layer", "60,80")
+            .unwrap();
+        let gcode = slice(&two_cubes(), &settings).gcode;
+        // The bed for the warmer filament, the nozzle for the first one.
+        assert!(gcode.contains("M190 S80\n"), "{gcode}");
+        assert!(gcode.contains("M109 S215\n"), "{gcode}");
+        // Heated after the change, before printing.
+        let change = gcode.find("\nT1\n").unwrap();
+        assert!(gcode[change..].contains("M109 S235\n"), "{gcode}");
+        assert!(!plain.contains("M109 S235\n"));
     }
 }
