@@ -257,6 +257,7 @@ Errors go to stderr with exit code 1. With `--json`, errors and warnings are obj
 | `mesh.patch_crosses_mesh` (warning) | Patches over holes were not used because they would cut through other triangles of their part of the mesh; the holes were closed another way or left open (see [Mesh repair](#mesh-repair)). Context: `patches` not used, `holes` left open for that reason |
 | `slicing.open_contours` (warning) | Some layers have contours that do not close and were dropped |
 | `slicing.unsupported_overhangs` (warning) | Some layers reach more than one line width beyond the layer below (overhangs or bridges) and supports are switched off |
+| `slicing.skirt_off_bed` (warning) | One or more skirt loops would leave the bed (or a round bed) and are not printed; the inner loops that fit stay |
 | `slicing.multiple_extruders` (warning) | Objects of the model ask for different extruders while `extruder_count` is 1; everything is printed with the lowest one |
 | `slicing.missing_extruder` (warning) | Objects ask for an extruder beyond `extruder_count`; they are printed with extruder 1 |
 | `slicing.missing_support_extruder` (warning) | `support_extruder` or `support_interface_extruder` names an extruder beyond `extruder_count`; supports or interface print as if it were 0 |
