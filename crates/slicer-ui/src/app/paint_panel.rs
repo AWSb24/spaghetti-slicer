@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Rect, Sense, Vec2};
 use slicer_core::SeamPaint;
 use slicer_ui::filaments;
 use slicer_ui::i18n::tr;
-use slicer_ui::paint::{Brush, colour_locked};
+use slicer_ui::paint::{Brush, Tool, colour_locked};
 
 /// What the paint tool writes and how wide its brush is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,6 +12,14 @@ pub(super) struct PaintState {
     pub brush: Brush,
     /// In millimetres on the bed.
     pub radius: f64,
+    /// How the stroke picks its triangles.
+    pub tool: Tool,
+    /// For the fill tool: the largest angle in degrees between neighbouring triangles it crosses; 180 has no limit.
+    pub fill_angle: f64,
+    /// For the fill tool: only cross triangles that have the state of the first one.
+    pub fill_same: bool,
+    /// For the height tool: how thick the band is, in mm.
+    pub band: f64,
 }
 
 impl Default for PaintState {
@@ -19,6 +27,10 @@ impl Default for PaintState {
         Self {
             brush: Brush::Support(SeamPaint::Enforce),
             radius: 2.0,
+            tool: Tool::Brush,
+            fill_angle: 30.0,
+            fill_same: false,
+            band: 2.0,
         }
     }
 }
@@ -112,11 +124,50 @@ impl super::App {
                             }
                         }
                     }
-                    ui.add(
-                        egui::Slider::new(&mut state.radius, 0.0..=20.0)
-                            .text(tr("Brush radius (mm)")),
-                    );
-                    ui.weak(tr("Drag on a model to paint. Press Esc to stop."));
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(state.tool == Tool::Brush, tr("Brush")).clicked() {
+                            state.tool = Tool::Brush;
+                        }
+                        if ui.selectable_label(state.tool == Tool::Fill, tr("Fill")).clicked() {
+                            state.tool = Tool::Fill;
+                        }
+                        if ui
+                            .selectable_label(state.tool == Tool::Height, tr("Height range"))
+                            .clicked()
+                        {
+                            state.tool = Tool::Height;
+                        }
+                    });
+                    match state.tool {
+                        Tool::Brush => {
+                            ui.add(
+                                egui::Slider::new(&mut state.radius, 0.0..=20.0)
+                                    .text(tr("Brush radius (mm)")),
+                            );
+                        }
+                        Tool::Fill => {
+                            ui.add(
+                                egui::Slider::new(&mut state.fill_angle, 1.0..=180.0)
+                                    .text(tr("Angle limit (°)")),
+                            );
+                            ui.checkbox(&mut state.fill_same, tr("Only through the same state"));
+                        }
+                        Tool::Height => {
+                            ui.add(
+                                egui::Slider::new(&mut state.band, 0.2..=50.0)
+                                    .text(tr("Band height (mm)")),
+                            );
+                        }
+                    }
+                    ui.weak(match state.tool {
+                        Tool::Brush => tr("Drag on a model to paint. Press Esc to stop."),
+                        Tool::Fill => {
+                            tr("Click on a model to fill the surface around the click. Press Esc to stop.")
+                        }
+                        Tool::Height => {
+                            tr("Click on a model to paint a band at that height. Press Esc to stop.")
+                        }
+                    });
                 });
             });
         self.paint = Some(state);

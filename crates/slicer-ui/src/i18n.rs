@@ -114,6 +114,18 @@ fn german(text: &str) -> Option<&'static str> {
         "Bridging" => "Brücken",
         "Brim" => "Rand",
         "Brush radius (mm)" => "Pinselradius (mm)",
+        "Brush" => "Pinsel",
+        "Fill" => "Füllen",
+        "Height range" => "Höhenbereich",
+        "Angle limit (°)" => "Winkelgrenze (°)",
+        "Only through the same state" => "Nur durch gleichen Zustand",
+        "Band height (mm)" => "Bandhöhe (mm)",
+        "Click on a model to fill the surface around the click. Press Esc to stop." => {
+            "Auf ein Modell klicken, um die Fläche um den Klick zu füllen. Esc beendet."
+        }
+        "Click on a model to paint a band at that height. Press Esc to stop." => {
+            "Auf ein Modell klicken, um ein Band in dieser Höhe zu malen. Esc beendet."
+        }
         "Cancel" => "Abbrechen",
         "Cancelling" => "Wird abgebrochen",
         "Changed since this slice" => "Seit diesem Slice geändert",
@@ -200,7 +212,6 @@ fn german(text: &str) -> Option<&'static str> {
         "Has settings of its own" => "Hat eigene Einstellungen",
         "Height" => "Höhe",
         "Height above the bed in mm" => "Höhe über dem Bett in mm",
-        "Height range" => "Höhenbereich",
         "Height ranges" => "Höhenbereiche",
         "Hide" => "Verbergen",
         "Holes in both cut faces and a pin for each pair, placed in front of the model" => {
