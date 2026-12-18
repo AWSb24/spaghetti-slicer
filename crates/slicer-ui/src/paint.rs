@@ -8,7 +8,7 @@ use crate::camera::Mat4;
 use crate::plate::{Item, Plate};
 use crate::refine;
 use crate::scene::Triangles;
-use crate::{brush_cursor, fill};
+use crate::{brush_cursor, circle, fill};
 
 /// Colour of triangles that enforce a seam or support.
 const ENFORCE: [u8; 3] = [0x2e, 0x86, 0xde];
@@ -41,6 +41,10 @@ pub enum Tool {
     Fill,
     /// A horizontal band of the model, centred on the touched height.
     Height,
+    /// The connected surface within the brush radius of the touched point
+    /// that does not turn away from the touched triangle by more than 80°
+    /// (Orca's "Circle"); whole triangles, no splitting.
+    Circle,
 }
 
 /// The point in model coordinates that `matrix` (rotation, uniform scale
@@ -262,6 +266,13 @@ pub fn stroke(
             let state = |i: usize| state_of(mesh, i, brush);
             let same: Option<&dyn Fn(usize) -> u64> = pick.fill_same.then_some(&state);
             fill::fill_region(mesh, hit, pick.fill_angle, same)
+        }
+        Tool::Circle => {
+            let reach = circle::circle_region(mesh, hit, point, pick.radius / scale, 80.0);
+            if !reach.iter().any(|&i| differs(mesh, i, brush)) {
+                return false;
+            }
+            reach
         }
         Tool::Height => {
             let [low, high] = brush_cursor::band_limits(point[2], pick.band / scale);
@@ -544,6 +555,32 @@ mod tests {
         assert_eq!(item.model.mesh.extruder(first + 2), 1);
         let mirrored = item.model.mirrored(0, 0.0);
         assert_eq!(enforced(&mirrored.mesh), painted);
+    }
+
+    #[test]
+    fn the_circle_stays_on_the_surface_it_stands_on() {
+        let mut plate = Plate::default();
+        plate.items.push(item());
+        let mesh = &plate.items[0].model.mesh;
+        let top = at_height(mesh, 10.0)[0];
+        // A huge radius still does not turn the corner of the cube.
+        let pick = Pick {
+            tool: Tool::Circle,
+            ..Pick::sphere(1000.0)
+        };
+        assert!(stroke(
+            &mut plate,
+            0,
+            top,
+            [0.0, 0.0, 10.0],
+            pick,
+            Brush::Colour(1)
+        ));
+        let mesh = &plate.items[0].model.mesh;
+        let painted: Vec<usize> = (0..mesh.triangles.len())
+            .filter(|&i| mesh.extruder(i) == 1)
+            .collect();
+        assert_eq!(painted, at_height(mesh, 10.0));
     }
 
     #[test]

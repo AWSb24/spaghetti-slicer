@@ -116,6 +116,10 @@ fn german(text: &str) -> Option<&'static str> {
         "Brush radius (mm)" => "Pinselradius (mm)",
         "Brush" => "Pinsel",
         "Fill" => "Füllen",
+        "Circle" => "Kreis",
+        "Drag on a model to paint the surface within the radius. Press Esc to stop." => {
+            "Auf dem Modell ziehen, um die Fläche im Radius zu bemalen. Esc beendet."
+        }
         "Height range" => "Höhenbereich",
         "Angle limit (°)" => "Winkelgrenze (°)",
         "Only through the same state" => "Nur durch gleichen Zustand",

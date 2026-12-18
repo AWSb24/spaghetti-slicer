@@ -3936,7 +3936,13 @@ impl App {
                 .map(|paint| (paint.brush, self.filament_colours())),
             brush_ring: self
                 .paint
-                .filter(|p| self.tab == Tab::Plate && p.tool == slicer_ui::paint::Tool::Brush)
+                .filter(|p| {
+                    self.tab == Tab::Plate
+                        && matches!(
+                            p.tool,
+                            slicer_ui::paint::Tool::Brush | slicer_ui::paint::Tool::Circle
+                        )
+                })
                 .map(|p| p.radius),
         };
         let tower = scene.tower;

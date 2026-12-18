@@ -128,6 +128,9 @@ impl super::App {
                         if ui.selectable_label(state.tool == Tool::Brush, tr("Brush")).clicked() {
                             state.tool = Tool::Brush;
                         }
+                        if ui.selectable_label(state.tool == Tool::Circle, tr("Circle")).clicked() {
+                            state.tool = Tool::Circle;
+                        }
                         if ui.selectable_label(state.tool == Tool::Fill, tr("Fill")).clicked() {
                             state.tool = Tool::Fill;
                         }
@@ -139,7 +142,7 @@ impl super::App {
                         }
                     });
                     match state.tool {
-                        Tool::Brush => {
+                        Tool::Brush | Tool::Circle => {
                             ui.add(
                                 egui::Slider::new(&mut state.radius, 0.0..=20.0)
                                     .text(tr("Brush radius (mm)")),
@@ -161,6 +164,9 @@ impl super::App {
                     }
                     ui.weak(match state.tool {
                         Tool::Brush => tr("Drag on a model to paint. Press Esc to stop."),
+                        Tool::Circle => {
+                            tr("Drag on a model to paint the surface within the radius. Press Esc to stop.")
+                        }
                         Tool::Fill => {
                             tr("Click on a model to fill the surface around the click. Press Esc to stop.")
                         }
