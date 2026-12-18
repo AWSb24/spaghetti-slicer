@@ -680,6 +680,8 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Flag,
     ),
     ("ooze_prevention", "ooze_prevention", Kind::Flag),
+    ("flush_into_infill", "flush_into_infill", Kind::Flag),
+    ("flush_into_objects", "flush_into_objects", Kind::Flag),
     (
         "standby_temperature_delta",
         "standby_temperature_delta",
@@ -1449,9 +1451,14 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
         };
         let Some((_, ours, kind)) = mapping else {
             if text(value).is_some() {
-                import
-                    .skipped
-                    .push((key.clone(), "no matching setting".into()));
+                // Bambu Studio writes it for every object, so the reason
+                // is worth more than the bare "no matching setting".
+                let reason = if key == "flush_into_support" {
+                    "not taken over: flushing into support is untested on a printer"
+                } else {
+                    "no matching setting"
+                };
+                import.skipped.push((key.clone(), reason.into()));
             }
             continue;
         };
@@ -1965,6 +1972,8 @@ mod tests {
     #[test]
     fn region_and_ooze_keys_come_from_projects() {
         let project = r#"{
+            "flush_into_infill": "1",
+            "flush_into_objects": "1",
             "single_extruder_multi_material": "0",
             "ooze_prevention": "1",
             "standby_temperature_delta": "-40",
@@ -1975,6 +1984,7 @@ mod tests {
         let import = import_orca(project, &mut settings).unwrap();
         assert!(import.skipped.is_empty(), "{:?}", import.skipped);
         assert!(!settings.single_extruder_multi_material);
+        assert!(settings.flush_into_infill && settings.flush_into_objects);
         assert!(settings.ooze_prevention);
         assert_eq!(settings.standby_temperature_delta, -40.0);
         assert_eq!(settings.mmu_segmented_region_max_width, 1.2);
