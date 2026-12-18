@@ -95,6 +95,9 @@ pub struct Scene<'a> {
     /// Paint with the pointer instead of moving models: the kind of brush,
     /// for showing what is painted, and the filament colours.
     pub paint: Option<(Brush, Vec<[u8; 3]>)>,
+    /// Radius in millimetres of the ring that shows the brush on the surface
+    /// under the pointer; `None` shows none.
+    pub brush_ring: Option<f64>,
 }
 
 /// What the paint overlays on the GPU show: the models, the kind of brush
@@ -409,6 +412,50 @@ impl View3d {
                 rect.center().y - n[1] * rect.height() / 2.0,
             ))
         };
+        // The brush on the surface under the pointer, as a ring on the
+        // screen. Finding the surface looks at every triangle, so big models
+        // go without.
+        let brush_ring: Option<Vec<Pos2>> = scene.brush_ring.and_then(|radius| {
+            let pos = response.hover_pos()?;
+            if scene
+                .models
+                .iter()
+                .any(|m| m.0.mesh.triangles.len() > RING_TRIANGLES)
+            {
+                return None;
+            }
+            let (index, point, triangle) = hit(camera, pos)?;
+            let (model, ..) = scene.models.get(index)?;
+            let corners = model.mesh.triangles.get(triangle)?;
+            let world: Vec<[f64; 3]> = corners
+                .iter()
+                .map(|&v| {
+                    let p = model.mesh.vertices.get(v as usize)?.map(|c| c as f32);
+                    transform_point(&matrices[index], p).map(|q| q.map(f64::from))
+                })
+                .collect::<Option<_>>()?;
+            let [a, b, c] = world[..] else {
+                return None;
+            };
+            let (u, v) = (
+                [0, 1, 2].map(|i| b[i] - a[i]),
+                [0, 1, 2].map(|i| c[i] - a[i]),
+            );
+            let normal = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let ring = slicer_ui::brush_cursor::ring_points(
+                point.map(f64::from),
+                normal,
+                radius,
+                48,
+                0.05,
+            );
+            let screen: Vec<Pos2> = ring.iter().filter_map(|&p| project(p)).collect();
+            (!ring.is_empty() && screen.len() == ring.len()).then_some(screen)
+        });
         let handles = scene
             .models
             .iter()
@@ -852,6 +899,12 @@ impl View3d {
             if on_any {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
+        }
+        if let Some(ring) = brush_ring {
+            painter.add(egui::Shape::closed_line(
+                ring,
+                Stroke::new(1.5, Color32::WHITE),
+            ));
         }
         if let Some(points) = &scene.measure {
             let mark = Color32::from_rgb(255, 200, 60);
@@ -1517,6 +1570,9 @@ impl Gpu {
         Ok(())
     }
 }
+
+/// The most triangles of a model for which the brush ring follows the pointer.
+const RING_TRIANGLES: usize = 400_000;
 
 /// What [`View3d`] remembers of the bed it sent: size, round, tower and the
 /// outline of the tower's wall.

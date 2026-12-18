@@ -8,6 +8,7 @@ use crate::camera::Mat4;
 use crate::plate::{Item, Plate};
 use crate::refine;
 use crate::scene::Triangles;
+use crate::{brush_cursor, circle, fill};
 
 /// Colour of triangles that enforce a seam or support.
 const ENFORCE: [u8; 3] = [0x2e, 0x86, 0xde];
@@ -27,6 +28,23 @@ pub enum Brush {
     Support(SupportPaint),
     /// Gives triangles to an extruder, counted from 0.
     Colour(u32),
+}
+
+/// How a stroke picks the triangles it paints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tool {
+    /// A sphere of the brush radius around the touched point.
+    #[default]
+    Brush,
+    /// The surface around the touched triangle, as far as it bends less than
+    /// an angle between neighbours (the bucket of Orca's "Smart fill").
+    Fill,
+    /// A horizontal band of the model, centred on the touched height.
+    Height,
+    /// The connected surface within the brush radius of the touched point
+    /// that does not turn away from the touched triangle by more than 80°
+    /// (Orca's "Circle"); whole triangles, no splitting.
+    Circle,
 }
 
 /// The point in model coordinates that `matrix` (rotation, uniform scale
@@ -113,17 +131,10 @@ pub fn paint(item: &mut Item, triangles: &[usize], brush: Brush) -> bool {
 /// The shortest edge in mm on the bed that the rim of a brush splits.
 const FINEST_EDGE: f64 = 0.2;
 
-/// Splits the triangles at the rim of the brush, in the mesh of `item` and in
-/// those of its parts, so that the stroke is finer than the model's
-/// triangles (see [`refine::refine`]).
-fn refine_rim(
-    item: &mut Item,
-    normal: [f64; 3],
-    point: [f64; 3],
-    radius: f64,
-    resolution: f64,
-    brush: Brush,
-) {
+/// Splits the model of `item` as `split` does on its mesh, and the parts the
+/// same way, so that a stroke is finer than the model's triangles (see
+/// [`refine::refine`]).
+fn refine_item(item: &mut Item, split: impl FnOnce(&mut Mesh) -> Vec<Vec<u8>>) {
     let listed: usize = item
         .parts
         .iter()
@@ -133,14 +144,7 @@ fn refine_rim(
     if !item.parts.is_empty() && listed != item.model.mesh.triangles.len() {
         return;
     }
-    let passes = refine::refine(
-        &mut Arc::make_mut(&mut item.model).mesh,
-        normal,
-        point,
-        radius,
-        resolution,
-        &|mesh, index| differs(mesh, index, brush),
-    );
+    let passes = split(&mut Arc::make_mut(&mut item.model).mesh);
     for masks in passes {
         let mut offset = 0;
         for part in &mut item.parts {
@@ -173,17 +177,56 @@ fn within_brush(mesh: &Mesh, normal_hit: [f64; 3], point: [f64; 3], radius: f64)
         .collect()
 }
 
-/// One step of a brush stroke on model `index` of the plate: the brush of
-/// `radius` mm on the bed touches triangle `hit` at `point` (model
-/// coordinates). Triangles at the rim of the brush are split first; a radius
-/// of 0 paints the triangle `hit` as it is. Returns whether anything changed;
-/// the plate then counts as changed.
+/// What a stroke picks and how far it reaches: the tool, and its settings in
+/// mm on the bed (or degrees for the fill).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pick {
+    /// How the stroke picks its triangles.
+    pub tool: Tool,
+    /// Radius of the brush.
+    pub radius: f64,
+    /// Largest angle between neighbours the fill crosses, in degrees.
+    pub fill_angle: f64,
+    /// The fill only crosses triangles that have the state of the first one.
+    pub fill_same: bool,
+    /// Thickness of the band of the height tool.
+    pub band: f64,
+}
+
+impl Pick {
+    /// The brush with `radius` mm.
+    pub fn sphere(radius: f64) -> Self {
+        Self {
+            tool: Tool::Brush,
+            radius,
+            fill_angle: 30.0,
+            fill_same: false,
+            band: 2.0,
+        }
+    }
+}
+
+/// What `brush` has written on triangle `index`, as a number to compare.
+fn state_of(mesh: &Mesh, index: usize, brush: Brush) -> u64 {
+    match brush {
+        Brush::Seam(_) => mesh.seam(index) as u64,
+        Brush::Support(_) => mesh.support(index) as u64,
+        Brush::Colour(_) => u64::from(mesh.extruder(index)),
+    }
+}
+
+/// One step of a stroke on model `index` of the plate: the pointer touches
+/// triangle `hit` at `point` (model coordinates). `pick` says which triangles
+/// it paints: the brush splits the triangles at its rim first (a radius of 0
+/// paints the triangle `hit` as it is), the fill takes the surface around
+/// `hit`, the height tool a band of the whole model, split at its edges.
+/// Returns whether anything changed; the plate then counts as changed.
 pub fn stroke(
     plate: &mut Plate,
     index: usize,
     hit: usize,
     point: [f64; 3],
-    radius: f64,
+    pick: Pick,
     brush: Brush,
 ) -> bool {
     let Some(item) = plate.items.get_mut(index) else {
@@ -193,21 +236,72 @@ pub fn stroke(
         return false;
     }
     let scale = item.placement.scale.max(1e-6);
-    let radius = radius / scale;
     let mesh = &item.model.mesh;
-    let reach = brush_triangles(mesh, hit, point, radius);
-    // Splitting is only worth it where the stroke changes something.
-    if !reach.iter().any(|&i| differs(mesh, i, brush)) {
-        return false;
-    }
-    let triangles = match corners(mesh, hit) {
-        Some(touched) if radius > 0.0 => {
-            let toward = normal(touched);
-            let resolution = (radius / 4.0).max(FINEST_EDGE / scale);
-            refine_rim(item, toward, point, radius, resolution, brush);
-            within_brush(&item.model.mesh, toward, point, radius)
+    let triangles = match pick.tool {
+        Tool::Brush => {
+            let radius = pick.radius / scale;
+            let reach = brush_triangles(mesh, hit, point, radius);
+            // Splitting is only worth it where the stroke changes something.
+            if !reach.iter().any(|&i| differs(mesh, i, brush)) {
+                return false;
+            }
+            match corners(mesh, hit) {
+                Some(touched) if radius > 0.0 => {
+                    let toward = normal(touched);
+                    let resolution = (radius / 4.0).max(FINEST_EDGE / scale);
+                    refine_item(item, |mesh| {
+                        refine::refine(mesh, toward, point, radius, resolution, &|mesh, i| {
+                            differs(mesh, i, brush)
+                        })
+                    });
+                    within_brush(&item.model.mesh, toward, point, radius)
+                }
+                _ => reach,
+            }
         }
-        _ => reach,
+        Tool::Fill => {
+            if hit >= mesh.triangles.len() || !differs(mesh, hit, brush) {
+                return false;
+            }
+            let state = |i: usize| state_of(mesh, i, brush);
+            let same: Option<&dyn Fn(usize) -> u64> = pick.fill_same.then_some(&state);
+            fill::fill_region(mesh, hit, pick.fill_angle, same)
+        }
+        Tool::Circle => {
+            let reach = circle::circle_region(mesh, hit, point, pick.radius / scale, 80.0);
+            if !reach.iter().any(|&i| differs(mesh, i, brush)) {
+                return false;
+            }
+            reach
+        }
+        Tool::Height => {
+            let [low, high] = brush_cursor::band_limits(point[2], pick.band / scale);
+            let in_band = |mesh: &Mesh, i: usize| {
+                corners(mesh, i).is_some_and(|c| {
+                    let z = (c[0][2] + c[1][2] + c[2][2]) / 3.0;
+                    (low..=high).contains(&z)
+                })
+            };
+            if !(0..mesh.triangles.len()).any(|i| in_band(mesh, i) && differs(mesh, i, brush)) {
+                return false;
+            }
+            let resolution = (pick.band / scale / 4.0).max(FINEST_EDGE / scale);
+            refine_item(item, |mesh| {
+                refine::refine_where(mesh, resolution, &|mesh, i| {
+                    differs(mesh, i, brush)
+                        && corners(mesh, i).is_some_and(|c| {
+                            let (lo, hi) = (0..3).fold((f64::MAX, f64::MIN), |(lo, hi), k| {
+                                (lo.min(c[k][2]), hi.max(c[k][2]))
+                            });
+                            [low, high].iter().any(|&edge| lo < edge && edge < hi)
+                        })
+                })
+            });
+            let mesh = &item.model.mesh;
+            (0..mesh.triangles.len())
+                .filter(|&i| in_band(mesh, i))
+                .collect()
+        }
     };
     let changed = paint(item, &triangles, brush);
     if changed {
@@ -464,6 +558,106 @@ mod tests {
     }
 
     #[test]
+    fn the_circle_stays_on_the_surface_it_stands_on() {
+        let mut plate = Plate::default();
+        plate.items.push(item());
+        let mesh = &plate.items[0].model.mesh;
+        let top = at_height(mesh, 10.0)[0];
+        // A huge radius still does not turn the corner of the cube.
+        let pick = Pick {
+            tool: Tool::Circle,
+            ..Pick::sphere(1000.0)
+        };
+        assert!(stroke(
+            &mut plate,
+            0,
+            top,
+            [0.0, 0.0, 10.0],
+            pick,
+            Brush::Colour(1)
+        ));
+        let mesh = &plate.items[0].model.mesh;
+        let painted: Vec<usize> = (0..mesh.triangles.len())
+            .filter(|&i| mesh.extruder(i) == 1)
+            .collect();
+        assert_eq!(painted, at_height(mesh, 10.0));
+    }
+
+    #[test]
+    fn the_fill_takes_the_surface_it_stands_on() {
+        let mut plate = Plate::default();
+        plate.items.push(item());
+        let mesh = &plate.items[0].model.mesh;
+        let top = at_height(mesh, 10.0)[0];
+        let point = [0.0, 0.0, 10.0];
+        let pick = Pick {
+            tool: Tool::Fill,
+            fill_angle: 30.0,
+            ..Pick::sphere(2.0)
+        };
+        assert!(stroke(&mut plate, 0, top, point, pick, Brush::Colour(1)));
+        let mesh = &plate.items[0].model.mesh;
+        // The whole top face and nothing else, as it was not split.
+        let painted: Vec<usize> = (0..mesh.triangles.len())
+            .filter(|&i| mesh.extruder(i) == 1)
+            .collect();
+        assert_eq!(painted, at_height(mesh, 10.0));
+        // Filling again changes nothing.
+        assert!(!stroke(&mut plate, 0, top, point, pick, Brush::Colour(1)));
+        // No limit on the angle takes the whole cube.
+        let mut all = Plate::default();
+        all.items.push(item());
+        let none = Pick {
+            fill_angle: 180.0,
+            ..pick
+        };
+        assert!(stroke(&mut all, 0, top, point, none, Brush::Colour(1)));
+        let mesh = &all.items[0].model.mesh;
+        assert!((0..mesh.triangles.len()).all(|i| mesh.extruder(i) == 1));
+    }
+
+    #[test]
+    fn the_height_tool_paints_a_band_of_the_model() {
+        let mut plate = Plate::default();
+        plate.items.push(item());
+        let mesh = &plate.items[0].model.mesh;
+        let side = (0..mesh.triangles.len())
+            .find(|&i| corners(mesh, i).is_some_and(|c| c.iter().all(|p| p[0] > 4.9)))
+            .unwrap();
+        let pick = Pick {
+            tool: Tool::Height,
+            band: 2.0,
+            ..Pick::sphere(2.0)
+        };
+        assert!(stroke(
+            &mut plate,
+            0,
+            side,
+            [5.0, 0.0, 4.0],
+            pick,
+            Brush::Colour(1)
+        ));
+        let mesh = &plate.items[0].model.mesh;
+        assert!(mesh.triangles.len() > 12);
+        let area = |index: usize| {
+            let [a, b, c] = corners(mesh, index).unwrap();
+            let n = cross(sub(b, a), sub(c, a));
+            dot(n, n).sqrt() / 2.0
+        };
+        let painted: Vec<usize> = (0..mesh.triangles.len())
+            .filter(|&i| mesh.extruder(i) == 1)
+            .collect();
+        // Heights 3 to 5 on the four sides, 10 mm wide each.
+        let total: f64 = painted.iter().map(|&i| area(i)).sum();
+        assert!((total - 4.0 * 10.0 * 2.0).abs() < 2.0, "{total}");
+        for &i in &painted {
+            let c = corners(mesh, i).unwrap();
+            let z = (c[0][2] + c[1][2] + c[2][2]) / 3.0;
+            assert!((3.0 - 1e-9..=5.0 + 1e-9).contains(&z), "{z}");
+        }
+    }
+
+    #[test]
     fn a_stroke_colours_only_the_stroke() {
         let mut plate = Plate::default();
         let mut item = item();
@@ -472,7 +666,14 @@ mod tests {
         let mesh = &plate.items[0].model.mesh;
         let top = at_height(mesh, 10.0)[0];
         let point = [0.0, 0.0, 10.0];
-        assert!(stroke(&mut plate, 0, top, point, 2.0, Brush::Colour(1)));
+        assert!(stroke(
+            &mut plate,
+            0,
+            top,
+            point,
+            Pick::sphere(2.0),
+            Brush::Colour(1)
+        ));
         let item = &mut plate.items[0];
         let mesh = item.model.mesh.clone();
         let area = |index: usize| {
@@ -517,14 +718,14 @@ mod tests {
         // 8 mm on the bed are 4 mm of the model: from a corner of the top
         // only the triangles at that corner are in reach.
         let point = [-5.0, -5.0, 10.0];
-        assert!(stroke(&mut plate, 0, top, point, 8.0, brush));
+        assert!(stroke(&mut plate, 0, top, point, Pick::sphere(8.0), brush));
         assert_eq!(plate.serial, 1);
         let painted = (0..12)
             .filter(|&i| plate.items[0].model.mesh.seam(i) == SeamPaint::Enforce)
             .count();
         assert!((1..12).contains(&painted), "{painted}");
-        assert!(!stroke(&mut plate, 0, top, point, 8.0, brush));
-        assert!(!stroke(&mut plate, 5, top, point, 8.0, brush));
+        assert!(!stroke(&mut plate, 0, top, point, Pick::sphere(8.0), brush));
+        assert!(!stroke(&mut plate, 5, top, point, Pick::sphere(8.0), brush));
         assert_eq!(plate.serial, 1);
     }
 
@@ -540,7 +741,7 @@ mod tests {
             Brush::Support(SeamPaint::Enforce),
             Brush::Colour(1),
         ] {
-            assert!(stroke(&mut plate, 0, top, point, 0.0, brush));
+            assert!(stroke(&mut plate, 0, top, point, Pick::sphere(0.0), brush));
         }
         let painted = enforced(&plate.items[0].model.mesh);
         assert!(painted.contains(&top), "{painted:?}");
@@ -589,7 +790,14 @@ mod tests {
         let top = at_height(mesh, 20.0)[0];
         let [a, b, c] = corners(mesh, top).unwrap();
         let point = [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0);
-        assert!(stroke(&mut plate, 0, top, point, 3.0, Brush::Colour(1)));
+        assert!(stroke(
+            &mut plate,
+            0,
+            top,
+            point,
+            Pick::sphere(3.0),
+            Brush::Colour(1)
+        ));
 
         let mesh = plate.items[0].model.mesh.clone();
         assert!(mesh.triangles.len() > before);

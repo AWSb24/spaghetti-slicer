@@ -145,9 +145,34 @@ pub(crate) fn refine(
     resolution: f64,
     needs: &dyn Fn(&Mesh, usize) -> bool,
 ) -> Vec<Vec<u8>> {
+    if radius <= 0.0 {
+        return Vec::new();
+    }
+    refine_where(mesh, resolution, &|mesh, i| {
+        if !needs(mesh, i) {
+            return false;
+        }
+        let tri = mesh.triangles[i];
+        if dot(face_normal(mesh, tri), normal) <= 0.0 {
+            return false;
+        }
+        let p = tri.map(|v| mesh.vertices[v as usize]);
+        // The rim runs through the triangle: it reaches into the brush and
+        // some corner lies outside of it.
+        distance_to_triangle(point, p) <= radius && p.iter().any(|&c| dist(point, c) > radius)
+    })
+}
+
+/// Splits the triangles for which `rim(mesh, i)` holds until their longest edge
+/// is at most `resolution`; see [`refine`] for the result.
+pub(crate) fn refine_where(
+    mesh: &mut Mesh,
+    resolution: f64,
+    rim: &dyn Fn(&Mesh, usize) -> bool,
+) -> Vec<Vec<u8>> {
     let mut passes: Vec<Vec<u8>> = Vec::new();
 
-    if radius <= 0.0 || resolution <= 0.0 {
+    if resolution <= 0.0 {
         return passes;
     }
 
@@ -156,36 +181,12 @@ pub(crate) fn refine(
             break;
         }
 
-        // 1. Seed: mark the longest edge of every triangle the brush touches
+        // 1. Seed: mark the longest edge of every triangle on the rim
         //    that is still too coarse.
         let mut marked: HashSet<(u32, u32)> = HashSet::new();
 
         for i in 0..mesh.triangles.len() {
-            if !needs(mesh, i) {
-                continue;
-            }
-            let tri = mesh.triangles[i];
-            let n = face_normal(mesh, tri);
-            if dot(n, normal) <= 0.0 {
-                continue;
-            }
-            let p = [
-                mesh.vertices[tri[0] as usize],
-                mesh.vertices[tri[1] as usize],
-                mesh.vertices[tri[2] as usize],
-            ];
-            if distance_to_triangle(point, p) > radius {
-                continue;
-            }
-            // Some corner must be farther than radius from the point.
-            let mut any_far = false;
-            for corner in p {
-                if dist(point, corner) > radius {
-                    any_far = true;
-                    break;
-                }
-            }
-            if !any_far {
+            if !rim(mesh, i) {
                 continue;
             }
             let le = longest_edge(mesh, i);

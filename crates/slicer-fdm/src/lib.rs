@@ -8,6 +8,7 @@ mod flush;
 mod infill;
 mod lightning;
 pub mod load;
+mod locator;
 mod negatives;
 mod objects;
 mod painted;
@@ -56,6 +57,7 @@ use slicer_profiles::{
     SupportPattern, SupportStyle, TowerWall, WallGenerator, WallOrder,
 };
 
+use locator::Locator;
 use seam_paint::{NO_MARKS, SeamMarks};
 use tool_order::ToolOrder;
 
@@ -3171,7 +3173,7 @@ fn hanging_walls(
     below: &Shapes,
     grow: impl Fn(&Path) -> Option<f64>,
 ) -> Vec<usize> {
-    let mut grown: Vec<(f64, Shapes)> = Vec::new();
+    let mut grown: Vec<(f64, Locator)> = Vec::new();
     let mut out = Vec::new();
     for (index, path) in paths.iter().enumerate() {
         let wall = matches!(path.kind, PathKind::OuterWall | PathKind::InnerWall);
@@ -3181,7 +3183,7 @@ fn hanging_walls(
         let at = match grown.iter().position(|g| g.0 == by) {
             Some(at) => at,
             None => {
-                grown.push((by, polygon::offset(below, by)));
+                grown.push((by, Locator::new(&polygon::offset(below, by))));
                 grown.len() - 1
             }
         };
@@ -3192,7 +3194,7 @@ fn hanging_walls(
             let steps = (distance(a, b) / OVERHANG_STEP).ceil().max(1.0) as usize;
             (0..steps).any(|k| {
                 let f = k as f64 / steps as f64;
-                !point_inside(area, [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
+                !area.contains([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
             })
         });
         if hangs {
@@ -3221,19 +3223,28 @@ fn split_overhangs(
     overhangs: impl Fn(&Path) -> Overhangs,
 ) -> Option<Vec<Path>> {
     let hanging = polygon::difference(slice, below);
+    let hanging_empty = hanging.is_empty();
+    let hanging = Locator::new(&hanging);
     // Where the line middle lies far enough outside `below` that more than
     // each share of the line hangs.
     let bands = paths.iter().any(|p| overhangs(p).bands).then(|| {
-        OVERHANG_BANDS
-            .map(|share| polygon::difference(slice, &polygon::offset(below, (share - 0.5) * width)))
+        OVERHANG_BANDS.map(|share| {
+            let region = polygon::difference(slice, &polygon::offset(below, (share - 0.5) * width));
+            (region.is_empty(), Locator::new(&region))
+        })
     });
-    if hanging.is_empty() && bands.as_ref().is_none_or(|b| b[0].is_empty()) {
+    if hanging_empty && bands.as_ref().is_none_or(|b| b[0].0) {
         return None;
     }
     let free = paths
         .iter()
         .any(|p| overhangs(p).kinds == Some(true))
-        .then(|| polygon::difference(slice, &polygon::offset(below, 0.5 * width)));
+        .then(|| {
+            Locator::new(&polygon::difference(
+                slice,
+                &polygon::offset(below, 0.5 * width),
+            ))
+        });
     let mut out = Vec::with_capacity(paths.len());
     let mut changed = false;
     for path in paths {
@@ -3263,7 +3274,7 @@ fn split_overhangs(
                 pieces.push((
                     at(k as f64 / n as f64),
                     k == n,
-                    wanted.kinds.is_some() && point_inside(&hanging, middle),
+                    wanted.kinds.is_some() && hanging.contains(middle),
                 ));
             }
         }
@@ -3275,7 +3286,7 @@ fn split_overhangs(
         // hang free.
         let mut whole = vec![false; flags.len()];
         if let Some(free) = free.as_ref().filter(|_| wanted.kinds == Some(true)) {
-            whole = middles.iter().map(|&m| point_inside(free, m)).collect();
+            whole = middles.iter().map(|&m| free.contains(m)).collect();
             narrow(&mut whole, &flags, &lengths);
         }
         // The band of every piece: how many of the shares hang, each
@@ -3283,9 +3294,8 @@ fn split_overhangs(
         let mut band = vec![0u8; flags.len()];
         if let Some(regions) = bands.as_ref().filter(|_| wanted.bands) {
             let mut within = vec![true; flags.len()];
-            for region in regions {
-                let mut more: Vec<bool> =
-                    middles.iter().map(|&m| point_inside(region, m)).collect();
+            for (_, region) in regions {
+                let mut more: Vec<bool> = middles.iter().map(|&m| region.contains(m)).collect();
                 narrow(&mut more, &within, &lengths);
                 for (b, &m) in band.iter_mut().zip(&more) {
                     *b += u8::from(m);

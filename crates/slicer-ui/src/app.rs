@@ -3934,6 +3934,16 @@ impl App {
                 .paint
                 .filter(|_| self.tab == Tab::Plate)
                 .map(|paint| (paint.brush, self.filament_colours())),
+            brush_ring: self
+                .paint
+                .filter(|p| {
+                    self.tab == Tab::Plate
+                        && matches!(
+                            p.tool,
+                            slicer_ui::paint::Tool::Brush | slicer_ui::paint::Tool::Circle
+                        )
+                })
+                .map(|p| p.radius),
         };
         let tower = scene.tower;
         let (event, response) = self.view3d.show(ui, &scene);
@@ -3978,7 +3988,13 @@ impl App {
                         index,
                         triangle,
                         point,
-                        state.radius,
+                        slicer_ui::paint::Pick {
+                            tool: state.tool,
+                            radius: state.radius,
+                            fill_angle: state.fill_angle,
+                            fill_same: state.fill_same,
+                            band: state.band,
+                        },
                         state.brush,
                     );
                 }
