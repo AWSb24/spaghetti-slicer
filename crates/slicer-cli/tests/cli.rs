@@ -1266,6 +1266,11 @@ fn orca_project(object_settings: bool) -> Vec<u8> {
 
 /// [`orca_project`] with the right object on extruder `right` (from 1).
 fn orca_project_on(object_settings: bool, right: u32) -> Vec<u8> {
+    orca_project_with(object_settings, right, &[])
+}
+
+/// [`orca_project_on`] with more parts in the package.
+fn orca_project_with(object_settings: bool, right: u32, extra: &[(&str, &str)]) -> Vec<u8> {
     let cube = Mesh::cuboid(20.0, 20.0, 6.0);
     let vertices: String = cube
         .vertices
@@ -1303,12 +1308,13 @@ fn orca_project_on(object_settings: bool, right: u32) -> Vec<u8> {
     let settings = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><config><object id=\"1\"><metadata key=\"name\" value=\"Left\"/><metadata key=\"extruder\" value=\"1\"/></object><object id=\"2\"><metadata key=\"name\" value=\"Right\"/><metadata key=\"extruder\" value=\"{right}\"/>{own}</object><plate><metadata key=\"plater_id\" value=\"1\"/><model_instance><metadata key=\"object_id\" value=\"1\"/></model_instance><model_instance><metadata key=\"object_id\" value=\"2\"/></model_instance></plate></config>"
     );
-    slicer_formats::write_package(&[
-        ("3D/3dmodel.model", &model),
+    let mut parts = vec![
+        ("3D/3dmodel.model", model.as_str()),
         ("Metadata/project_settings.config", config),
-        ("Metadata/model_settings.config", &settings),
-    ])
-    .unwrap()
+        ("Metadata/model_settings.config", settings.as_str()),
+    ];
+    parts.extend_from_slice(extra);
+    slicer_formats::write_package(&parts).unwrap()
 }
 
 #[test]
@@ -1850,4 +1856,54 @@ fn the_second_plate_of_a_project_keeps_its_place_on_its_own_bed() {
             "plate {plate}: X {low} to {high}"
         );
     }
+}
+
+#[test]
+fn the_layer_heights_of_a_project_count_on_the_command_line() {
+    let dir = workdir("layer_profile");
+    let layers = |name: &str, extra: &[(&str, &str)]| -> u64 {
+        let project = dir.join(format!("{name}.3mf"));
+        fs::write(&project, orca_project_with(false, 1, extra)).unwrap();
+        let out = bin()
+            .arg("slice")
+            .arg(&project)
+            .arg("-o")
+            .arg(dir.join(format!("{name}.gcode")))
+            .args(["--project-settings", "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let report: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+        report["stats"]["layers"].as_u64().unwrap()
+    };
+    // The project's layers are 0.25 mm, 6 mm high: 24 of them.
+    let plain = layers("plain", &[]);
+    // Object 1 (the left cube) is to be cut in 0.1 mm layers, the right one
+    // keeps 0.25 mm; where the two merge by height there are more layers.
+    let profile = "object_id=1|0;0.1;6;0.1";
+    let profiled = layers(
+        "profiled",
+        &[("Metadata/layer_heights_profile.txt", profile)],
+    );
+    assert!(
+        profiled > plain + 20,
+        "{plain} layers, with the profile {profiled}"
+    );
+    // The same project without the project's settings ignores it.
+    let project = dir.join("profiled.3mf");
+    let out = bin()
+        .arg("slice")
+        .arg(&project)
+        .arg("-o")
+        .arg(dir.join("ignored.gcode"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+    let ignored = report["stats"]["layers"].as_u64().unwrap();
+    assert!(
+        ignored < profiled,
+        "{ignored} layers, with the profile {profiled}"
+    );
 }

@@ -564,12 +564,21 @@ pub fn model_objects(
     warnings: &mut Diagnostics,
 ) -> Result<Vec<ModelObject>, Diagnostic> {
     let name = model.name;
+    let with_project = stored.is_some();
     let stored = stored.filter(|stored| !stored.objects.is_empty());
     let is_3mf = slicer_formats::looks_like_3mf(model.bytes);
     let negative = is_3mf && slicer_formats::has_negative_parts(model.bytes);
     let coloured = is_3mf && slicer_formats::has_modifier_extruders(model.bytes);
+    // The variable layer heights of a project count with its settings, as
+    // its other settings of objects do.
+    let profiles = if is_3mf && with_project {
+        slicer_formats::read_layer_profiles(model.bytes).unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let profiled = !profiles.is_empty();
     let filaments = settings.filament_colours().unwrap_or_default();
-    if stored.is_some() || negative || coloured {
+    if stored.is_some() || negative || coloured || profiled {
         let mut found = Diagnostics::new();
         let objects = slicer_formats::parse_3mf_plate_parts_with_filaments(
             model.bytes,
@@ -596,6 +605,7 @@ pub fn model_objects(
         if negative
             || supported
             || coloured
+            || profiled
             || by_id.iter().any(|(_, (own, ranges, modifiers))| {
                 own.is_some() || !ranges.is_empty() || !modifiers.is_empty()
             })
@@ -644,13 +654,31 @@ pub fn model_objects(
                             slicer_formats::SupportPart::Enforcer => SupportVolume::enforcer(mesh),
                         })
                         .collect();
-                    let (own, ranges, stored) =
+                    let (own, mut ranges, stored) =
                         match by_id.iter().find(|(known, _)| *known == object.id) {
                             Some((_, (own, ranges, stored))) => {
                                 (own.clone(), ranges.clone(), stored.as_slice())
                             }
                             None => (None, Vec::new(), &[][..]),
                         };
+                    // The profile's ranges come first: the object's own
+                    // ranges override them where they overlap.
+                    if let (Some(points), Some((lo, hi))) =
+                        (profiles.get(&object.id), object.mesh.bounds())
+                    {
+                        let label = format!("object {}", object.id);
+                        if let Some(profile) = crate::project_layer_profile(
+                            points,
+                            hi[2] - lo[2],
+                            &label,
+                            settings,
+                            warnings,
+                        ) {
+                            let mut all = profile.ranges();
+                            all.append(&mut ranges);
+                            ranges = all;
+                        }
+                    }
                     // Every modifier with settings or an extruder gets its
                     // volume.
                     let extruders = object.modifier_extruders;

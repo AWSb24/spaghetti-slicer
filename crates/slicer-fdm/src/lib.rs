@@ -37,7 +37,7 @@ pub use objects::{
     object_settings, range_settings, scopes, setting_entries,
 };
 pub use plate::{ARRANGE_GAP, Placement, arrange, arrange_objects, footprint, top_view};
-pub use profile::{LayerProfile, MAX_PROFILE_POINTS};
+pub use profile::{LayerProfile, MAX_PROFILE_POINTS, fewer_points, project_layer_profile};
 pub use support_volumes::{MAX_SUPPORT_VOLUMES, SupportVolume, SupportVolumeKind};
 pub use tower_footprint::tower_footprint;
 pub mod progress;
