@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use slicer_core::{Diagnose, Diagnostic, Diagnostics, Mesh};
 use slicer_fdm::HeightRange;
+use slicer_fdm::load::plate_origin;
 use slicer_fdm::project as shared;
 use slicer_formats::{
     PlateInfo, SupportPart, parse_3mf_plate_parts, read_layer_profiles, read_object_names,
@@ -356,26 +357,6 @@ fn own_values(
             .with("plate", info.id),
         ),
     }
-}
-
-/// Where Bambu Studio puts the plate with `index` (from 0) of `count` plates
-/// in its grid, in millimetres: one bed plus a fifth of a gap per step.
-fn plate_origin(index: u32, count: u32, bed: [f64; 2]) -> [f64; 2] {
-    let count = count.max(1);
-    let root = (count as f64).sqrt();
-    let rounded = root.round();
-    let cols = if root > rounded {
-        rounded + 1.0
-    } else {
-        rounded
-    }
-    .max(1.0) as u32;
-    let col = index % cols;
-    let row = index / cols;
-    [
-        f64::from(col) * bed[0] * 1.2,
-        -f64::from(row) * bed[1] * 1.2,
-    ]
 }
 
 /// The variable layer heights a project stores for an object, as a profile
