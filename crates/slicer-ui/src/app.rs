@@ -28,6 +28,7 @@ use slicer_ui::paint::stroke;
 use slicer_ui::plate::{
     Combine, Cut, HeightRange, Item, MODEL_EXTENSIONS, MeshTransform, Placement, Plate,
     SCALE_RANGE, VolumeKind, bed_center, check_placement, face_normal, load_model, load_volume,
+    placed_mesh,
 };
 use slicer_ui::plates::{self, Plates};
 use slicer_ui::profiles::{
@@ -3640,6 +3641,13 @@ impl App {
                 }
             });
         });
+        let exactly_two = self.plate.selected_indices().len() == 2;
+        ui.add_enabled_ui(exactly_two, |ui| {
+            if ui.button(tr("Distance between the two")).clicked() {
+                self.distance_between_selected();
+                ui.close();
+            }
+        });
         if ui.button(tr("Split into pieces")).clicked() {
             self.split_selected();
             ui.close();
@@ -3665,6 +3673,40 @@ impl App {
                     m.distance, m.delta[0], m.delta[1], m.delta[2]
                 ),
             );
+        }
+    }
+
+    /// Measures the shortest distance between the two selected models and
+    /// draws it as a measurement in the 3D window.
+    fn distance_between_selected(&mut self) {
+        let indices = self.plate.selected_indices();
+        let &[first, second] = indices.as_slice() else {
+            return;
+        };
+        let placed = |index: usize| {
+            self.plate
+                .items
+                .get(index)
+                .map(|item| placed_mesh(&item.model, &item.placement))
+        };
+        let (Some(a), Some(b)) = (placed(first), placed(second)) else {
+            return;
+        };
+        match slicer_ui::distance::closest_points(&a, &b) {
+            Some(closest) => {
+                self.note(
+                    Level::Info,
+                    format!(
+                        "Closest distance {:.2} mm between the two models",
+                        closest.distance
+                    ),
+                );
+                self.measure = Some(vec![closest.on_a, closest.on_b]);
+            }
+            None => self.note(
+                Level::Warning,
+                "No distance between the two models: one of them has no surface",
+            ),
         }
     }
 
@@ -4635,5 +4677,44 @@ mod tests {
         assert!(app.project_path.is_none());
         assert!(app.project_printer.is_none());
         assert!(!app.confirm_new);
+    }
+
+    #[test]
+    fn distance_between_the_two_selected_models_is_measured() {
+        let mut app = App::new(&[], None);
+        let cube = || Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 10.0)).unwrap();
+        app.plate.add(cube(), &app.base);
+        app.plate.add(cube(), &app.base);
+        // 10 mm either side of the bed's middle puts the centres of two
+        // cubes of 10 mm 20 mm apart, which leaves a gap of 10 mm.
+        let middle = app.base.bed_size_x / 2.0;
+        for (index, offset) in [(0, -10.0), (1, 10.0)] {
+            if let Some(item) = app.plate.items.get_mut(index) {
+                item.placement.center[0] = middle + offset;
+            }
+        }
+
+        // With a single model selected the command does nothing.
+        app.plate.select_only(0);
+        app.measure = Some(Vec::new());
+        let before = app.notes.len();
+        app.distance_between_selected();
+        assert_eq!(app.notes.len(), before);
+
+        app.plate.toggle_selected(1);
+        app.distance_between_selected();
+
+        let last = app.notes.last().unwrap();
+        assert_eq!(last.level, Level::Info);
+        assert!(
+            last.text.starts_with("Closest distance 10.00 mm"),
+            "{}",
+            last.text
+        );
+        // The measurement is drawn between the two closest points.
+        let points = app.measure.clone().unwrap();
+        assert_eq!(points.len(), 2);
+        let drawn = slicer_ui::scene::measure(points[0], points[1]);
+        assert!((drawn.distance - 10.0).abs() < 1e-6, "{drawn:?}");
     }
 }
