@@ -828,6 +828,10 @@ fn outlines_and_turns_arrange_closer() {
             "bed_size_x=72",
             "-s",
             "bed_size_y=72",
+            // The objects fill the bed: no room for a skirt, which is not
+            // what this test is about.
+            "-s",
+            "skirt_loops=0",
         ]);
         command.args(files).arg("-o").arg(dir.join("plate.gcode"));
         for setting in settings {
@@ -890,6 +894,9 @@ fn real_outlines_nest() {
                 "bed_size_x=64",
                 "-s",
                 "bed_size_y=64",
+                // The objects fill the bed: no room for a skirt.
+                "-s",
+                "skirt_loops=0",
             ])
             .args(["-s", setting])
             .args([&a, &b])

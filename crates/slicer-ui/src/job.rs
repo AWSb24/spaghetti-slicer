@@ -620,8 +620,11 @@ mod tests {
     #[test]
     fn paths_over_the_edge_are_reported() {
         let mut near_edge = request();
-        // The 10 mm cube touches the bed edge; the skirt reaches beyond.
+        // The 10 mm cube touches the bed edge; the brim reaches beyond. (A
+        // skirt that would leave the bed is not printed.)
         near_edge.objects = vec![cube_at([215.0, 110.0])];
+        near_edge.settings.skirt_loops = 0;
+        near_edge.settings.brim_width = 5.0;
         let result = SliceJob::start(near_edge, || {}).wait().unwrap();
         assert_eq!(result.warnings[0].code, "ui.paths_off_bed");
     }

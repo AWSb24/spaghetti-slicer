@@ -2405,6 +2405,8 @@ mod tests {
             bed_size_x: 72.0,
             bed_size_y: 72.0,
             arrange_rotation: true,
+            // The models fill the bed, leaving no room for a skirt.
+            skirt_loops: 0,
             ..Settings::default()
         };
         let triangle = slicer_core::primitives::extrude(
@@ -2453,6 +2455,8 @@ mod tests {
             bed_size_x: 82.0,
             bed_size_y: 82.0,
             arrange_nonconvex: true,
+            // The models fill the bed, leaving no room for a skirt.
+            skirt_loops: 0,
             ..Settings::default()
         };
         // An L turned a quarter on the plate and a cube that fits into

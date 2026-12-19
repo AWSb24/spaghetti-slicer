@@ -1919,6 +1919,31 @@ fn generate_together(
     } else {
         None
     };
+    // The skirt of the first layer: around the plate's own first layer unless
+    // a raft or the prime tower changes what it goes around.
+    {
+        let plain_support = supports.first().map(|(area, _)| area);
+        let plain_support = plain_support.filter(|area| !area.is_empty());
+        let (base, support, around) = match &skirt_base {
+            Some((base, support, around)) => (*base, *support, around.as_slice()),
+            None => (&slices[0], plain_support, skirt.around.as_slice()),
+        };
+        let first_layer = widened(settings, 0, first_width);
+        let off = skirt_loops_off_bed(base, support, around, &first_layer);
+        if off > 0 {
+            diagnostics.push(
+                Diagnostic::warning(
+                    "slicing.skirt_off_bed",
+                    format!(
+                        "{off} of {} skirt loops would leave the bed and are not printed; move the model inwards or lower skirt_distance",
+                        settings.skirt_loops
+                    ),
+                )
+                .with("skirt_loops", settings.skirt_loops)
+                .with("loops_left_out", off),
+            );
+        }
+    }
     if let Some((base, support, around)) = &skirt_base {
         for (index, (groups, _, adhesion)) in geometry.iter_mut().enumerate() {
             if *adhesion == 0 {
@@ -6071,8 +6096,47 @@ impl Skirt {
 }
 
 /// The loops of the skirt around the convex hull of `slice`, `support` and
-/// the points `around`, the outermost first.
+/// the points `around`, the outermost first. A loop that would leave the
+/// bed is left out, so that nothing is printed beside it; the inner loops
+/// that fit stay.
 fn skirt_loops(
+    slice: &Shapes,
+    support: Option<&Shapes>,
+    around: &[Point],
+    settings: &Settings,
+) -> Vec<Vec<Vec<Point>>> {
+    let mut loops = skirt_rings(slice, support, around, settings);
+    loops.retain(|ring| ring.iter().flatten().all(|&point| on_bed(point, settings)));
+    loops
+}
+
+/// Whether a point (bed coordinates, mm) lies on the bed, with the width of
+/// a hair to spare for rounding.
+fn on_bed(point: Point, settings: &Settings) -> bool {
+    const SLACK: f64 = 1e-6;
+    let (width, depth) = (settings.bed_size_x, settings.bed_size_y);
+    if settings.bed_round {
+        let radius = 0.5 * width;
+        let (dx, dy) = (point[0] - radius, point[1] - 0.5 * depth);
+        return dx * dx + dy * dy <= (radius + SLACK) * (radius + SLACK);
+    }
+    (-SLACK..=width + SLACK).contains(&point[0]) && (-SLACK..=depth + SLACK).contains(&point[1])
+}
+
+/// How many of the skirt loops leave the bed, and so are not printed.
+fn skirt_loops_off_bed(
+    slice: &Shapes,
+    support: Option<&Shapes>,
+    around: &[Point],
+    settings: &Settings,
+) -> usize {
+    (skirt_rings(slice, support, around, settings).into_iter())
+        .filter(|ring| !ring.iter().flatten().all(|&point| on_bed(point, settings)))
+        .count()
+}
+
+/// All loops of the skirt, the outermost first, wherever they lie.
+fn skirt_rings(
     slice: &Shapes,
     support: Option<&Shapes>,
     around: &[Point],
@@ -11764,6 +11828,63 @@ mod tests {
                 .iter()
                 .all(|p| p.kind != PathKind::Brim)
         );
+    }
+
+    /// The extent of every skirt line on the first layer.
+    fn skirt_extent(toolpaths: &Toolpaths) -> Option<([f64; 2], [f64; 2])> {
+        let points = toolpaths.layers[0]
+            .paths
+            .iter()
+            .filter(|path| path.kind == PathKind::Skirt)
+            .flat_map(|path| path.points.iter().copied())
+            .collect::<Vec<_>>();
+        points.iter().fold(None, |extent, p| {
+            let (min, max) = extent.unwrap_or((*p, *p));
+            Some((
+                [min[0].min(p[0]), min[1].min(p[1])],
+                [max[0].max(p[0]), max[1].max(p[1])],
+            ))
+        })
+    }
+
+    #[test]
+    fn skirt_loops_that_leave_the_bed_are_not_printed() {
+        let mut settings = Settings::default();
+        settings.skirt_loops = 2;
+        settings.skirt_distance = 3.0;
+        let bed = settings.bed_size_x;
+
+        // A cube 1.5 mm from every edge: neither loop fits beside it.
+        let mut diagnostics = Diagnostics::new();
+        let mesh = Mesh::cuboid(bed - 3.0, bed - 3.0, 1.0);
+        let toolpaths = generate_reporting(&mesh, &settings, &mut diagnostics).unwrap();
+        assert_eq!(skirt_extent(&toolpaths), None);
+        assert_eq!(diagnostics.codes(), ["slicing.skirt_off_bed"]);
+
+        // 3.4 mm from every edge: the inner loop (3.2 mm from the cube)
+        // fits, the outer one (3.6 mm) does not.
+        let mut diagnostics = Diagnostics::new();
+        let mesh = Mesh::cuboid(bed - 6.8, bed - 6.8, 1.0);
+        let toolpaths = generate_reporting(&mesh, &settings, &mut diagnostics).unwrap();
+        let (min, max) = skirt_extent(&toolpaths).unwrap();
+        assert!(min[0] >= 0.0 && min[1] >= 0.0 && max[0] <= bed && max[1] <= settings.bed_size_y);
+        assert_eq!(
+            toolpaths.layers[0]
+                .paths
+                .iter()
+                .filter(|p| p.kind == PathKind::Skirt)
+                .count(),
+            1
+        );
+        assert_eq!(diagnostics.codes(), ["slicing.skirt_off_bed"]);
+
+        // Plenty of room: both loops, no warning.
+        let mut diagnostics = Diagnostics::new();
+        let toolpaths =
+            generate_reporting(&Mesh::cuboid(20.0, 20.0, 1.0), &settings, &mut diagnostics)
+                .unwrap();
+        assert!(skirt_extent(&toolpaths).is_some());
+        assert!(diagnostics.codes().is_empty());
     }
 
     #[test]
