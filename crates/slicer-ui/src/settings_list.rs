@@ -280,6 +280,19 @@ pub fn setting_label(key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Whether the setting `key` matches `query`: every word of the search,
+/// separated by spaces and ignoring case, appears in the key with `_`
+/// written as a space. An empty search matches everything.
+pub fn matches_search(key: &str, query: &str) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let text = key.replace('_', " ").to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| text.contains(word.to_lowercase().as_str()))
+}
+
 /// The rows of `keys`, in that order; unknown keys are left out.
 pub fn rows_of(current: &Settings, base: &Settings, keys: &[&str]) -> Vec<Row> {
     let all = all_rows(current, base);
@@ -578,6 +591,29 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn the_search_matches_the_words_of_a_key() {
+        // An empty search, or one of spaces only, matches everything.
+        assert!(matches_search("wall_loops", ""));
+        assert!(matches_search("wall_loops", "   "));
+        // One word, with `_` read as a space.
+        assert!(matches_search("wall_loops", "wall"));
+        assert!(matches_search("wall_loops", "loops"));
+        assert!(!matches_search("wall_loops", "infill"));
+        assert!(!matches_search("wall_loops", "loopx"));
+        // Every word of the search has to appear, in any order.
+        assert!(matches_search("wall_loops", "wall loops"));
+        assert!(matches_search("wall_loops", "loops wall"));
+        assert!(!matches_search("wall_loops", "wall infill"));
+        assert!(matches_search("brim_width", "  brim   width "));
+        // Case does not matter, in the search or in the key.
+        assert!(matches_search("wall_loops", "LOOP"));
+        assert!(matches_search("wall_loops", "WALL LOOPS"));
+        assert!(matches_search("WALL_LOOPS", "loops"));
+        // A word is not joined across the underscore.
+        assert!(!matches_search("wall_loops", "wall_loops"));
+    }
 
     #[test]
     fn the_lists_of_keys_come_from_the_scopes_of_the_engine() {

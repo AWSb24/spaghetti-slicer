@@ -332,6 +332,7 @@ fn german(text: &str) -> Option<&'static str> {
         "No purge volumes; every tool change shares the solid tower layer" => {
             "Keine Spülmengen; jeder Werkzeugwechsel teilt sich die volle Turmschicht"
         }
+        "No setting matches" => "Keine Einstellung passt",
         "No setting matches." => "Keine Einstellung passt.",
         "None yet: File > Setup assistant…" => "Noch keins: Datei > Einrichtungsassistent…",
         "Not asked yet." => "Noch nicht abgefragt.",
@@ -434,6 +435,7 @@ fn german(text: &str) -> Option<&'static str> {
             "Drehen: Modell mit den Ringen drehen und kippen, nicht skalieren (R oder Esc beendet)"
         }
         "Search names and descriptions" => "Namen und Beschreibungen durchsuchen",
+        "Search settings" => "Einstellungen suchen",
         "Segments of this layer shown, in printing order" => {
             "Gezeigte Abschnitte dieser Schicht, in Druckreihenfolge"
         }
