@@ -95,6 +95,9 @@ pub struct Scene<'a> {
     /// Paint with the pointer instead of moving models: the kind of brush,
     /// for showing what is painted, and the filament colours.
     pub paint: Option<(Brush, Vec<[u8; 3]>)>,
+    /// The filament colours. With more than one, the models show the colour
+    /// of the filament each part prints with, also without painting.
+    pub colours: Vec<[u8; 3]>,
     /// Radius in millimetres of the ring that shows the brush on the surface
     /// under the pointer; `None` shows none.
     pub brush_ring: Option<f64>,
@@ -809,6 +812,19 @@ impl View3d {
             } else {
                 Vec::new()
             },
+            // Outside painting, the filament colours shown over a model
+            // still say whether it is selected or off the bed.
+            marks: scene
+                .models
+                .iter()
+                .map(
+                    |(_, _, selected, fits)| match (scene.paint.is_some(), fits, selected) {
+                        (true, ..) | (false, true, false) => None,
+                        (false, false, _) => Some(rgb(theme::MODEL_OUTSIDE)),
+                        (false, true, true) => Some(rgb(theme::MODEL_SELECTED)),
+                    },
+                )
+                .collect(),
             volumes: if pickable {
                 scene
                     .volumes
@@ -1108,11 +1124,18 @@ impl View3d {
                     .collect(),
             );
         }
-        let shown = scene
-            .paint
-            .as_ref()
-            .map(|(brush, colours)| (std::mem::discriminant(brush), colours.clone()));
-        let key = (scene.serial, shown);
+        // Painting shows what the brush paints; otherwise, with several
+        // filaments, the colour each part prints with.
+        let shown: Option<(Brush, &[[u8; 3]])> = match &scene.paint {
+            Some((brush, colours)) => Some((*brush, colours.as_slice())),
+            None => {
+                (scene.colours.len() > 1).then_some((Brush::Colour(0), scene.colours.as_slice()))
+            }
+        };
+        let key = (
+            scene.serial,
+            shown.map(|(brush, colours)| (std::mem::discriminant(&brush), colours.to_vec())),
+        );
         if self.overlay_sent.as_ref() != Some(&key) {
             self.overlay_sent = Some(key);
             // ponytail: all models again on every step of a stroke; upload
@@ -1121,8 +1144,8 @@ impl View3d {
                 scene
                     .models
                     .iter()
-                    .map(|(model, ..)| match &scene.paint {
-                        Some((brush, colours)) => paint::overlay(&model.mesh, *brush, colours)
+                    .map(|(model, ..)| match shown {
+                        Some((brush, colours)) => paint::overlay(&model.mesh, brush, colours)
                             .into_iter()
                             .map(|(colour, triangles)| (rgb(colour), triangles))
                             .collect(),
@@ -1144,6 +1167,9 @@ struct Frame {
     light: [f32; 3],
     /// Model matrix and colour of every model shown, in plate order.
     models: Vec<(Mat4, [f32; 3])>,
+    /// Per model, the colour mixed into its filament colours to mark it as
+    /// selected or off the bed; `None` shows them as they are.
+    marks: Vec<Option<[f32; 3]>>,
     /// Model matrix and colour of every volume shown, in scene order.
     volumes: Vec<(Mat4, [f32; 3])>,
     layer: Option<usize>,
@@ -1508,9 +1534,16 @@ impl Gpu {
                 solid(Some(buffers), model, color, 1.0);
             }
             // The same triangles at the same depth, which LEQUAL lets through.
-            for (overlays, (model, _)) in self.overlays.iter().zip(&frame.models) {
+            for (index, (overlays, (model, _))) in
+                self.overlays.iter().zip(&frame.models).enumerate()
+            {
+                let mark = frame.marks.get(index).copied().flatten();
                 for (buffers, color) in overlays {
-                    solid(Some(buffers), model, color, 1.0);
+                    let color = match mark {
+                        Some(mark) => [0, 1, 2].map(|i| (color[i] + mark[i]) / 2.0),
+                        None => *color,
+                    };
+                    solid(Some(buffers), model, &color, 1.0);
                 }
             }
             // Volumes are drawn through the model, so that a modifier or a
