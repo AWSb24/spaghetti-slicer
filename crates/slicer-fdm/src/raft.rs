@@ -188,7 +188,7 @@ pub(crate) fn build(
                 line_width: width,
                 ..settings.clone()
             };
-            adhesion_work(footprint, None, around, true, &skirt_only, &mut skirt);
+            adhesion_work(footprint, None, around, true, &skirt_only, &[], &mut skirt);
         }
         let mut groups = vec![(tools.skirt, skirt)];
         let mut work = Vec::new();

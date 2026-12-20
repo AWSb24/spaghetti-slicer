@@ -959,13 +959,14 @@ fn object_settings_are_checked() {
     )
     .unwrap();
     let layers = dir.join("layers.toml");
-    fs::write(&layers, "wall_loops = 3\nbrim_width = 3\n").unwrap();
+    fs::write(&layers, "wall_loops = 3\nskirt_loops = 3\n").unwrap();
     let object = format!("1:{}", layers.display());
     let out = run(&["slice", stl.to_str().unwrap(), "--object", &object]);
     assert!(!out.status.success());
     let message = text(&out.stderr);
     assert!(
-        message.contains("'brim_width' cannot be set per object") && message.contains("wall_loops"),
+        message.contains("'skirt_loops' cannot be set per object")
+            && message.contains("wall_loops"),
         "{message}"
     );
 
@@ -978,7 +979,7 @@ fn object_settings_are_checked() {
     ]);
     let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(error["error"]["code"], "settings.not_per_object");
-    assert_eq!(error["error"]["context"]["key"], "brim_width");
+    assert_eq!(error["error"]["context"]["key"], "skirt_loops");
 
     // There is no second object.
     let walls = dir.join("walls.toml");
@@ -1296,7 +1297,7 @@ fn orca_project_on(object_settings: bool, right: u32) -> Vec<u8> {
     "made_up_setting": "7"
 }"#;
     let own = if object_settings {
-        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"brim_width\" value=\"3\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"outer_wall_speed\" value=\"40\"/></part>"
+        "<metadata key=\"sparse_infill_density\" value=\"60%\"/><metadata key=\"skirt_loops\" value=\"3\"/><part id=\"1\" subtype=\"normal_part\"><metadata key=\"name\" value=\"Cube\"/></part><part id=\"2\" subtype=\"modifier_part\"><metadata key=\"outer_wall_speed\" value=\"40\"/></part>"
     } else {
         ""
     };
@@ -1410,7 +1411,7 @@ fn settings_stored_in_a_project_file_are_used_on_request() {
         .iter()
         .find(|w| w["code"] == "project.object_settings_skipped")
         .unwrap();
-    assert_eq!(object["context"]["keys"], "brim_width");
+    assert_eq!(object["context"]["keys"], "skirt_loops");
     assert!(object["message"].as_str().unwrap().contains("'Right'"));
     assert!(codes(&report).contains(&"project.modifier_settings_skipped".to_string()));
 

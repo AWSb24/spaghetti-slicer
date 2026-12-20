@@ -1675,6 +1675,30 @@ fn generate_together(
     } else {
         Vec::new()
     };
+    // A brim of its own for groups of objects that set one.
+    let own_brim = |s: &Settings| {
+        (s.brim_width, s.brim_type, s.brim_object_gap)
+            != (
+                settings.brim_width,
+                settings.brim_type,
+                settings.brim_object_gap,
+            )
+    };
+    let brim_parts: Vec<BrimPart> = if groups.len() > 1
+        && object_regions.len() == groups.len()
+        && groups.iter().any(|g| own_brim(&g.settings))
+    {
+        groups
+            .iter()
+            .zip(&object_regions)
+            .map(|(group, region)| BrimPart {
+                area: region.first().cloned().unwrap_or_default(),
+                settings: group.settings.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // Every region with its extruder and settings; empty if one extruder
     // prints the whole model with the plate's settings.
     let regions = objects::split(extruder_regions, object_regions, &groups, extruder, single);
@@ -1711,6 +1735,7 @@ fn generate_together(
         .then_some(settings.first_layer_line_width);
     let mut skirt = Skirt::plan(&slices, &supports, settings);
     skirt.around.extend_from_slice(&shared.around);
+    skirt.parts = brim_parts;
     let mut geometry = parallel_map(slices.len(), |index| {
         if stopped() {
             return (Vec::new(), false, 0);
@@ -1954,7 +1979,15 @@ fn generate_together(
             };
             let layer_plate = widened(settings, index, first_width);
             let mut laid = Vec::new();
-            adhesion_work(base, *support, around, index == 0, &layer_plate, &mut laid);
+            adhesion_work(
+                base,
+                *support,
+                around,
+                index == 0,
+                &layer_plate,
+                &skirt.parts,
+                &mut laid,
+            );
             if features::extruder_of(&layer_plate, PathKind::Brim)
                 .is_some_and(|tool| tool != extruder && raft_settings.raft_layers == 0)
             {
@@ -4026,6 +4059,7 @@ fn shared_work(
             &skirt.around,
             index == 0,
             settings,
+            &skirt.parts,
             &mut shared.adhesion,
         );
     }
@@ -6069,6 +6103,18 @@ struct Skirt {
     /// any layer, so that the shield stays outside of what grows wider
     /// higher up; empty otherwise.
     around: Vec<Point>,
+    /// With groups of objects that have a brim of their own: the first
+    /// layer of every group with its settings, each of which gets its brim;
+    /// empty if every object has the plate's.
+    parts: Vec<BrimPart>,
+}
+
+/// The first layer of a group of objects and the settings of its brim.
+struct BrimPart {
+    /// What the group has on the first layer.
+    area: Shapes,
+    /// Its settings; only the brim's count.
+    settings: Settings,
 }
 
 impl Skirt {
@@ -6077,6 +6123,7 @@ impl Skirt {
             return Skirt {
                 layers: settings.skirt_height.max(1) as usize,
                 around: Vec::new(),
+                parts: Vec::new(),
             };
         }
         let hulls = parallel_map(slices.len(), |index| {
@@ -6091,6 +6138,7 @@ impl Skirt {
         Skirt {
             layers: slices.len(),
             around: polygon::convex_hull(&points),
+            parts: Vec::new(),
         }
     }
 }
@@ -6198,8 +6246,46 @@ fn adhesion_work(
     around: &[Point],
     brim: bool,
     settings: &Settings,
+    parts: &[BrimPart],
     work: &mut Vec<Work>,
 ) {
+    if !parts.is_empty() {
+        // The skirt goes round everything; every group has its own brim,
+        // kept off the other groups.
+        let skirt_only = Settings {
+            brim_width: 0.0,
+            ..settings.clone()
+        };
+        adhesion_work(slice, support, around, false, &skirt_only, &[], work);
+        if brim {
+            for (k, part) in parts.iter().enumerate() {
+                let own = Settings {
+                    line_width: settings.line_width,
+                    skirt_loops: 0,
+                    ..part.settings.clone()
+                };
+                let mut laid = Vec::new();
+                adhesion_work(&part.area, None, &[], true, &own, &[], &mut laid);
+                let others: Shapes = parts
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| j != k)
+                    .fold(Shapes::new(), |all, (_, other)| {
+                        polygon::union(&all, &other.area)
+                    });
+                let near = own.brim_width + own.brim_object_gap + 2.0 * own.line_width;
+                let free = polygon::difference(
+                    &polygon::offset(&part.area, near),
+                    &polygon::offset(&others, 0.5 * own.line_width),
+                );
+                work.extend(
+                    laid.into_iter()
+                        .filter_map(|w| away_from(w, &free, own.line_width)),
+                );
+            }
+        }
+        return;
+    }
     let width = settings.line_width;
     // Ignore holes: adhesion aids go around the outside only.
     let outlines: Shapes = slice
@@ -6269,6 +6355,27 @@ fn adhesion_work(
             ));
         }
     }
+}
+
+/// The brim `work` cut to what lies in `free`; brim loops that run over
+/// something else become lines.
+fn away_from(work: Work, free: &Shapes, width: f64) -> Option<Work> {
+    let lines: Vec<Vec<Point>> = match work {
+        Work::Loops(loops, PathKind::Brim, ..) => loops
+            .into_iter()
+            .map(|mut line| {
+                line.extend(line.first().copied());
+                line
+            })
+            .collect(),
+        Work::Polylines(lines, PathKind::Brim, _) => lines,
+        _ => return None,
+    };
+    let pieces: Vec<Vec<Point>> = polygon::clip_polylines(free, &lines)
+        .into_iter()
+        .filter(|piece| line_length(piece, false) >= width)
+        .collect();
+    Some(Work::Polylines(pieces, PathKind::Brim, 0.0))
 }
 
 /// The area of the brim ears around `outlines` with `brim_type = ears`:

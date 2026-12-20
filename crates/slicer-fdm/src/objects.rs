@@ -17,7 +17,7 @@ use crate::{DEGENERATE_HEIGHT, ObjectRange};
 /// and Z hop after its lines, its XY compensation, and its layer height
 /// and adaptive layers (see [`crate::generate_plate_with_own_settings`]
 /// for how objects with layers of their own print together). Everything
-/// else, among it the first layer height, line width, skirt, brim, the
+/// else, among it the first layer height, line width, skirt, the
 /// shape and speed of supports, the speed and acceleration of the first
 /// layer and of travel, the shortest travel that retracts and the minimum
 /// layer time, stays the same for the whole plate.
@@ -56,6 +56,9 @@ pub const OBJECT_SETTINGS: &[&str] = &[
     "top_surface_line_width",
     "thick_bridges",
     "supports",
+    "brim_width",
+    "brim_type",
+    "brim_object_gap",
     "outer_wall_speed",
     "inner_wall_speed",
     "infill_speed",
@@ -623,6 +626,9 @@ pub fn object_settings(plate: &Settings, own: &Settings) -> Settings {
         top_surface_line_width: own.top_surface_line_width,
         thick_bridges: own.thick_bridges,
         supports: own.supports,
+        brim_width: own.brim_width,
+        brim_type: own.brim_type,
+        brim_object_gap: own.brim_object_gap,
         xy_contour_compensation: own.xy_contour_compensation,
         xy_hole_compensation: own.xy_hole_compensation,
         layer_height: own.layer_height,
@@ -1466,7 +1472,7 @@ mod tests {
         // Own settings that equal the plate's, or differ only in keys an
         // object cannot change, are no settings of its own.
         let same = Settings {
-            brim_width: 7.0,
+            skirt_loops: 7,
             ..settings.clone()
         };
         let (own, own_warnings) = slice(&objects, &[Some(same), Some(settings.clone())], &settings);
@@ -1579,6 +1585,54 @@ mod tests {
             assert_eq!(supported(&toolpaths, false), plate.supports);
             assert_eq!(warnings.codes(), ["slicing.unsupported_overhangs"]);
         }
+    }
+
+    #[test]
+    fn the_brim_can_be_set_for_one_object() {
+        let objects = [cube(20.0), cube(140.0)];
+        let plate = |width: f64| Settings {
+            brim_width: width,
+            skirt_loops: 0,
+            ..Settings::default()
+        };
+        // Where the brim lines are: on the first (left) and second object.
+        let brims = |toolpaths: &Toolpaths| {
+            let mut sides = [false; 2];
+            for path in toolpaths
+                .layers
+                .iter()
+                .flat_map(|layer| &layer.paths)
+                .filter(|path| path.kind == PathKind::Brim)
+            {
+                for point in &path.points {
+                    sides[usize::from(point[0] > 100.0)] = true;
+                }
+            }
+            sides
+        };
+        let (none, _) = slice(&objects, &[], &plate(0.0));
+        assert_eq!(brims(&none), [false, false]);
+        let (both, _) = slice(&objects, &[], &plate(3.0));
+        assert_eq!(brims(&both), [true, true]);
+        // A brim for the second object alone, and none for it.
+        let (second, _) = slice(&objects, &[None, Some(plate(3.0))], &plate(0.0));
+        assert_eq!(brims(&second), [false, true]);
+        let (first, _) = slice(&objects, &[None, Some(plate(0.0))], &plate(3.0));
+        assert_eq!(brims(&first), [true, false]);
+        // Different widths: the wider brim reaches further out.
+        let reach = |toolpaths: &Toolpaths| {
+            toolpaths
+                .layers
+                .iter()
+                .flat_map(|layer| &layer.paths)
+                .filter(|path| path.kind == PathKind::Brim)
+                .flat_map(|path| &path.points)
+                .map(|point| point[0])
+                .fold(f64::INFINITY, f64::min)
+        };
+        let (wide, _) = slice(&objects, &[Some(plate(6.0)), None], &plate(3.0));
+        let (narrow, _) = slice(&objects, &[], &plate(3.0));
+        assert!(reach(&wide) < reach(&narrow) - 2.0);
     }
 
     #[test]
@@ -1716,6 +1770,8 @@ mod tests {
             flush_into_infill: true,
             flush_into_objects: true,
             brim_width: 5.0,
+            brim_type: slicer_profiles::BrimType::Inner,
+            brim_object_gap: 0.5,
             first_layer_speed: 10.0,
             travel_speed: 100.0,
             travel_acceleration: 5000.0,
@@ -1745,6 +1801,7 @@ mod tests {
             ("wall_loops", "5"),
             ("layer_height", "0.1"),
             ("brim_width", "3"),
+            ("skirt_loops", "4"),
             ("support_type", "tree(auto)"),
             ("top_shell_layers", "-3"),
             ("fan_max_speed", "40"),
@@ -1761,16 +1818,18 @@ mod tests {
         assert_eq!(own.fan_speed, 40.0);
         assert_eq!(own.flow_ratio, 0.95);
         assert_eq!(own.retraction_length, 1.5);
-        // The layer height of an object is taken too, the brim is not.
+        // The layer height and the brim of an object are taken too, the
+        // skirt is not.
         assert_eq!(own.layer_height, 0.1);
-        assert_eq!(own.brim_width, Settings::default().brim_width);
+        assert_eq!(own.brim_width, 3.0);
+        assert_eq!(own.skirt_loops, Settings::default().skirt_loops);
         let mut keys: Vec<&str> = skipped.iter().map(|(key, _)| key.as_str()).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["brim_width", "support_type", "top_shell_layers"]);
+        assert_eq!(keys, ["skirt_loops", "support_type", "top_shell_layers"]);
         assert!(
             skipped
                 .iter()
-                .any(|(key, reason)| key == "brim_width" && reason.contains("per object"))
+                .any(|(key, reason)| key == "skirt_loops" && reason.contains("per object"))
         );
     }
 
@@ -1781,10 +1840,10 @@ mod tests {
             infill_density: 100.0,
             ..Settings::default()
         };
-        // Only the keys of an object count: another brim is the plate's
+        // Only the keys of an object count: another skirt is the plate's
         // settings again.
         let thin = Settings {
-            brim_width: 5.0,
+            skirt_loops: 5,
             ..Settings::default()
         };
         let own = [None, Some(dense.clone()), Some(thin), Some(dense)];
@@ -2462,8 +2521,12 @@ layer_height = 0.1";
             object.travel_speed
         );
         // Every key of an object may be set per range but adaptive layers
-        // and their limits, and what soaks up changes of filament.
+        // and their limits, what soaks up changes of filament, and the
+        // brim, which is only on the first layer.
         let adaptive = [
+            "brim_width",
+            "brim_type",
+            "brim_object_gap",
             "flush_into_infill",
             "flush_into_objects",
             "adaptive_layers",
