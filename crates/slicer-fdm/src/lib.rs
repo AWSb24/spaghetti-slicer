@@ -6,6 +6,7 @@ mod comb;
 mod features;
 mod flush;
 mod infill;
+mod interlock;
 mod lightning;
 pub mod load;
 mod locator;
@@ -1594,7 +1595,12 @@ fn generate_together(
             } else {
                 f64::from(settings.wall_loops) * settings.line_width
             },
-            interlocking: settings.mmu_segmented_region_interlocking_depth,
+            // As in Orca, beams take the place of the deeper layers.
+            interlocking: if settings.interlocking_beam {
+                0.0
+            } else {
+                settings.mmu_segmented_region_interlocking_depth
+            },
             top: f64::from(settings.top_layer_count().max(1)) * settings.layer_height,
             bottom: f64::from(settings.bottom_layer_count().max(1)) * settings.layer_height,
         };
@@ -1669,6 +1675,25 @@ fn generate_together(
             });
             for (r, region) in &mut regions {
                 region[index] = if *r == e { all.clone() } else { Vec::new() };
+            }
+        }
+        // Where two extruders meet, beams of each reach into the other.
+        if settings.interlocking_beam {
+            let params = interlock::Params {
+                beam_width: settings.interlocking_beam_width,
+                rotation_deg: settings.interlocking_orientation,
+                beam_layers: settings.interlocking_beam_layer_count as usize,
+                depth: settings.interlocking_depth as usize,
+                avoidance: settings.interlocking_boundary_avoidance as usize,
+            };
+            for i in 0..regions.len() {
+                let (head, tail) = regions.split_at_mut(i + 1);
+                let Some((_, first)) = head.last_mut() else {
+                    continue;
+                };
+                for (_, second) in tail.iter_mut() {
+                    interlock::interlock(first, second, &params);
+                }
             }
         }
         regions
@@ -9833,6 +9858,63 @@ mod tests {
             let ratio = length(layer) / length(&plain.layers[index]);
             assert!(ratio > 0.95 && ratio < 1.4, "layer {index}: {ratio}");
         }
+    }
+
+    #[test]
+    fn beam_interlocking_makes_two_extruders_reach_into_each_other() {
+        // Two cubes side by side, one for each extruder, touching.
+        let mut mesh = Mesh::cuboid(20.0, 20.0, 6.0);
+        let mut right = Mesh::cuboid(20.0, 20.0, 6.0);
+        right.translate([20.0, 0.0, 0.0]);
+        let left_triangles = mesh.triangles.len();
+        mesh.merge(&right);
+        mesh.extruders = (0..mesh.triangles.len())
+            .map(|i| u32::from(i >= left_triangles))
+            .collect();
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 0.0;
+        settings.skirt_loops = 0;
+        let plain = generate(&mesh, &settings).unwrap();
+        settings.interlocking_beam = true;
+        settings.interlocking_boundary_avoidance = 0;
+        let woven = generate(&mesh, &settings).unwrap();
+        assert_eq!(plain.layers.len(), woven.layers.len());
+        // The boundary lies in the middle of everything printed.
+        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        for p in plain
+            .layers
+            .iter()
+            .flat_map(|l| &l.paths)
+            .flat_map(|p| &p.points)
+        {
+            low = low.min(p[0]);
+            high = high.max(p[0]);
+        }
+        let middle = 0.5 * (low + high);
+        let reach = |toolpaths: &Toolpaths, extruder: u32| {
+            (toolpaths.layers.iter())
+                .flat_map(|l| &l.paths)
+                .filter(|p| p.extruder == extruder && p.kind == PathKind::OuterWall)
+                .flat_map(|p| &p.points)
+                .fold(f64::MIN, |x, p| x.max(p[0]))
+        };
+        // Without, the left one stops at the boundary; with, its beams run
+        // past it, and the right one's beams run to the left of it.
+        assert!(
+            reach(&plain, 0) < middle + 0.5,
+            "{}",
+            reach(&plain, 0) - middle
+        );
+        assert!(
+            reach(&woven, 0) > middle + 0.5,
+            "{}",
+            reach(&woven, 0) - middle
+        );
+        // Settings that are off leave everything as it was.
+        settings.interlocking_beam = false;
+        let off = generate(&mesh, &settings).unwrap();
+        assert_eq!(off.layers, plain.layers);
     }
 
     #[test]
