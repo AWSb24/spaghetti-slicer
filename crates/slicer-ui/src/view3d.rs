@@ -264,6 +264,16 @@ pub enum Event {
     /// Picked this point on a model for the measuring tool, in bed
     /// coordinates.
     Measure([f64; 3]),
+    /// Shift-clicked triangle `.1` of model `.0` with the measuring tool to
+    /// measure the wall thickness there, at `.2` in bed coordinates.
+    Wall {
+        /// Index of the model on the plate.
+        model: usize,
+        /// Index of the triangle that was clicked.
+        triangle: usize,
+        /// The clicked point in bed coordinates.
+        point: [f64; 3],
+    },
 }
 
 /// State of the 3D view: camera and GPU buffers.
@@ -735,10 +745,20 @@ impl View3d {
                 .interact_pointer_pos()
                 .and_then(|pos| hit(camera, pos));
             event = match picked {
-                _ if scene.measure.is_some() && response.clicked() => picked
-                    .map_or(Event::None, |(_, point, _)| {
-                        Event::Measure(point.map(f64::from))
-                    }),
+                _ if scene.measure.is_some() && response.clicked() => {
+                    picked.map_or(Event::None, |(model, point, triangle)| {
+                        let point = point.map(f64::from);
+                        if shift {
+                            Event::Wall {
+                                model,
+                                triangle,
+                                point,
+                            }
+                        } else {
+                            Event::Measure(point)
+                        }
+                    })
+                }
                 Some((index, _, triangle)) if scene.face_mode && response.clicked() => {
                     Event::Face(index, triangle)
                 }
