@@ -359,76 +359,6 @@ fn own_values(
     }
 }
 
-/// The variable layer heights a project stores for an object, as a profile
-/// for its `model`. `None`, with a warning, for one that does not end where
-/// the model does, or that the settings of the project refuse.
-fn layer_profile(
-    points: &[(f64, f64)],
-    model: &Model,
-    settings: &Settings,
-    warnings: &mut Diagnostics,
-) -> Option<slicer_fdm::LayerProfile> {
-    let top = points.last().map_or(0.0, |point| point.0);
-    // As Orca does, no layer is thinner or thicker than the limits allow.
-    let (min, max) = (settings.min_layer_height, settings.max_layer_height);
-    let points: Vec<_> = points
-        .iter()
-        .map(|&(z, height)| {
-            let height = if min > 0.0 { height.max(min) } else { height };
-            (z, if max > 0.0 { height.min(max) } else { height })
-        })
-        .collect();
-    let profile = slicer_fdm::LayerProfile {
-        points: fewer_points(&points, slicer_fdm::MAX_PROFILE_POINTS),
-    };
-    // A model cut off by the bed is a little lower than its profile.
-    let near = (0.03 * model.size[2]).max(1.0);
-    if (top - model.size[2]).abs() <= near && profile.check(settings, &model.name).is_ok() {
-        return Some(profile);
-    }
-    warnings.push(Diagnostic::warning(
-        "project.layer_profile_skipped",
-        format!(
-            "{}: the variable layer heights of the project do not fit and were left out",
-            model.name
-        ),
-    ));
-    None
-}
-
-/// `points` thinned to at most `most`: points that lie close to the line
-/// between their neighbours go first, within an ever wider tolerance.
-fn fewer_points(points: &[(f64, f64)], most: usize) -> Vec<(f64, f64)> {
-    let mut tolerance = 0.0005;
-    loop {
-        let mut kept: Vec<(f64, f64)> = Vec::new();
-        let mut from = 0;
-        for end in 1..points.len() {
-            // The line from the last point kept to the one after `end`
-            // must pass every point between.
-            let Some(&(z1, h1)) = points.get(end + 1) else {
-                break;
-            };
-            let (z0, h0) = points[from];
-            let fits = points[from + 1..=end]
-                .iter()
-                .all(|&(z, h)| (h0 + (h1 - h0) * (z - z0) / (z1 - z0) - h).abs() <= tolerance);
-            if !fits {
-                kept.push(points[from]);
-                from = end;
-            }
-        }
-        kept.extend(points.get(from).copied());
-        if points.len() > from + 1 {
-            kept.extend(points.last().copied());
-        }
-        if kept.len() <= most {
-            return kept;
-        }
-        tolerance *= 2.0;
-    }
-}
-
 /// What a project stores about its objects: their settings, their names and
 /// their variable layer heights.
 type OfObjects<'a> = (
@@ -495,7 +425,13 @@ fn orca_plate(
             },
         );
         if let Some(points) = profiles.get(&object.id) {
-            item.layer_profile = layer_profile(points, &item.model, imported, warnings);
+            item.layer_profile = slicer_fdm::project_layer_profile(
+                points,
+                item.model.size[2],
+                &item.model.name,
+                imported,
+                warnings,
+            );
         }
         // Meshes of parts are stored on the plate; their object's own
         // coordinates put their centre at the model's centre above the bed.
@@ -862,7 +798,7 @@ mod tests {
             .map(|i| (f64::from(i) * 0.1, 0.1 + f64::from(i) * 0.001))
             .collect();
         points.extend((1..=100).map(|i| (10.0 + f64::from(i) * 0.1, 0.2)));
-        let kept = fewer_points(&points, 256);
+        let kept = slicer_fdm::fewer_points(&points, 256);
         assert_eq!(kept.len(), 3, "{kept:?}");
         assert_eq!(kept.first(), points.first());
         assert_eq!(kept.last(), points.last());
