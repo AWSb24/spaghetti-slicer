@@ -701,7 +701,7 @@ mod tests {
 
     #[test]
     fn orca_profiles_become_a_settings_file() {
-        let process = r#"{"name": "My 0.16mm", "inherits": "0.16mm Standard", "layer_height": "0.16", "wall_loops": "3", "ironing_type": "top"}"#;
+        let process = r#"{"name": "My 0.16mm", "inherits": "0.16mm Standard", "layer_height": "0.16", "wall_loops": "3", "accel_to_decel_enable": "1"}"#;
         let material = r#"{"name": "My PLA", "nozzle_temperature": ["205"]}"#;
         let imported = import_orca_files(&[
             ("process.json".to_owned(), process.to_owned()),
@@ -714,7 +714,12 @@ mod tests {
         assert_eq!(settings.wall_loops, 3);
         assert_eq!(settings.nozzle_temp, 205.0);
         assert!(imported.notes.iter().any(|n| n.contains("0.16mm Standard")));
-        assert!(imported.notes.iter().any(|n| n.contains("ironing_type")));
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|n| n.contains("accel_to_decel_enable"))
+        );
         let error = import_orca_files(&[("bad.json".to_owned(), "{".to_owned())]).unwrap_err();
         assert!(error.message.starts_with("bad.json: "), "{}", error.message);
     }

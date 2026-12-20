@@ -59,6 +59,10 @@ enum Kind {
     OldFilament,
     /// Like [`Kind::OldFilament`], for the outer and the inner walls.
     WallFilament,
+    /// Orca's kind of ironing: whether to iron (`ironing`) and which top
+    /// surfaces (`ironing_type`). "top" irons every top surface, our `all`;
+    /// "topmost" only the highest, our `top`; "solid" has no counterpart.
+    Ironing,
 }
 
 /// Orca setting, our setting, and how to convert.
@@ -268,6 +272,9 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         Kind::Choice(&[
             ("1", "true"),
             ("0", "false"),
+            // Bambu Studio 2 writes words.
+            ("enabled", "true"),
+            ("disabled", "false"),
             ("none", "false"),
             ("ensure_critical_only", "false"),
             ("ensure_moderate", "true"),
@@ -410,6 +417,48 @@ const MAPPING: &[(&str, &str, Kind)] = &[
     ),
     ("brim_width", "brim_width", Kind::Number),
     ("brim_type", "brim_type", Kind::BrimType),
+    // Features the engine has under the same meaning; Bambu Studio writes
+    // them into every project.
+    ("bridge_flow", "bridge_flow", Kind::Number),
+    (
+        "elefant_foot_compensation",
+        "elephant_foot_compensation",
+        Kind::Number,
+    ),
+    ("enable_arc_fitting", "arc_fitting", Kind::Flag),
+    (
+        "wall_sequence",
+        "wall_order",
+        // "inner-outer-inner wall" has no counterpart.
+        Kind::Choice(&[
+            ("inner wall/outer wall", "inner_outer"),
+            ("outer wall/inner wall", "outer_inner"),
+        ]),
+    ),
+    ("spiral_mode", "spiral_vase", Kind::Flag),
+    (
+        "fuzzy_skin",
+        "fuzzy_skin",
+        // Ours roughens the outer wall only, Orca's "all" and "allwalls"
+        // the inner walls too.
+        Kind::Choice(&[("none", "false"), ("external", "true")]),
+    ),
+    ("fuzzy_skin_thickness", "fuzzy_skin_thickness", Kind::Number),
+    (
+        "fuzzy_skin_point_distance",
+        "fuzzy_skin_point_distance",
+        Kind::Number,
+    ),
+    ("ironing_type", "ironing", Kind::Ironing),
+    ("ironing_flow", "ironing_flow", Kind::Percent),
+    ("ironing_spacing", "ironing_spacing", Kind::Number),
+    ("ironing_speed", "ironing_speed", Kind::Number),
+    (
+        "small_perimeter_threshold",
+        "small_perimeter_threshold",
+        Kind::Number,
+    ),
+    ("overhang_fan_speed", "overhang_fan_speed", Kind::Number),
     ("brim_ears_max_angle", "brim_ears_max_angle", Kind::Number),
     (
         "brim_ears_detection_length",
@@ -813,6 +862,8 @@ fn convert(kind: Kind, value: &str) -> Result<String, String> {
             Err(format!("relative value '{value}' has no counterpart"))
         }
         Kind::Number => Ok(value.to_string()),
+        // Gives two settings; see `import_entries`.
+        Kind::Ironing => Err(format!("'{value}' is not a kind of ironing")),
         Kind::OldFilament | Kind::WallFilament => {
             Ok(if value == "1" { "0" } else { value }.to_string())
         }
@@ -925,7 +976,7 @@ pub fn orca_names() -> impl Iterator<Item = (&'static str, &'static str)> {
         .filter(|(.., kind)| {
             !matches!(
                 kind,
-                Kind::BedArea | Kind::Table | Kind::Choice(_) | Kind::BrimType
+                Kind::BedArea | Kind::Table | Kind::Choice(_) | Kind::BrimType | Kind::Ironing
             )
         })
         .map(|&(orca, ours, _)| (orca, ours))
@@ -1497,6 +1548,19 @@ fn import_entries(entries: &Map<String, Value>, settings: &mut Settings) -> Orca
                 ]),
                 None => Err("not a list of corners".to_string()),
             }
+        } else if let Kind::Ironing = kind {
+            match text(value).as_deref() {
+                Some("no ironing") => Ok(vec![("ironing".to_string(), "false".to_string())]),
+                Some(kind @ ("top" | "topmost")) => Ok(vec![
+                    ("ironing".to_string(), "true".to_string()),
+                    (
+                        "ironing_type".to_string(),
+                        if kind == "top" { "all" } else { "top" }.to_string(),
+                    ),
+                ]),
+                Some(other) => Err(format!("'{other}' is not available")),
+                None => continue,
+            }
         } else if let Kind::WallFilament = kind {
             match text(value) {
                 Some(value) => convert(*kind, &value).map(|own| {
@@ -1680,6 +1744,49 @@ mod tests {
         assert_eq!(settings.top_surface_pattern, SurfacePattern::Monotonic);
         import_orca(r#"{"sparse_infill_pattern": "crosshatch"}"#, &mut settings).unwrap();
         assert_eq!(settings.infill_pattern, InfillPattern::CrossHatch);
+    }
+
+    #[test]
+    fn features_bambu_studio_writes_into_every_project_are_taken() {
+        // As in a project of Bambu Studio 2.07 for the X1 Carbon.
+        let json = r#"{ "bridge_flow": "0.9", "elefant_foot_compensation": "0.15",
+            "enable_arc_fitting": "1", "wall_sequence": "outer wall/inner wall",
+            "spiral_mode": "0", "fuzzy_skin": "external", "fuzzy_skin_thickness": "0.2",
+            "fuzzy_skin_point_distance": "0.6", "ironing_type": "topmost",
+            "ironing_flow": "12%", "ironing_spacing": "0.15", "ironing_speed": "30",
+            "ensure_vertical_shell_thickness": "enabled",
+            "small_perimeter_threshold": ["0", "0"], "overhang_fan_speed": ["90", "100"] }"#;
+        let mut settings = Settings::default();
+        let import = import_orca(json, &mut settings).unwrap();
+        assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+        assert_eq!(settings.bridge_flow, 0.9);
+        assert_eq!(settings.elephant_foot_compensation, 0.15);
+        assert!(settings.arc_fitting);
+        assert_eq!(settings.wall_order, crate::WallOrder::OuterInner);
+        assert!(!settings.spiral_vase);
+        assert!(settings.fuzzy_skin);
+        assert_eq!(settings.fuzzy_skin_thickness, 0.2);
+        assert_eq!(settings.fuzzy_skin_point_distance, 0.6);
+        assert!(settings.ironing);
+        assert_eq!(settings.ironing_type, crate::IroningType::Top);
+        assert_eq!(settings.ironing_flow, 12.0);
+        assert_eq!(settings.ironing_spacing, 0.15);
+        assert_eq!(settings.ironing_speed, 30.0);
+        assert!(settings.ensure_vertical_shell_thickness);
+        assert_eq!(settings.small_perimeter_threshold, 0.0);
+        assert_eq!(settings.overhang_fan_speed, 90.0);
+        // Every top surface, no ironing, and what has no counterpart.
+        let mut settings = Settings::default();
+        import_orca(r#"{ "ironing_type": "top" }"#, &mut settings).unwrap();
+        assert!(settings.ironing);
+        assert_eq!(settings.ironing_type, crate::IroningType::All);
+        import_orca(r#"{ "ironing_type": "no ironing" }"#, &mut settings).unwrap();
+        assert!(!settings.ironing);
+        let json = r#"{ "ironing_type": "solid", "fuzzy_skin": "allwalls",
+            "wall_sequence": "inner-outer-inner wall" }"#;
+        let import = import_orca(json, &mut Settings::default()).unwrap();
+        let skipped: Vec<&str> = import.skipped.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(skipped, ["fuzzy_skin", "ironing_type", "wall_sequence"]);
     }
 
     #[test]
