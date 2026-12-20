@@ -213,6 +213,7 @@ fn german(text: &str) -> Option<&'static str> {
         "G-code (.gcode)" => "G-Code (.gcode)",
         "Gap fill" => "Lückenfüllung",
         "Generating paths" => "Pfade werden erzeugt",
+        "Global" => "Global",
         "Has settings of its own" => "Hat eigene Einstellungen",
         "Height" => "Höhe",
         "Height above the bed in mm" => "Höhe über dem Bett in mm",
@@ -437,7 +438,13 @@ fn german(text: &str) -> Option<&'static str> {
         "Segments of this layer shown, in printing order" => {
             "Gezeigte Abschnitte dieser Schicht, in Druckreihenfolge"
         }
+        "Select a part, volume or height range in the object list." => {
+            "In der Objektliste ein Teil, Volumen oder einen Höhenbereich wählen."
+        }
         "Select all" => "Alle wählen",
+        "Select an object to edit its own settings." => {
+            "Ein Objekt wählen, um seine eigenen Einstellungen zu bearbeiten."
+        }
         "Select none" => "Keine wählen",
         "Send G-code" => "G-Code senden",
         "Send the G-code of this plate to a printer that runs Moonraker (Klipper) or OctoPrint." => {
