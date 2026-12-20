@@ -128,6 +128,7 @@ fn settings_reference_is_current() {
                 | "single_extruder_multi_material"
                 | "ooze_prevention"
                 | "prime_tower_fillet_wall"
+                | "interlocking_beam"
                 | "toolchange_cyclic_first_layer"
                 | "support_soluble"
                 | "support_on_build_plate_only"

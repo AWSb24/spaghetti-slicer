@@ -22,6 +22,8 @@ enum Action {
     Move { point: usize, z: f64, height: f64 },
     /// Removes a point of the profile.
     Remove(usize),
+    /// Evens out the layer heights of the profile.
+    Smooth,
     /// Drops the whole profile.
     Reset,
 }
@@ -196,9 +198,19 @@ impl super::App {
                                 }
                             });
                     }
-                    ui.add_enabled_ui(!points.is_empty(), |ui| {
-                        if ui.button(tr("Reset")).clicked() {
-                            actions.push(Action::Reset);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!points.is_empty(), |ui| {
+                            if ui.button(tr("Reset")).clicked() {
+                                actions.push(Action::Reset);
+                            }
+                        });
+                        if points.len() >= 3
+                            && ui
+                                .button(tr("Smooth"))
+                                .on_hover_text(tr("Even out the layer heights with the neighbours"))
+                                .clicked()
+                        {
+                            actions.push(Action::Smooth);
                         }
                     });
                     if let Some((of, error)) = &panel.error
@@ -218,6 +230,7 @@ impl super::App {
                         .plate
                         .move_layer_point(index, point, z, height, settings),
                     Action::Remove(point) => Ok(self.plate.remove_layer_point(index, point)),
+                    Action::Smooth => self.plate.smooth_layer_profile(index, settings),
                     Action::Reset => Ok(self.plate.reset_layer_profile(index)),
                 };
                 panel.error = outcome.err().map(|error| (index, error.message));

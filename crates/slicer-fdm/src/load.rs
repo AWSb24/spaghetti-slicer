@@ -564,12 +564,21 @@ pub fn model_objects(
     warnings: &mut Diagnostics,
 ) -> Result<Vec<ModelObject>, Diagnostic> {
     let name = model.name;
+    let with_project = stored.is_some();
     let stored = stored.filter(|stored| !stored.objects.is_empty());
     let is_3mf = slicer_formats::looks_like_3mf(model.bytes);
     let negative = is_3mf && slicer_formats::has_negative_parts(model.bytes);
     let coloured = is_3mf && slicer_formats::has_modifier_extruders(model.bytes);
+    // The variable layer heights of a project count with its settings, as
+    // its other settings of objects do.
+    let profiles = if is_3mf && with_project {
+        slicer_formats::read_layer_profiles(model.bytes).unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let profiled = !profiles.is_empty();
     let filaments = settings.filament_colours().unwrap_or_default();
-    if stored.is_some() || negative || coloured {
+    if stored.is_some() || negative || coloured || profiled {
         let mut found = Diagnostics::new();
         let objects = slicer_formats::parse_3mf_plate_parts_with_filaments(
             model.bytes,
@@ -596,6 +605,7 @@ pub fn model_objects(
         if negative
             || supported
             || coloured
+            || profiled
             || by_id.iter().any(|(_, (own, ranges, modifiers))| {
                 own.is_some() || !ranges.is_empty() || !modifiers.is_empty()
             })
@@ -644,13 +654,31 @@ pub fn model_objects(
                             slicer_formats::SupportPart::Enforcer => SupportVolume::enforcer(mesh),
                         })
                         .collect();
-                    let (own, ranges, stored) =
+                    let (own, mut ranges, stored) =
                         match by_id.iter().find(|(known, _)| *known == object.id) {
                             Some((_, (own, ranges, stored))) => {
                                 (own.clone(), ranges.clone(), stored.as_slice())
                             }
                             None => (None, Vec::new(), &[][..]),
                         };
+                    // The profile's ranges come first: the object's own
+                    // ranges override them where they overlap.
+                    if let (Some(points), Some((lo, hi))) =
+                        (profiles.get(&object.id), object.mesh.bounds())
+                    {
+                        let label = format!("object {}", object.id);
+                        if let Some(profile) = crate::project_layer_profile(
+                            points,
+                            hi[2] - lo[2],
+                            &label,
+                            settings,
+                            warnings,
+                        ) {
+                            let mut all = profile.ranges();
+                            all.append(&mut ranges);
+                            ranges = all;
+                        }
+                    }
                     // Every modifier with settings or an extruder gets its
                     // volume.
                     let extruders = object.modifier_extruders;
@@ -751,9 +779,26 @@ impl Objects {
         for (index, model) in models.iter().enumerate() {
             let stored = stored.get(index).and_then(Option::as_ref);
             let layers = layers.get(index).map_or(&[][..], Vec::as_slice);
-            for (mesh, mut own, mut ranges, mut modifiers, mut negatives, volumes) in
+            // A project of Orca Slicer or Bambu Studio keeps its plates in a
+            // grid, one beside the other; bring the models of the chosen plate
+            // to where they stand on a bed of their own.
+            let origin = plate_grid_origin(*model, plate, settings);
+            for (mut mesh, mut own, mut ranges, mut modifiers, mut negatives, mut volumes) in
                 model_objects(*model, stored, settings, plate, warnings)?
             {
+                if origin != [0.0, 0.0] {
+                    let offset = [-origin[0], -origin[1], 0.0];
+                    mesh.translate(offset);
+                    for modifier in &mut modifiers {
+                        modifier.mesh.translate(offset);
+                    }
+                    for volume in &mut negatives {
+                        volume.translate(offset);
+                    }
+                    for volume in &mut volumes {
+                        volume.mesh.translate(offset);
+                    }
+                }
                 let whole = |layer: &&ObjectLayer| {
                     layer.range.is_none() && layer.modifier.is_none() && layer.negative.is_none()
                 };
@@ -1006,6 +1051,53 @@ fn move_parts(
     for volume in negatives.get_mut(object).into_iter().flatten() {
         apply(volume);
     }
+}
+
+/// Where Bambu Studio puts the plate with `index` (from 0) of `count` plates
+/// in its grid, in millimetres: one bed plus a fifth of a gap per step, the
+/// columns filled first and as many as the square root of `count`, rounded up.
+/// The first plate lies at the origin, the next ones to its right and below.
+pub fn plate_origin(index: u32, count: u32, bed: [f64; 2]) -> [f64; 2] {
+    let count = count.max(1);
+    let root = f64::from(count).sqrt();
+    let rounded = root.round();
+    let cols = if root > rounded {
+        rounded + 1.0
+    } else {
+        rounded
+    }
+    .max(1.0) as u32;
+    let col = index % cols;
+    let row = index / cols;
+    [
+        f64::from(col) * bed[0] * 1.2,
+        -f64::from(row) * bed[1] * 1.2,
+    ]
+}
+
+/// Where plate `plate` (from 1) of the project `model` lies in the grid of
+/// its plates, in millimetres; the origin for the first plate, for a file
+/// that is no project with several plates, and for a plate it does not have
+/// (reading it names that).
+fn plate_grid_origin(model: Model, plate: Option<u32>, settings: &Settings) -> [f64; 2] {
+    let Some(number) = plate.filter(|&number| number >= 2) else {
+        return [0.0, 0.0];
+    };
+    if !slicer_formats::looks_like_3mf(model.bytes) {
+        return [0.0, 0.0];
+    }
+    let Ok(plates) = slicer_formats::read_plates(model.bytes) else {
+        return [0.0, 0.0];
+    };
+    let count = plates.iter().map(|info| info.id).max().unwrap_or(0);
+    if number > count {
+        return [0.0, 0.0];
+    }
+    plate_origin(
+        number - 1,
+        count,
+        [settings.bed_size_x, settings.bed_size_y],
+    )
 }
 
 /// Moves the support blockers and enforcers of object `object` among

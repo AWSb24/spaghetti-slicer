@@ -10,6 +10,7 @@ pub mod brush_cursor;
 pub mod calibration;
 pub mod camera;
 mod circle;
+pub mod distance;
 pub mod filaments;
 mod fill;
 pub mod i18n;

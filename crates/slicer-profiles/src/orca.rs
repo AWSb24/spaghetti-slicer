@@ -697,6 +697,28 @@ const MAPPING: &[(&str, &str, Kind)] = &[
         "mmu_segmented_region_interlocking_depth",
         Kind::Number,
     ),
+    ("interlocking_beam", "interlocking_beam", Kind::Flag),
+    (
+        "interlocking_beam_width",
+        "interlocking_beam_width",
+        Kind::Number,
+    ),
+    (
+        "interlocking_orientation",
+        "interlocking_orientation",
+        Kind::Number,
+    ),
+    (
+        "interlocking_beam_layer_count",
+        "interlocking_beam_layer_count",
+        Kind::Number,
+    ),
+    ("interlocking_depth", "interlocking_depth", Kind::Number),
+    (
+        "interlocking_boundary_avoidance",
+        "interlocking_boundary_avoidance",
+        Kind::Number,
+    ),
 ];
 
 /// The speeds of the overhang bands, which apply only with Orca's

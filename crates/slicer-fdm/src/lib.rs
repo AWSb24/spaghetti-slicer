@@ -6,6 +6,7 @@ mod comb;
 mod features;
 mod flush;
 mod infill;
+mod interlock;
 mod lightning;
 pub mod load;
 mod locator;
@@ -37,7 +38,7 @@ pub use objects::{
     object_settings, range_settings, scopes, setting_entries,
 };
 pub use plate::{ARRANGE_GAP, Placement, arrange, arrange_objects, footprint, top_view};
-pub use profile::{LayerProfile, MAX_PROFILE_POINTS};
+pub use profile::{LayerProfile, MAX_PROFILE_POINTS, fewer_points, project_layer_profile};
 pub use support_volumes::{MAX_SUPPORT_VOLUMES, SupportVolume, SupportVolumeKind};
 pub use tower_footprint::tower_footprint;
 pub mod progress;
@@ -1459,28 +1460,51 @@ fn generate_together(
     // from vertical at the default layer height); without, only a full line
     // width is worth a warning.
     progress.start(Step::Geometry, slices.len());
-    let (reach, least) = if any_supports || enforcing {
-        let angle = settings.support_threshold_angle;
-        let reach = if angle > 0.0 {
+    let support_reach = |angle: f64| {
+        if angle > 0.0 {
             settings.layer_height / angle.to_radians().tan()
         } else {
             0.5 * settings.line_width
-        };
-        (reach, 0.01)
+        }
+    };
+    let (reach, least) = if any_supports || enforcing {
+        (support_reach(settings.support_threshold_angle), 0.01)
     } else {
         (settings.line_width, MIN_OVERHANG_AREA)
     };
     // The same angle reaches less far between slices closer together.
-    let reach_at = |index: usize| {
+    let scaled = |reach: f64, index: usize| {
         if settings.adaptive_layers || ranged {
             reach * (cut_heights[index] - cut_heights[index - 1]) / settings.layer_height
         } else {
             reach
         }
     };
+    let reach_at = |index: usize| scaled(reach, index);
+    // Groups of objects with an angle of their own for supports: what
+    // hangs over the layer below (all objects together) further than their
+    // angle allows counts, for each by its own region.
+    let own_angles = (any_supports || enforcing)
+        && groups.len() > 1
+        && object_regions.len() == groups.len()
+        && groups
+            .iter()
+            .any(|g| g.any(|s| s.support_threshold_angle != settings.support_threshold_angle));
     let hanging: Vec<Shapes> = parallel_map(slices.len(), |index| {
         if index == 0 {
             return Vec::new();
+        }
+        if own_angles {
+            let mut all = Shapes::new();
+            for (group, region) in groups.iter().zip(&object_regions) {
+                let reach = scaled(
+                    support_reach(group.at(cut_heights[index]).support_threshold_angle),
+                    index,
+                );
+                let below = polygon::offset(&slices[index - 1], reach);
+                all = polygon::union(&all, &polygon::difference(&region[index], &below));
+            }
+            return polygon::clean(all, least, 0.0);
         }
         let below = polygon::offset(&slices[index - 1], reach_at(index));
         polygon::clean(polygon::difference(&slices[index], &below), least, 0.0)
@@ -1594,7 +1618,12 @@ fn generate_together(
             } else {
                 f64::from(settings.wall_loops) * settings.line_width
             },
-            interlocking: settings.mmu_segmented_region_interlocking_depth,
+            // As in Orca, beams take the place of the deeper layers.
+            interlocking: if settings.interlocking_beam {
+                0.0
+            } else {
+                settings.mmu_segmented_region_interlocking_depth
+            },
             top: f64::from(settings.top_layer_count().max(1)) * settings.layer_height,
             bottom: f64::from(settings.bottom_layer_count().max(1)) * settings.layer_height,
         };
@@ -1669,6 +1698,25 @@ fn generate_together(
             });
             for (r, region) in &mut regions {
                 region[index] = if *r == e { all.clone() } else { Vec::new() };
+            }
+        }
+        // Where two extruders meet, beams of each reach into the other.
+        if settings.interlocking_beam {
+            let params = interlock::Params {
+                beam_width: settings.interlocking_beam_width,
+                rotation_deg: settings.interlocking_orientation,
+                beam_layers: settings.interlocking_beam_layer_count as usize,
+                depth: settings.interlocking_depth as usize,
+                avoidance: settings.interlocking_boundary_avoidance as usize,
+            };
+            for i in 0..regions.len() {
+                let (head, tail) = regions.split_at_mut(i + 1);
+                let Some((_, first)) = head.last_mut() else {
+                    continue;
+                };
+                for (_, second) in tail.iter_mut() {
+                    interlock::interlock(first, second, &params);
+                }
             }
         }
         regions
@@ -2590,6 +2638,10 @@ struct PrimeTower {
     /// The wall of every layer before it is turned, where it is not the
     /// square itself.
     walls: Vec<Shapes>,
+    /// With a cone wall, what the first layer's wall reaches beyond the
+    /// square (before turning), which the first layer fills solid; empty
+    /// otherwise.
+    caps: Shapes,
     /// What the foot of the tower covers on the bed.
     base: Shapes,
     /// The centre the tower is turned about, and by how many degrees.
@@ -2782,9 +2834,21 @@ impl PrimeTower {
         }
         // The brim ends at the edge of the bed.
         let brim = room.min(settings.prime_tower_brim_width);
+        // The cone bulges past the square on the first layer; as in Orca's
+        // `generate_support_cone_wall` (WipeTower2.cpp, commit
+        // 73b509bae6e2c43388be1c17ec69117b35bbc3fa) the bulges are filled
+        // solid there, with lines at 45 degrees.
+        let caps = match walls.get(start) {
+            Some(wall) if settings.prime_tower_wall == TowerWall::Cone => polygon::difference(
+                &polygon::offset(wall, -0.5 * width),
+                &polygon::offset(&footprint, -0.5 * width),
+            ),
+            _ => Shapes::new(),
+        };
         Some(Self {
             footprint,
             walls,
+            caps,
             base,
             centre,
             angle,
@@ -2947,6 +3011,10 @@ impl PrimeTower {
                 position,
                 paths,
             );
+        }
+        if draws && index == self.start && !self.caps.is_empty() {
+            let lines = polygon::hatch(&self.caps, width, HatchDirection::Diagonal45, 0.5 * width);
+            push_lines(lines, PathKind::PrimeTower, 2.0 * width, position, paths);
         }
         let Some(share) = share else {
             return;
@@ -9581,6 +9649,35 @@ mod tests {
         let cone = reach(&settings, 0);
         assert!(cone[0] < 10.0, "{cone:?}");
 
+        // The cone bulges past the square on the first layer, and that is
+        // filled with lines (open paths), not only outlined.
+        let tall = two_cubes(10.0, 12.0);
+        let caps = |settings: &Settings| {
+            let toolpaths = generate(&tall, settings).unwrap();
+            (toolpaths.layers[0].paths.iter())
+                .filter(|p| p.kind == PathKind::PrimeTower && !p.closed)
+                .flat_map(|p| &p.points)
+                .filter(|p| (p[1] - 150.0).abs() > 5.5)
+                .count()
+        };
+        // A narrow tower, so that the cone is wider than it is at its foot.
+        settings.prime_tower_width = 10.0;
+        assert!(caps(&settings) > 0);
+        settings.prime_tower_wall = TowerWall::Rectangle;
+        assert_eq!(caps(&settings), 0);
+        settings.prime_tower_wall = TowerWall::Cone;
+        // Higher up there is no fill past the square.
+        let layers = generate(&tall, &settings).unwrap().layers.len();
+        let last = generate(&tall, &settings).unwrap().layers[layers - 1]
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::PrimeTower && !p.closed)
+            .flat_map(|p| &p.points)
+            .filter(|p| (p[1] - 150.0).abs() > 5.5)
+            .count();
+        assert_eq!(last, 0);
+        settings.prime_tower_width = 20.0;
+
         // Turned by 45 degrees the corners point along the axes.
         settings.prime_tower_wall = TowerWall::Rectangle;
         settings.prime_tower_rotation_angle = 45.0;
@@ -9940,6 +10037,63 @@ mod tests {
             let ratio = length(layer) / length(&plain.layers[index]);
             assert!(ratio > 0.95 && ratio < 1.4, "layer {index}: {ratio}");
         }
+    }
+
+    #[test]
+    fn beam_interlocking_makes_two_extruders_reach_into_each_other() {
+        // Two cubes side by side, one for each extruder, touching.
+        let mut mesh = Mesh::cuboid(20.0, 20.0, 6.0);
+        let mut right = Mesh::cuboid(20.0, 20.0, 6.0);
+        right.translate([20.0, 0.0, 0.0]);
+        let left_triangles = mesh.triangles.len();
+        mesh.merge(&right);
+        mesh.extruders = (0..mesh.triangles.len())
+            .map(|i| u32::from(i >= left_triangles))
+            .collect();
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.prime_tower_width = 0.0;
+        settings.skirt_loops = 0;
+        let plain = generate(&mesh, &settings).unwrap();
+        settings.interlocking_beam = true;
+        settings.interlocking_boundary_avoidance = 0;
+        let woven = generate(&mesh, &settings).unwrap();
+        assert_eq!(plain.layers.len(), woven.layers.len());
+        // The boundary lies in the middle of everything printed.
+        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        for p in plain
+            .layers
+            .iter()
+            .flat_map(|l| &l.paths)
+            .flat_map(|p| &p.points)
+        {
+            low = low.min(p[0]);
+            high = high.max(p[0]);
+        }
+        let middle = 0.5 * (low + high);
+        let reach = |toolpaths: &Toolpaths, extruder: u32| {
+            (toolpaths.layers.iter())
+                .flat_map(|l| &l.paths)
+                .filter(|p| p.extruder == extruder && p.kind == PathKind::OuterWall)
+                .flat_map(|p| &p.points)
+                .fold(f64::MIN, |x, p| x.max(p[0]))
+        };
+        // Without, the left one stops at the boundary; with, its beams run
+        // past it, and the right one's beams run to the left of it.
+        assert!(
+            reach(&plain, 0) < middle + 0.5,
+            "{}",
+            reach(&plain, 0) - middle
+        );
+        assert!(
+            reach(&woven, 0) > middle + 0.5,
+            "{}",
+            reach(&woven, 0) - middle
+        );
+        // Settings that are off leave everything as it was.
+        settings.interlocking_beam = false;
+        let off = generate(&mesh, &settings).unwrap();
+        assert_eq!(off.layers, plain.layers);
     }
 
     #[test]

@@ -45,6 +45,10 @@ pub enum Tool {
     /// that does not turn away from the touched triangle by more than 80°
     /// (Orca's "Circle"); whole triangles, no splitting.
     Circle,
+    /// The connected patch of triangles around the touched one that have its
+    /// state, if the patch is smaller than the gap area (Orca's "Gap fill");
+    /// a larger patch, such as the whole unpainted model, is left alone.
+    GapFill,
 }
 
 /// The point in model coordinates that `matrix` (rotation, uniform scale
@@ -191,6 +195,8 @@ pub struct Pick {
     pub fill_same: bool,
     /// Thickness of the band of the height tool.
     pub band: f64,
+    /// Largest area in mm² of a patch the gap filler repaints.
+    pub gap_area: f64,
 }
 
 impl Pick {
@@ -202,6 +208,7 @@ impl Pick {
             fill_angle: 30.0,
             fill_same: false,
             band: 2.0,
+            gap_area: 2.0,
         }
     }
 }
@@ -219,7 +226,8 @@ fn state_of(mesh: &Mesh, index: usize, brush: Brush) -> u64 {
 /// triangle `hit` at `point` (model coordinates). `pick` says which triangles
 /// it paints: the brush splits the triangles at its rim first (a radius of 0
 /// paints the triangle `hit` as it is), the fill takes the surface around
-/// `hit`, the height tool a band of the whole model, split at its edges.
+/// `hit`, the gap filler does the same but only for a patch below its area,
+/// the height tool a band of the whole model, split at its edges.
 /// Returns whether anything changed; the plate then counts as changed.
 pub fn stroke(
     plate: &mut Plate,
@@ -266,6 +274,28 @@ pub fn stroke(
             let state = |i: usize| state_of(mesh, i, brush);
             let same: Option<&dyn Fn(usize) -> u64> = pick.fill_same.then_some(&state);
             fill::fill_region(mesh, hit, pick.fill_angle, same)
+        }
+        Tool::GapFill => {
+            if hit >= mesh.triangles.len() || !differs(mesh, hit, brush) {
+                return false;
+            }
+            let state = |i: usize| state_of(mesh, i, brush);
+            let patch = fill::fill_region(mesh, hit, 180.0, Some(&state));
+            // The model is in model coordinates, the limit on the bed.
+            let area: f64 = patch
+                .iter()
+                .filter_map(|&i| corners(mesh, i))
+                .map(|[a, b, c]| {
+                    let face = cross(sub(b, a), sub(c, a));
+                    dot(face, face).sqrt() / 2.0
+                })
+                .sum::<f64>()
+                * scale
+                * scale;
+            if patch.is_empty() || area >= pick.gap_area {
+                return false;
+            }
+            patch
         }
         Tool::Circle => {
             let reach = circle::circle_region(mesh, hit, point, pick.radius / scale, 80.0);
@@ -614,6 +644,68 @@ mod tests {
         assert!(stroke(&mut all, 0, top, point, none, Brush::Colour(1)));
         let mesh = &all.items[0].model.mesh;
         assert!((0..mesh.triangles.len()).all(|i| mesh.extruder(i) == 1));
+    }
+
+    #[test]
+    fn the_gap_filler_paints_only_small_patches() {
+        /// A cube of 2 mm, each triangle 2 mm², with one triangle painted.
+        fn gap_plate() -> Plate {
+            let model = Model::from_mesh("cube", Mesh::cuboid(2.0, 2.0, 2.0)).unwrap();
+            let item = Item::new(model, Placement::centered(&Settings::default()));
+            let mut plate = Plate::default();
+            plate.items.push(item);
+            assert!(paint(&mut plate.items[0], &[0], Brush::Colour(1)));
+            plate
+        }
+        let gap_pick = |gap_area: f64| Pick {
+            tool: Tool::GapFill,
+            gap_area,
+            ..Pick::sphere(2.0)
+        };
+        let point = [0.0, 0.0, 1.0];
+        let extruder = |plate: &Plate, index: usize| plate.items[0].model.mesh.extruder(index);
+
+        // The one painted triangle is a patch of 2 mm², below 3 mm².
+        let mut plate = gap_plate();
+        let count = plate.items[0].model.mesh.triangles.len();
+        assert!(stroke(
+            &mut plate,
+            0,
+            0,
+            point,
+            gap_pick(3.0),
+            Brush::Colour(2)
+        ));
+        assert_eq!(extruder(&plate, 0), 2);
+        assert!((1..count).all(|i| extruder(&plate, i) == 0));
+
+        // A limit below the area of the patch leaves it alone.
+        let mut plate = gap_plate();
+        let held = Arc::clone(&plate.items[0].model);
+        assert!(!stroke(
+            &mut plate,
+            0,
+            0,
+            point,
+            gap_pick(1.0),
+            Brush::Colour(2)
+        ));
+        assert_eq!(extruder(&plate, 0), 1);
+        assert!(Arc::ptr_eq(&held, &plate.items[0].model));
+
+        // The unpainted rest of the cube is far too large for the filler.
+        let mut plate = gap_plate();
+        let held = Arc::clone(&plate.items[0].model);
+        assert!(!stroke(
+            &mut plate,
+            0,
+            1,
+            point,
+            gap_pick(3.0),
+            Brush::Colour(2)
+        ));
+        assert_eq!(extruder(&plate, 1), 0);
+        assert!(Arc::ptr_eq(&held, &plate.items[0].model));
     }
 
     #[test]
