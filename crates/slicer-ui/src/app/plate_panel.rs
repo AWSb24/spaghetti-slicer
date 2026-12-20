@@ -8,7 +8,7 @@ use slicer_ui::i18n::tr;
 use crate::theme;
 
 /// Keys that may be overridden per plate.
-const PLATE_KEYS: [&str; 7] = [
+const PLATE_KEYS: [&str; 8] = [
     "prime_tower_x",
     "prime_tower_y",
     "prime_tower_width",
@@ -16,6 +16,7 @@ const PLATE_KEYS: [&str; 7] = [
     "sequential_print",
     "extruder_clearance_radius",
     "gantry_height",
+    "lid_height",
 ];
 
 impl super::App {

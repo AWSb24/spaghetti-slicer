@@ -1139,11 +1139,16 @@ pub fn orca_sequence_values(
     let radius =
         number("extruder_clearance_max_radius").or_else(|| number("extruder_clearance_radius"))?;
     let gantry = number("extruder_clearance_height_to_rod")?;
-    Some(vec![
+    let mut values = vec![
         ("sequential_print", "true".to_string()),
         ("extruder_clearance_radius", radius),
         ("gantry_height", gantry),
-    ])
+    ];
+    // The height of the lid is not needed: without it only the rod counts.
+    if let Some(lid) = number("extruder_clearance_height_to_lid") {
+        values.push(("lid_height", lid));
+    }
+    Some(values)
 }
 
 /// The temperatures and flow ratios of the filaments of an Orca or Bambu
@@ -2152,9 +2157,11 @@ mod tests {
     fn printing_by_object_needs_the_clearances_of_the_head() {
         let json = r#"{ "print_sequence": "by layer",
             "extruder_clearance_max_radius": "68",
-            "extruder_clearance_height_to_rod": "34" }"#;
+            "extruder_clearance_height_to_rod": "34",
+            "extruder_clearance_height_to_lid": "90" }"#;
         assert_eq!(orca_sequence_values(json, None), Some(Vec::new()));
         let values = orca_sequence_values(json, Some("by object")).unwrap();
+        assert_eq!(values[3], ("lid_height", "90".to_string()));
         assert_eq!(values[0], ("sequential_print", "true".to_string()));
         assert_eq!(values[1].1, "68");
         assert_eq!(values[2].1, "34");

@@ -218,6 +218,7 @@
     ("sequential_print", ""),
     ("extruder_clearance_radius", "mm"),
     ("gantry_height", "mm"),
+    ("lid_height", "mm"),
     ("arrange_outlines", ""),
     ("arrange_rotation", ""),
     ("arrange_nonconvex", ""),
