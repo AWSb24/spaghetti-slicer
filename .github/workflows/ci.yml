@@ -87,6 +87,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  audit:
+    name: Dependency advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Fails on a known vulnerability in Cargo.lock (RustSec advisory
+      # database); unmaintained or yanked crates are only reported.
+      - name: cargo audit
+        env:
+          RUSTFLAGS: ""
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
   identical-output:
     name: Identical G-code on all platforms
     needs: check
