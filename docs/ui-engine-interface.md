@@ -577,8 +577,16 @@ keeps the text (`keep_text` is `true`), since it edits it. Saving plain G-code o
 (`job::write_gcode_stream`, `write_gcode_with_pictures_to`) without a complete
 text; in the browser (no files) and for `.gcode.3mf` the text is written
 again whole. **Open:** the G-code view's text is written whole, not per layer; the
-rewrite blocks the UI thread for a large model; no browser benchmark (F8) yet,
-so the gain is not measured.
+rewrite blocks the UI thread for a large model; no browser benchmark (F8) yet.
+**Measured on the desktop (20 December 2026, release build, peak resident
+memory of the process, `job::tests::peak_memory_of_a_slice_with_and_without_text`,
+run by hand once per mode):** 3dbenchy (240 layers, text 2.5 MB) 103 MB with the
+text against 102 MB without; the largest corpus model, Tiny_Penguin_Keychain.stl
+(40 MB STL, 130 layers, text 3.4 MB) 286 MB against 287 MB. The text is about
+1 % of the peak; the toolpaths and the mesh dominate. Dropping the text
+therefore changes the peak very little; the gain that remains is the copies of
+the text in the browser's worker buffer, and that is small as well. A real
+saving needs smaller toolpaths (compact paths per layer), not a missing text.
 
 ### UI-G09 (P2): feature and layer statistics
 

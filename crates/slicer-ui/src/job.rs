@@ -650,6 +650,39 @@ mod tests {
         assert_eq!(streamed, written.output.gcode.as_bytes());
     }
 
+    /// Peak memory of a slice with and without the G-code text, for the
+    /// browser benchmark F8 on the desktop: run twice, as separate
+    /// processes, with `SLICE_MODE` set to `text` and to `preview`, and
+    /// `SLICE_MODEL` to a model file:
+    /// `cargo test -p slicer-ui --release peak_memory -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a benchmark, run by hand"]
+    fn peak_memory_of_a_slice_with_and_without_text() {
+        let (Ok(mode), Ok(path)) = (std::env::var("SLICE_MODE"), std::env::var("SLICE_MODEL"))
+        else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let (model, _) = crate::plate::load_model(&path, &bytes).unwrap();
+        let mut request = request();
+        let mut mesh = model.mesh.clone();
+        mesh.translate([110.0, 110.0, 0.0]);
+        request.objects = vec![mesh];
+        request.keep_text = mode == "text";
+        let result = slice(&request, &AtomicBool::new(false), &Progress::new()).unwrap();
+        let peak = std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find(|line| line.starts_with("VmHWM"))
+            .unwrap_or_default()
+            .to_owned();
+        println!(
+            "{mode}: {peak}, text {} bytes, {} layers",
+            result.output.gcode.len(),
+            result.output.stats.layers
+        );
+    }
+
     #[test]
     fn writing_stops_with_the_flag_of_the_job() {
         let request = request();
