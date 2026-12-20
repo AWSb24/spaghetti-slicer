@@ -118,14 +118,21 @@ pub fn add_thumbnails(
     placement: Placement,
     settings: &Settings,
 ) -> std::io::Result<()> {
+    insert_thumbnails(gcode, &pictures(meshes, placement, settings)?);
+    Ok(())
+}
+
+/// The pictures that `settings.thumbnails` asks for (see
+/// [`render_thumbnails`]); none if it asks for none.
+pub fn pictures(
+    meshes: &[Mesh],
+    placement: Placement,
+    settings: &Settings,
+) -> std::io::Result<Vec<Thumbnail>> {
     // Settings are checked when they are read, so sizes that cannot be
     // read do not get here.
     let sizes = settings.thumbnail_sizes().unwrap_or_default();
-    insert_thumbnails(
-        gcode,
-        &render_thumbnails(meshes, placement, &sizes, settings)?,
-    );
-    Ok(())
+    render_thumbnails(meshes, placement, &sizes, settings)
 }
 
 /// Standard base64 (RFC 4648, with `=` padding).
@@ -167,6 +174,18 @@ pub fn comment_block(thumbnail: &Thumbnail) -> String {
     }
     block.push_str("; thumbnail end\n;\n");
     block
+}
+
+/// How many lines [`insert_thumbnails`] adds to a file: none without
+/// pictures, otherwise a line of `;` and the lines of the blocks.
+pub fn lines_of(thumbnails: &[Thumbnail]) -> usize {
+    if thumbnails.is_empty() {
+        return 0;
+    }
+    1 + thumbnails
+        .iter()
+        .map(|t| comment_block(t).lines().count())
+        .sum::<usize>()
 }
 
 /// Puts the comment blocks of `thumbnails` into G-code written by

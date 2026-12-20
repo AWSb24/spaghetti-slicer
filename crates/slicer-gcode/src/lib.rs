@@ -3649,8 +3649,28 @@ pub fn write_gcode_to(
     progress: &Progress,
     sink: &mut dyn std::io::Write,
 ) -> Result<(Stats, GcodeMap), GcodeError> {
+    write_gcode_with_pictures_to(toolpaths, settings, stop, progress, &[], sink)
+}
+
+/// [`write_gcode_to`] with the comment blocks of `pictures` in the header,
+/// where [`thumbnails::insert_thumbnails`] puts them: the same bytes as
+/// writing the file whole and inserting them. The returned map is that of
+/// the file without them; shift it by [`thumbnails::lines_of`] `pictures`.
+///
+/// # Errors
+///
+/// Those of [`write_gcode_to`].
+pub fn write_gcode_with_pictures_to(
+    toolpaths: &Toolpaths,
+    settings: &Settings,
+    stop: &AtomicBool,
+    progress: &Progress,
+    pictures: &[thumbnails::Thumbnail],
+    sink: &mut dyn std::io::Write,
+) -> Result<(Stats, GcodeMap), GcodeError> {
     let spill = Spill::to_file()?;
     let (mut parts, map) = write_parts(toolpaths, settings, progress, Some(stop), Some(spill))?;
+    thumbnails::insert_thumbnails(&mut parts.head, pictures);
     sink.write_all(parts.head.as_bytes()).map_err(failed)?;
     if let Some(spill) = &mut parts.spilled {
         spill.copy_to(sink)?;
@@ -4328,7 +4348,33 @@ mod tests {
         assert_eq!(sink, output.gcode.as_bytes());
         assert_eq!((stats, streamed_map), (output.stats.clone(), map.clone()));
         let preview = preview_gcode(&toolpaths, &settings, &go, &Progress::new()).unwrap();
-        assert_eq!(preview, (output.stats, map));
+        assert_eq!(preview, (output.stats.clone(), map.clone()));
+        // With pictures: the same bytes as inserting them afterwards, and
+        // the number of lines they add is known beforehand.
+        let pictures = [thumbnails::Thumbnail {
+            width: 2,
+            height: 2,
+            png: vec![1, 2, 3, 4, 5, 6, 7],
+        }];
+        let mut with = Vec::new();
+        let (_, plain_map) = write_gcode_with_pictures_to(
+            &toolpaths,
+            &settings,
+            &go,
+            &Progress::new(),
+            &pictures,
+            &mut with,
+        )
+        .unwrap();
+        let mut whole = output.gcode.clone();
+        thumbnails::insert_thumbnails(&mut whole, &pictures);
+        assert_eq!(with, whole.as_bytes());
+        assert_eq!(plain_map, map);
+        assert_eq!(
+            whole.lines().count() - output.gcode.lines().count(),
+            thumbnails::lines_of(&pictures)
+        );
+        assert_eq!(thumbnails::lines_of(&[]), 0);
         // A sink that fails says so.
         struct Full;
         impl std::io::Write for Full {

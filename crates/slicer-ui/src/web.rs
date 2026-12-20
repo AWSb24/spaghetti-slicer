@@ -102,6 +102,12 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
     String::from_utf8(read(path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
+/// A file to stream into: none in the browser, which only downloads whole
+/// buffers (see `native::create`).
+pub fn create(_path: &Path) -> Option<io::Result<io::BufWriter<std::fs::File>>> {
+    None
+}
+
 /// Offers `bytes` as a download named after the last part of `path`.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path

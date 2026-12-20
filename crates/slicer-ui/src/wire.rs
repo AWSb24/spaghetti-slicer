@@ -41,6 +41,7 @@ pub fn encode_request(request: &SliceRequest) -> Vec<u8> {
         objects,
         settings,
         own,
+        keep_text,
     } = request;
     let mut out = Writer::default();
     out.text(&settings.to_toml());
@@ -49,6 +50,7 @@ pub fn encode_request(request: &SliceRequest) -> Vec<u8> {
         write_mesh(&mut out, mesh);
     }
     write_own(&mut out, own);
+    out.bool(*keep_text);
     out.0
 }
 
@@ -63,13 +65,14 @@ pub fn decode_request(bytes: &[u8]) -> Result<SliceRequest, Diagnostic> {
     }
     let settings = Settings::from_toml(&text).map_err(|e| e.diagnostic())?;
     let objects = input.list(read_mesh).map_err(|_| malformed())?;
-    let own = read_own(&mut input)
-        .and_then(|own| input.end().map(|()| own))
-        .map_err(|_| malformed())?;
+    let own = read_own(&mut input).map_err(|_| malformed())?;
+    let keep_text = input.bool().map_err(|_| malformed())?;
+    input.end().map_err(|_| malformed())?;
     Ok(SliceRequest {
         objects,
         settings,
         own,
+        keep_text,
     })
 }
 
@@ -892,6 +895,7 @@ mod tests {
         SliceRequest {
             objects: vec![cube, second],
             settings,
+            keep_text: true,
             own: PlateOwnSettings {
                 object_settings: vec![None, Some(own)],
                 ranges: vec![
@@ -923,18 +927,26 @@ mod tests {
 
     #[test]
     fn request_round_trips() {
-        let request = request();
-        let bytes = encode_request(&request);
+        let sent = request();
+        assert!(sent.keep_text);
+        let bytes = encode_request(&sent);
         let back = decode_request(&bytes).unwrap();
-        assert_eq!(back.objects, request.objects);
-        assert_eq!(back.settings, request.settings);
-        assert_eq!(back.own, request.own);
+        assert_eq!(back.objects, sent.objects);
+        assert_eq!(back.settings, sent.settings);
+        assert_eq!(back.own, sent.own);
+        assert!(back.keep_text);
         // Cut short or with bytes left over, it is rejected.
         assert!(decode_request(&bytes[..bytes.len() - 1]).is_err());
         let mut longer = bytes.clone();
         longer.push(0);
         assert!(decode_request(&longer).is_err());
         assert!(decode_request(&[]).is_err());
+        // A preview without text travels too.
+        let preview = SliceRequest {
+            keep_text: false,
+            ..request()
+        };
+        assert!(!decode_request(&encode_request(&preview)).unwrap().keep_text);
     }
 
     #[test]

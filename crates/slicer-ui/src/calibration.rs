@@ -139,6 +139,7 @@ mod tests {
             objects: plate.meshes(),
             settings: sliced_with,
             own: PlateOwnSettings::default(),
+            keep_text: true,
         };
         let mut result = slice(&request, &AtomicBool::new(false), &Progress::new()).unwrap();
         assert!(!result.output.gcode.contains("M104 S210\n"));

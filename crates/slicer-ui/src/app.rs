@@ -21,7 +21,7 @@ use slicer_profiles::Settings;
 use slicer_ui::camera::CameraView;
 use slicer_ui::filaments;
 use slicer_ui::job::{
-    CheckJob, SliceJob, SliceRequest, SliceResult, encode_output, format_duration,
+    CheckJob, SliceJob, SliceRequest, SliceResult, encode_output, format_duration, gcode_text,
     object_usage_rows, with_output_extension,
 };
 use slicer_ui::paint::stroke;
@@ -140,8 +140,12 @@ struct Sliced {
     settings: Settings,
     placements: Vec<Placement>,
     serial: u64,
-    /// Lines and layers of the G-code, for the G-code view.
+    /// Lines and layers of the G-code, for the G-code view; empty while the
+    /// result carries no text (see [`App::ensure_gcode_text`]).
     gcode: GcodeIndex,
+    /// What the slice was made with, to write the G-code text again when a
+    /// preview-only result needs it.
+    request: Option<SliceRequest>,
 }
 
 /// The steepest tilt of a cutting plane in degrees.
@@ -308,6 +312,8 @@ pub struct App {
     /// The settings to slice with, rebuilt every frame.
     current: Result<Settings, Diagnostic>,
     job: Option<SliceJob>,
+    /// The request `job` runs, for the slice it gives.
+    job_request: Option<SliceRequest>,
     /// The check of the plate before slicing, for its repair warnings and
     /// for errors that would stop the slice.
     check: Option<PlateCheck>,
@@ -436,6 +442,7 @@ impl App {
             base,
             overrides: String::new(),
             job: None,
+            job_request: None,
             check: None,
             queue: Vec::new(),
             sliced: None,
@@ -983,6 +990,7 @@ impl App {
                 objects: self.plate.meshes(),
                 settings,
                 own,
+                keep_text: false,
             });
             let Some(check) = &mut self.check else {
                 return;
@@ -1058,8 +1066,10 @@ impl App {
             objects: self.plate.meshes(),
             settings,
             own,
+            keep_text: false,
         };
         let request = self.calibrated(request);
+        self.job_request = Some(request.clone());
         let ctx = ctx.clone();
         self.job = Some(SliceJob::start(request, move || ctx.request_repaint()));
     }
@@ -1126,6 +1136,7 @@ impl App {
                     }
                     self.sliced = Some(Sliced {
                         gcode: GcodeIndex::new(&result.output.gcode),
+                        request: self.job_request.take(),
                         lengths: length_by_kind(&result.toolpaths.layers),
                         result,
                         settings,
@@ -1159,6 +1170,35 @@ impl App {
         })
     }
 
+    /// Writes the G-code text of the shown slice again if it is a preview
+    /// without one, and indexes it for the G-code view. Done in the calling
+    /// thread, once per slice, when the view, a save or the device page
+    /// first needs the text.
+    fn ensure_gcode_text(&mut self) {
+        let Some(sliced) = &mut self.sliced else {
+            return;
+        };
+        if !sliced.result.output.gcode.is_empty() {
+            return;
+        }
+        let Some(request) = &sliced.request else {
+            return;
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        match gcode_text(
+            &sliced.result.toolpaths,
+            request,
+            &stop,
+            &slicer_fdm::Progress::new(),
+        ) {
+            Ok(text) => {
+                sliced.gcode = GcodeIndex::new(&text);
+                sliced.result.output.gcode = text;
+            }
+            Err(error) => self.notes.push(Note::from(&error)),
+        }
+    }
+
     fn save(&mut self, gcode_3mf: bool) {
         let Some(sliced) = &self.sliced else {
             return;
@@ -1180,6 +1220,37 @@ impl App {
         };
         let path = PathBuf::from(with_output_extension(&path.to_string_lossy(), gcode_3mf));
         let name = path.to_string_lossy().into_owned();
+        // Plain G-code of a preview slice goes to the file layer by layer,
+        // without a complete text, where the platform has files.
+        if !gcode_3mf
+            && sliced.result.output.gcode.is_empty()
+            && let Some(request) = &sliced.request
+            && let Some(file) = platform::create(&path)
+        {
+            let streamed = file
+                .map_err(|e| format!("{name}: {e}"))
+                .and_then(|mut file| {
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    slicer_ui::job::write_gcode_stream(
+                        &sliced.result.toolpaths,
+                        request,
+                        &stop,
+                        &slicer_fdm::Progress::new(),
+                        &mut file,
+                    )
+                    .map_err(|e| e.message)?;
+                    std::io::Write::flush(&mut file).map_err(|e| format!("{name}: {e}"))
+                });
+            match streamed {
+                Ok(()) => self.note(Level::Info, format!("Saved {name}")),
+                Err(text) => self.note(Level::Error, text),
+            }
+            return;
+        }
+        self.ensure_gcode_text();
+        let Some(sliced) = &self.sliced else {
+            return;
+        };
         let objects = self.plate.meshes();
         let written = encode_output(&sliced.result.output, &sliced.settings, &objects, &name)
             .map_err(|e| e.message)
@@ -1745,6 +1816,9 @@ impl App {
     /// The G-code of the shown layer at the bottom left of the preview, with
     /// the line of the last shown move marked.
     fn gcode_view(&mut self, ctx: &egui::Context, canvas: Rect) {
+        if self.gcode_open {
+            self.ensure_gcode_text();
+        }
         let Some(sliced) = &self.sliced else {
             return;
         };
@@ -3999,6 +4073,7 @@ impl App {
 
     /// The Device tab: sends the G-code of the shown plate to a printer.
     fn device_page(&mut self, ui: &mut egui::Ui) {
+        self.ensure_gcode_text();
         let model_name = self
             .plate
             .items

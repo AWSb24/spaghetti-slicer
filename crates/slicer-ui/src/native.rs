@@ -21,6 +21,12 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::write(path, bytes)
 }
 
+/// A file to stream into, where the platform has files: the desktop does,
+/// the browser (`None`) only downloads whole buffers.
+pub fn create(path: &Path) -> Option<io::Result<io::BufWriter<std::fs::File>>> {
+    Some(std::fs::File::create(path).map(io::BufWriter::new))
+}
+
 /// Keeps a file the app made, such as an imported profile: on the
 /// desktop it is written.
 pub fn keep(path: &Path, bytes: &[u8]) -> io::Result<()> {

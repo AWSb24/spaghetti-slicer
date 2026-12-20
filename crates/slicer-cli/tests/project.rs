@@ -159,6 +159,7 @@ fn app_gcode_with(path: &Path, index: usize, edit: impl Fn(&mut Plate)) -> Strin
     let request = SliceRequest {
         objects: plate.meshes(),
         own: plate.own_settings(&settings).unwrap(),
+        keep_text: true,
         settings,
     };
     let result = slice(&request, &AtomicBool::new(false), &Progress::new()).unwrap();
