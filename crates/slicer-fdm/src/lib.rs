@@ -1460,28 +1460,51 @@ fn generate_together(
     // from vertical at the default layer height); without, only a full line
     // width is worth a warning.
     progress.start(Step::Geometry, slices.len());
-    let (reach, least) = if any_supports || enforcing {
-        let angle = settings.support_threshold_angle;
-        let reach = if angle > 0.0 {
+    let support_reach = |angle: f64| {
+        if angle > 0.0 {
             settings.layer_height / angle.to_radians().tan()
         } else {
             0.5 * settings.line_width
-        };
-        (reach, 0.01)
+        }
+    };
+    let (reach, least) = if any_supports || enforcing {
+        (support_reach(settings.support_threshold_angle), 0.01)
     } else {
         (settings.line_width, MIN_OVERHANG_AREA)
     };
     // The same angle reaches less far between slices closer together.
-    let reach_at = |index: usize| {
+    let scaled = |reach: f64, index: usize| {
         if settings.adaptive_layers || ranged {
             reach * (cut_heights[index] - cut_heights[index - 1]) / settings.layer_height
         } else {
             reach
         }
     };
+    let reach_at = |index: usize| scaled(reach, index);
+    // Groups of objects with an angle of their own for supports: what
+    // hangs over the layer below (all objects together) further than their
+    // angle allows counts, for each by its own region.
+    let own_angles = (any_supports || enforcing)
+        && groups.len() > 1
+        && object_regions.len() == groups.len()
+        && groups
+            .iter()
+            .any(|g| g.any(|s| s.support_threshold_angle != settings.support_threshold_angle));
     let hanging: Vec<Shapes> = parallel_map(slices.len(), |index| {
         if index == 0 {
             return Vec::new();
+        }
+        if own_angles {
+            let mut all = Shapes::new();
+            for (group, region) in groups.iter().zip(&object_regions) {
+                let reach = scaled(
+                    support_reach(group.at(cut_heights[index]).support_threshold_angle),
+                    index,
+                );
+                let below = polygon::offset(&slices[index - 1], reach);
+                all = polygon::union(&all, &polygon::difference(&region[index], &below));
+            }
+            return polygon::clean(all, least, 0.0);
         }
         let below = polygon::offset(&slices[index - 1], reach_at(index));
         polygon::clean(polygon::difference(&slices[index], &below), least, 0.0)
