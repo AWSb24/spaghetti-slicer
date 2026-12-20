@@ -273,8 +273,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Join" => "Vereinigen",
         "Keep what they have in common" => "Nur den gemeinsamen Teil behalten",
         "Layer:" => "Schicht:",
-        "Measure: click two points on the models, a third for the angle (Esc to stop)" => {
-            "Messen: zwei Punkte auf den Modellen anklicken, ein dritter für den Winkel (Esc beendet)"
+        "Measure: click two points on the models, a third for the angle, Shift-click for the wall thickness (Esc to stop)" => {
+            "Messen: zwei Punkte auf den Modellen anklicken, ein dritter für den Winkel, Umschalt+Klick für die Wanddicke (Esc beendet)"
         }
         "Layers" => "Schichten",
         "Object" => "Objekt",

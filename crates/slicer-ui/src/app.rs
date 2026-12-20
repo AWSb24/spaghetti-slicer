@@ -3103,7 +3103,7 @@ impl App {
                                         ui,
                                         Icon::Ruler,
                                         34.0,
-                                        "Measure: click two points on the models, a third for the angle (Esc to stop)",
+                                        "Measure: click two points on the models, a third for the angle, Shift-click for the wall thickness (Esc to stop)",
                                         self.measure.is_some(),
                                     )
                                 })
@@ -3918,6 +3918,52 @@ impl App {
         }
     }
 
+    /// Measures how thick the wall behind `point` is on triangle `triangle`
+    /// of model `model` (a Shift-click with the measuring tool) and draws
+    /// the measured stretch from the point inwards.
+    fn wall_thickness_at(&mut self, model: usize, triangle: usize, point: [f64; 3]) {
+        let Some(item) = self.plate.items.get(model) else {
+            return;
+        };
+        let mesh = placed_mesh(&item.model, &item.placement);
+        let corners = mesh.triangles.get(triangle).and_then(|corners| {
+            let [a, b, c] = corners.map(|index| mesh.vertices.get(index as usize).copied());
+            Some([a?, b?, c?])
+        });
+        let Some([a, b, c]) = corners else {
+            return;
+        };
+        // Cross product of the edges; on a mesh that is wound correctly it
+        // points outwards, so the wall lies behind the point along -normal.
+        let u = [0, 1, 2].map(|i| b[i] - a[i]);
+        let v = [0, 1, 2].map(|i| c[i] - a[i]);
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        if length < 1e-12 {
+            self.note(Level::Warning, "The clicked triangle has no area");
+            return;
+        }
+        match slicer_ui::distance::wall_thickness(&mesh, point, normal) {
+            Some(thickness) => {
+                self.note(Level::Info, format!("Wall thickness {:.2} mm", thickness));
+                let n = [normal[0] / length, normal[1] / length, normal[2] / length];
+                self.measure = Some(vec![
+                    point,
+                    [
+                        point[0] - n[0] * thickness,
+                        point[1] - n[1] * thickness,
+                        point[2] - n[2] * thickness,
+                    ],
+                ]);
+            }
+            None => self.note(Level::Warning, "No wall found behind this point"),
+        }
+    }
+
     /// Joins, subtracts or intersects the selected models (see
     /// [`Plate::combine`]) and says what came of it.
     fn combine_selected(&mut self, how: Combine) {
@@ -4224,6 +4270,11 @@ impl App {
             }
             Event::Face(index, triangle) => self.lay_on_face(index, triangle),
             Event::Measure(point) => self.measure_point(point),
+            Event::Wall {
+                model,
+                triangle,
+                point,
+            } => self.wall_thickness_at(model, triangle, point),
             Event::Paint(index, triangle, point) => {
                 if let Some(state) = self.paint {
                     // The panel's hints are about the selected object.
@@ -4922,6 +4973,46 @@ mod tests {
             last.text
         );
         // The measurement is drawn between the two closest points.
+        let points = app.measure.clone().unwrap();
+        assert_eq!(points.len(), 2);
+        let drawn = slicer_ui::scene::measure(points[0], points[1]);
+        assert!((drawn.distance - 10.0).abs() < 1e-6, "{drawn:?}");
+    }
+
+    #[test]
+    fn shift_click_measures_the_thickness_of_the_wall() {
+        let mut app = App::new(&[], None);
+        let cube = Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 10.0)).unwrap();
+        app.plate.add(cube, &app.base);
+        let placed = {
+            let item = app.plate.items.first().unwrap();
+            placed_mesh(&item.model, &item.placement)
+        };
+        // The cube stands on the bed, from z = 0 to z = 10.
+        let (low, high) = placed.bounds().unwrap();
+        assert!(low[2].abs() < 1e-9, "{low:?}");
+        assert!((high[2] - 10.0).abs() < 1e-9, "{high:?}");
+
+        // A triangle of the top face: all three corners lie at z = 10.
+        let top = placed
+            .triangles
+            .iter()
+            .position(|corners| {
+                corners
+                    .iter()
+                    .all(|&index| (placed.vertices[index as usize][2] - 10.0).abs() < 1e-9)
+            })
+            .unwrap();
+        let [a, b, c] = placed.triangles[top].map(|index| placed.vertices[index as usize]);
+        let point = [0, 1, 2].map(|axis| (a[axis] + b[axis] + c[axis]) / 3.0);
+
+        app.measure = Some(Vec::new());
+        app.wall_thickness_at(0, top, point);
+
+        let last = app.notes.last().unwrap();
+        assert_eq!(last.level, Level::Info);
+        assert_eq!(last.text, "Wall thickness 10.00 mm");
+        // The measured stretch runs from the click down through the model.
         let points = app.measure.clone().unwrap();
         assert_eq!(points.len(), 2);
         let drawn = slicer_ui::scene::measure(points[0], points[1]);
