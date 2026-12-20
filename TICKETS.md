@@ -84,19 +84,19 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 | T-007 | Task | Testkorpus und Referenzmodelle zusammenstellen | M | T-002 | R13, Metriken |
 
 **T-001 Cargo-Workspace und Crate-Gerüst**
-- [ ] Workspace mit `slicer-core`, `-fdm`, `-gcode`, `-formats`, `-profiles`, `-cli`, `-server` (leer, aber baubar)
-- [ ] `slicer-core` hat keine Abhängigkeit auf Dateisystem, Netzwerk oder UI
-- [ ] Einheitliche Lint- und Format-Konfiguration; `cargo build` und `cargo test` laufen ohne weitere Schritte
+- [x] Workspace mit `slicer-core`, `-fdm`, `-gcode`, `-formats`, `-profiles`, `-cli`, `-server` (leer, aber baubar)
+- [x] `slicer-core` hat keine Abhängigkeit auf Dateisystem, Netzwerk oder UI
+- [x] Einheitliche Lint- und Format-Konfiguration; `cargo build` und `cargo test` laufen ohne weitere Schritte
 
 **T-002 Lizenz und Clean-Room-Regeln**
-- [ ] Lizenzentscheidung dokumentiert, Lizenzdateien im Repo
-- [ ] `CONTRIBUTING.md` mit Regel: kein Quelltext aus AGPL-Slicern lesen oder übernehmen; Algorithmen mit Quellenangabe (Paper, Doku, eigener Entwurf)
+- [x] Lizenzentscheidung dokumentiert, Lizenzdateien im Repo
+- [x] `CONTRIBUTING.md` mit Regel: kein Quelltext aus AGPL-Slicern lesen oder übernehmen; Algorithmen mit Quellenangabe (Paper, Doku, eigener Entwurf)
 
 **T-003 Polygon-Bibliothek evaluieren** (Zeitbox: 1 Woche)
-- [ ] Kandidaten-Crates für Offset, Vereinigung, Differenz, Schnitt verglichen: Robustheit bei entarteten Eingaben, Ganzzahl-Koordinaten, Lizenz, Wartungsstand, Geschwindigkeit
-- [ ] Prüfung mit realen Schichtkonturen (dünne Wände, spitze Winkel, sich berührende Konturen)
-- [ ] Entscheidung „Crate X" oder „Eigenbau" schriftlich begründet; bei Eigenbau neue Tickets und neue Schätzung
-- [ ] Koordinatendarstellung festgelegt (Ganzzahl-Einheit und Auflösung) als Grundlage für plattformgleiche Ausgabe
+- [x] Kandidaten-Crates für Offset, Vereinigung, Differenz, Schnitt verglichen: Robustheit bei entarteten Eingaben, Ganzzahl-Koordinaten, Lizenz, Wartungsstand, Geschwindigkeit
+- [x] Prüfung mit realen Schichtkonturen (dünne Wände, spitze Winkel, sich berührende Konturen)
+- [x] Entscheidung „Crate X" oder „Eigenbau" schriftlich begründet; bei Eigenbau neue Tickets und neue Schätzung
+- [x] Koordinatendarstellung festgelegt (Ganzzahl-Einheit und Auflösung) als Grundlage für plattformgleiche Ausgabe
 
 **T-004 X1C: fremden G-Code von SD-Karte drucken** (Zeitbox: wenige Tage)
 - [ ] Geklärt, welche Dateiform der X1C annimmt (reine `.gcode`-Datei oder `.gcode.3mf`-Container) und was der Container mindestens enthalten muss
@@ -106,17 +106,17 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 - **Sicherheit:** erste Versuche mit reduzierten Temperaturen und Geschwindigkeiten, Drucker beaufsichtigen
 
 **T-005 CI auf drei Plattformen**
-- [ ] Build, Tests, Lints bei jedem Push auf Windows, Linux, macOS
+- [x] Build, Tests, Lints bei jedem Push auf Windows, Linux, macOS
 - [ ] Build-Cache eingerichtet; Laufzeit dokumentiert
 
 **T-006 Fehler- und Warnungsmodell**
-- [ ] Einheitliche Fehlertypen mit stabilem Code, Meldung und Kontext (Datei, Schlüssel, Wert)
-- [ ] Warnungen werden gesammelt und nicht nur geloggt; serialisierbar als JSON
+- [x] Einheitliche Fehlertypen mit stabilem Code, Meldung und Kontext (Datei, Schlüssel, Wert)
+- [x] Warnungen werden gesammelt und nicht nur geloggt; serialisierbar als JSON
 
 **T-007 Testkorpus und Referenzmodelle**
-- [ ] Fünf Referenzmodelle festgelegt (Benchy, 20-mm-Würfel, drei weitere mit Überhang-freier Geometrie, dünnen Wänden, Löchern)
-- [ ] Korpus aus frei lizenzierten Modellen angelegt, Lizenzen vermerkt; Ziel 200, Start mit 30
-- [ ] Bewusst defekte Dateien für Importer-Tests
+- [x] Fünf Referenzmodelle festgelegt (Benchy, 20-mm-Würfel, drei weitere mit Überhang-freier Geometrie, dünnen Wänden, Löchern)
+- [x] Korpus aus frei lizenzierten Modellen angelegt, Lizenzen vermerkt; Ziel 200, Start mit 30
+- [x] Bewusst defekte Dateien für Importer-Tests
 
 ---
 
@@ -131,24 +131,24 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 | T-014 | Task | Fuzzing der Importer | M | T-011, T-012 |
 
 **T-010 Mesh-Datenstruktur**
-- [ ] Indiziertes Dreiecksnetz, Bounding Box, Volumen, Transformation (verschieben, drehen, skalieren)
-- [ ] Zusammenführen doppelter Eckpunkte
+- [x] Indiziertes Dreiecksnetz, Bounding Box, Volumen, Transformation (verschieben, drehen, skalieren)
+- [x] Zusammenführen doppelter Eckpunkte
 
 **T-011 STL-Import**
-- [ ] Binär und ASCII werden erkannt und gelesen
-- [ ] Abgeschnittene, leere oder falsch deklarierte Dateien ergeben einen Fehler mit Ursache, keinen Absturz
+- [x] Binär und ASCII werden erkannt und gelesen
+- [x] Abgeschnittene, leere oder falsch deklarierte Dateien ergeben einen Fehler mit Ursache, keinen Absturz
 
 **T-012 3MF-Import**
-- [ ] Geometrie und Objekt-Transformationen aus dem 3MF-Kernformat; mehrere Objekte pro Datei
-- [ ] Unbekannte Erweiterungen werden ignoriert und als Warnung gemeldet
+- [x] Geometrie und Objekt-Transformationen aus dem 3MF-Kernformat; mehrere Objekte pro Datei
+- [x] Unbekannte Erweiterungen werden ignoriert und als Warnung gemeldet
 
 **T-013 Mesh-Prüfung und Reparatur**
-- [ ] Erkennung: offene Kanten, umgedrehte Flächen, entartete Dreiecke, nicht-mannigfaltige Kanten; Warnung mit Art und Anzahl
-- [ ] Reparatur einfacher Fälle (Normalen ausrichten, entartete Dreiecke entfernen, kleine Löcher schließen)
-- [ ] Nicht reparierbare Modelle werden klar gemeldet
+- [x] Erkennung: offene Kanten, umgedrehte Flächen, entartete Dreiecke, nicht-mannigfaltige Kanten; Warnung mit Art und Anzahl
+- [x] Reparatur einfacher Fälle (Normalen ausrichten, entartete Dreiecke entfernen, kleine Löcher schließen)
+- [x] Nicht reparierbare Modelle werden klar gemeldet
 
 **T-014 Fuzzing der Importer**
-- [ ] Fuzz-Ziele für STL und 3MF; läuft regelmäßig in CI
+- [x] Fuzz-Ziele für STL und 3MF; läuft regelmäßig in CI
 - [ ] Gefundene Abstürze als Regressionstests abgelegt
 
 ---
@@ -194,12 +194,12 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 | T-036 | Task | Retraction, Z-Hop, Geschwindigkeiten, Lüfter, Temperaturen | M | T-035 |
 
 **T-030 Perimeter**
-- [ ] Einstellbare Wandzahl, Reihenfolge innen/außen wählbar
+- [x] Einstellbare Wandzahl, Reihenfolge innen/außen wählbar
 - [ ] Wandstärke am Kalibrierwürfel ±0,05 mm (rechnerisch im Test, am Druck in T-060)
 - [ ] Bereiche schmaler als eine Linienbreite: kein Absturz, keine Überextrusion, Warnung
 
 **T-031 Infill**
-- [ ] Geradlinig und Gitter, Dichte 0–100 %, Winkel einstellbar und schichtweise wechselnd
+- [x] Geradlinig und Gitter, Dichte 0–100 %, Winkel einstellbar und schichtweise wechselnd
 - [ ] Einstellbare Überlappung mit den Perimetern
 
 **T-032 Deck- und Bodenschichten**
@@ -207,7 +207,7 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 - [ ] Kein sichtbares Infill an Außenflächen der Referenzmodelle (Prüfung in T-060)
 
 **T-033 Skirt und Brim**
-- [ ] Abstand, Linienzahl, Brim-Breite einstellbar; mehrere Objekte auf der Platte berücksichtigt
+- [x] Abstand, Linienzahl, Brim-Breite einstellbar; mehrere Objekte auf der Platte berücksichtigt
 
 **T-034 Extrusionsmodell**
 - [ ] Extrusionsmenge aus Linienbreite, Schichthöhe, Filamentdurchmesser, Flussfaktor
@@ -237,14 +237,14 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 | T-046 | Task | Plattformgleiche Ausgabe absichern | M | T-041, T-005 |
 
 **T-040 Profile**
-- [ ] Drei Ebenen (Drucker, Material, Prozess), dokumentiertes Textformat, Vererbung
-- [ ] Schema mit Typ, Einheit, Bereich, Standardwert je Einstellung; daraus erzeugte Referenzdokumentation
-- [ ] Fehler nennen Schlüssel, Wert und erlaubten Bereich; unbekannte Schlüssel werden abgelehnt
-- [ ] Profile tragen eine Technologie-Kennung (FDM/SLA)
+- [x] Drei Ebenen (Drucker, Material, Prozess), dokumentiertes Textformat, Vererbung
+- [x] Schema mit Typ, Einheit, Bereich, Standardwert je Einstellung; daraus erzeugte Referenzdokumentation
+- [x] Fehler nennen Schlüssel, Wert und erlaubten Bereich; unbekannte Schlüssel werden abgelehnt
+- [x] Profile tragen eine Technologie-Kennung (FDM/SLA)
 
 **T-041 G-Code-Writer**
-- [ ] Flavor-Schnittstelle; Marlin und Klipper umgesetzt; relative und absolute Extrusion
-- [ ] Kommentare zum Linientyp, Kopf mit Version und Einstellungen
+- [x] Flavor-Schnittstelle; Marlin und Klipper umgesetzt; relative und absolute Extrusion
+- [x] Kommentare zum Linientyp, Kopf mit Version und Einstellungen
 - [ ] Neuer Flavor erfordert keine Änderung an `slicer-fdm`
 - [ ] Im Release als „nicht an Hardware verifiziert" gekennzeichnet
 
@@ -253,11 +253,11 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 - [ ] Ohne AMS, ein Material
 
 **T-043 Platzhalter**
-- [ ] Dokumentierte Variablen (Temperaturen, Bauraum, Schichthöhe, erste-Schicht-Werte) in Start-/End-G-Code
-- [ ] Unbekannter Platzhalter ergibt einen Fehler mit Position
+- [x] Dokumentierte Variablen (Temperaturen, Bauraum, Schichthöhe, erste-Schicht-Werte) in Start-/End-G-Code
+- [x] Unbekannter Platzhalter ergibt einen Fehler mit Position
 
 **T-044 Schätzung**
-- [ ] Druckzeit unter Berücksichtigung von Beschleunigung; Materialverbrauch in Länge, Volumen, Gewicht
+- [x] Druckzeit unter Berücksichtigung von Beschleunigung; Materialverbrauch in Länge, Volumen, Gewicht
 - [ ] Abweichung der Zeit gegen echten Druck gemessen und dokumentiert (Zielwert nach erster Messung festlegen)
 
 **T-045 X1C-Profile**
@@ -265,9 +265,9 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 - [ ] Auswirkung der offenen Lizenzfrage Q6 vermerkt
 
 **T-046 Plattformgleiche Ausgabe**
-- [ ] CI vergleicht G-Code der Referenzmodelle zwischen Windows, Linux, macOS byteweise
+- [x] CI vergleicht G-Code der Referenzmodelle zwischen Windows, Linux, macOS byteweise
 - [ ] Zahlenformatierung und Rundung zentral an einer Stelle
-- [ ] Sollausgaben („Golden Files") mit dokumentiertem Verfahren zur Aktualisierung
+- [x] Sollausgaben („Golden Files") mit dokumentiertem Verfahren zur Aktualisierung
 
 ---
 
@@ -284,34 +284,34 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 | T-056 | Task | Release-Pipeline für Binaries und Image | M | T-055, T-005 |
 
 **T-050 CLI**
-- [ ] `slice` mit Modell und Profilen erzeugt die Ausgabedatei, Exit-Code 0
-- [ ] Fehler: Exit-Code ungleich 0, Ursache auf stderr; mit `--json` maschinenlesbar
-- [ ] Statistik (Zeit, Material, Schichtzahl) und Warnungen als JSON; einzelne Einstellungen per Argument überschreibbar
+- [x] `slice` mit Modell und Profilen erzeugt die Ausgabedatei, Exit-Code 0
+- [x] Fehler: Exit-Code ungleich 0, Ursache auf stderr; mit `--json` maschinenlesbar
+- [x] Statistik (Zeit, Material, Schichtzahl) und Warnungen als JSON; einzelne Einstellungen per Argument überschreibbar
 
 **T-051 Server-Grundgerüst**
-- [ ] Konfiguration ausschließlich über Umgebungsvariablen; Health-Endpunkt
-- [ ] Strukturierte Logs; sauberes Herunterfahren
+- [x] Konfiguration ausschließlich über Umgebungsvariablen; Health-Endpunkt
+- [x] Strukturierte Logs; sauberes Herunterfahren
 
 **T-052 Auftrags-API**
-- [ ] Anlegen (Modell + Profile), Status, Ergebnis, Statistik, Abbrechen unter `/v1/`
-- [ ] Anlegen antwortet sofort mit Auftrags-ID; Slicing im Hintergrund
-- [ ] Begrenzte Parallelität, weitere Aufträge warten; Ergebnisse verfallen nach konfigurierbarer Zeit
-- [ ] Fehler im gleichen Format wie die CLI
+- [x] Anlegen (Modell + Profile), Status, Ergebnis, Statistik, Abbrechen unter `/v1/`
+- [x] Anlegen antwortet sofort mit Auftrags-ID; Slicing im Hintergrund
+- [x] Begrenzte Parallelität, weitere Aufträge warten; Ergebnisse verfallen nach konfigurierbarer Zeit
+- [x] Fehler im gleichen Format wie die CLI
 
 **T-053 Authentifizierung und Limits**
-- [ ] Mit konfiguriertem Token werden Anfragen ohne Token abgelehnt
-- [ ] Zu große Uploads werden mit passendem Status abgelehnt, ohne die Datei vollständig zu puffern
+- [x] Mit konfiguriertem Token werden Anfragen ohne Token abgelehnt
+- [x] Zu große Uploads werden mit passendem Status abgelehnt, ohne die Datei vollständig zu puffern
 
 **T-054 OpenAPI**
 - [ ] Beschreibung wird aus dem Code erzeugt und vom Server ausgeliefert; CI prüft Übereinstimmung
 
 **T-055 Docker-Image**
-- [ ] Mehrstufiger Build, minimales Laufzeit-Image, Nicht-Root, amd64 und arm64
-- [ ] `docker run` mit Port-Freigabe genügt; Größe gemessen gegen Ziel ≤ 50 MB
+- [x] Mehrstufiger Build, minimales Laufzeit-Image, Nicht-Root, amd64 und arm64
+- [x] `docker run` mit Port-Freigabe genügt; Größe gemessen gegen Ziel ≤ 50 MB
 
 **T-056 Release-Pipeline**
 - [ ] Getaggte Version erzeugt Binaries für drei Betriebssysteme und das Image
-- [ ] Prüfsummen und Änderungsprotokoll
+- [x] Prüfsummen und Änderungsprotokoll
 
 ---
 
@@ -329,11 +329,11 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 - [ ] Gefundene Fehler als Tickets; Wiederholung nach Korrektur einplanen (Puffer: diese Schleife läuft erfahrungsgemäß mehrfach)
 
 **T-061 Benchmarks**
-- [ ] Slicing-Zeit und Spitzenspeicher für die Referenzmodelle, in CI verfolgt
-- [ ] Vergleichsmessung mit Orca auf demselben Rechner mit dokumentierten, möglichst vergleichbaren Einstellungen (nur als Programm ausführen, Quelltext nicht lesen)
+- [x] Slicing-Zeit und Spitzenspeicher für die Referenzmodelle, in CI verfolgt
+- [x] Vergleichsmessung mit Orca auf demselben Rechner mit dokumentierten, möglichst vergleichbaren Einstellungen (nur als Programm ausführen, Quelltext nicht lesen)
 
 **T-062 Dokumentation**
-- [ ] README mit Schnellstart für CLI und Docker; Profil-Referenz; API-Beispiele
+- [x] README mit Schnellstart für CLI und Docker; Profil-Referenz; API-Beispiele
 - [ ] Bekannte Einschränkungen: keine Stützen, Marlin/Klipper nicht an Hardware verifiziert
 
 ---
