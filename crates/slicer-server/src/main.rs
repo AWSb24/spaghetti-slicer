@@ -27,7 +27,12 @@ async fn shutdown_signal() {
 }
 
 fn main() -> ExitCode {
-    let config = match Config::from_env() {
+    // An exposed server without a token is refused here already, so the
+    // message is logged as a configuration error.
+    let config = match Config::from_env().and_then(|config| {
+        config.check_exposure()?;
+        Ok(config)
+    }) {
         Ok(config) => config,
         Err(message) => {
             log("error", "server.config", json!({ "message": message }));

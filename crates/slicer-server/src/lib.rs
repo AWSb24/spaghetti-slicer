@@ -42,6 +42,12 @@ pub struct Config {
     pub result_ttl: Duration,
     /// If set, requests to `/v1/` need this bearer token (`SPAGHETTI_TOKEN`).
     pub token: Option<String>,
+    /// Lets [`serve`] start without a token on an address other machines can
+    /// reach (`SPAGHETTI_ALLOW_NO_TOKEN=1`). Without it, that is refused.
+    pub allow_no_token: bool,
+    /// Longest time one job may slice before it is stopped and fails with
+    /// `job.timeout` (`SPAGHETTI_JOB_TIMEOUT_SECONDS`, `0` for no limit).
+    pub job_timeout: Option<Duration>,
     /// If set, finished jobs are kept in this directory and survive a
     /// restart (`SPAGHETTI_DATA_DIR`).
     pub data_dir: Option<PathBuf>,
@@ -63,6 +69,8 @@ impl Default for Config {
             max_upload_bytes: 256 << 20,
             result_ttl: Duration::from_secs(3600),
             token: None,
+            allow_no_token: false,
+            job_timeout: Some(Duration::from_secs(600)),
             data_dir: None,
             printers: Vec::new(),
             web_dir: None,
@@ -134,6 +142,17 @@ impl Config {
                 None => Ok(default),
             }
         }
+        /// An on/off variable: unset or empty is off.
+        fn switch(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Result<bool, String> {
+            let text = lookup(name).unwrap_or_default();
+            match text.trim().to_ascii_lowercase().as_str() {
+                "" | "0" | "false" | "no" => Ok(false),
+                "1" | "true" | "yes" => Ok(true),
+                _ => Err(format!(
+                    "{name} has an invalid value '{text}', expected 1 or 0"
+                )),
+            }
+        }
         let defaults = Self::default();
         let config = Self {
             listen: parse(&lookup, "SPAGHETTI_LISTEN", defaults.listen)?,
@@ -150,6 +169,15 @@ impl Config {
                 defaults.result_ttl.as_secs(),
             )?),
             token: lookup("SPAGHETTI_TOKEN").filter(|token| !token.is_empty()),
+            allow_no_token: switch(&lookup, "SPAGHETTI_ALLOW_NO_TOKEN")?,
+            job_timeout: match parse(
+                &lookup,
+                "SPAGHETTI_JOB_TIMEOUT_SECONDS",
+                defaults.job_timeout.map_or(0, |limit| limit.as_secs()),
+            )? {
+                0 => None,
+                seconds => Some(Duration::from_secs(seconds)),
+            },
             data_dir: lookup("SPAGHETTI_DATA_DIR")
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),
@@ -162,6 +190,22 @@ impl Config {
             return Err("SPAGHETTI_WORKERS must be at least 1".to_string());
         }
         Ok(config)
+    }
+
+    /// Refuses a server that anyone on the network could use: no token, an
+    /// address other machines can reach, and no explicit
+    /// `SPAGHETTI_ALLOW_NO_TOKEN`. Such a server slices for anyone and, with
+    /// printers configured, starts prints for anyone.
+    pub fn check_exposure(&self) -> Result<(), String> {
+        if self.token.is_some() || self.allow_no_token || self.listen.ip().is_loopback() {
+            return Ok(());
+        }
+        Err(format!(
+            "SPAGHETTI_TOKEN is not set, but {} can be reached from other machines. \
+             Set SPAGHETTI_TOKEN, listen on 127.0.0.1 (SPAGHETTI_LISTEN), \
+             or set SPAGHETTI_ALLOW_NO_TOKEN=1 to run without a token on purpose",
+            self.listen
+        ))
     }
 }
 
@@ -1462,14 +1506,33 @@ async fn run_job(app: App, id: Uuid, input: JobInput) {
         }
     };
     let started = Instant::now();
-    let outcome = tokio::task::spawn_blocking(move || slice(&input, &stop, &progress))
-        .await
-        .unwrap_or_else(|_| {
+    let watched = stop.clone();
+    let mut handle = tokio::task::spawn_blocking(move || slice(&input, &stop, &progress));
+    let joined = match app.config.job_timeout {
+        Some(limit) => tokio::time::timeout(limit, &mut handle).await.ok(),
+        None => Some((&mut handle).await),
+    };
+    let outcome = match joined {
+        Some(joined) => joined.unwrap_or_else(|_| {
             Err(Diagnostic::error(
                 "server.internal",
                 "slicing stopped unexpectedly",
             ))
-        });
+        }),
+        None => {
+            // Over the limit: ask the slice to stop and keep the worker slot
+            // until it has, so a stuck job cannot take more than its share.
+            watched.store(true, Ordering::Relaxed);
+            let _ = handle.await;
+            Err(Diagnostic::error(
+                "job.timeout",
+                format!(
+                    "slicing took longer than the limit of {} s",
+                    app.config.job_timeout.map_or(0, |limit| limit.as_secs())
+                ),
+            ))
+        }
+    };
 
     let mut job = {
         let jobs = app.jobs();
@@ -1724,6 +1787,7 @@ pub async fn serve(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    config.check_exposure().map_err(std::io::Error::other)?;
     let app = App::new(config);
     let listener = tokio::net::TcpListener::bind(app.config.listen).await?;
     log(
@@ -1734,6 +1798,7 @@ pub async fn serve(
             "listen": listener.local_addr()?.to_string(),
             "workers": app.config.workers,
             "auth": app.config.token.is_some(),
+            "job_timeout_s": app.config.job_timeout.map(|limit| limit.as_secs()),
             "printers": app.config.printers.iter().map(|(name, _)| name).collect::<Vec<_>>(),
         }),
     );

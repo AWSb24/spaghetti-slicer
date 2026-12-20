@@ -13,12 +13,22 @@
 #   docker compose --profile before up -d --build before   # http://localhost:18458/app/
 #
 # Run one at a time for a clean measurement.
+#
+# The server refuses to start without a token when other machines can reach
+# it, and in a container they can. Put the token in a file `.env` next to
+# this one (it is not committed):
+#
+#   echo "SPAGHETTI_TOKEN=$(openssl rand -hex 16)" > .env
+#
+# The browser app at /app/ needs no token; the API at /v1/ does.
 services:
   after:
     build:
       context: .
       dockerfile: Dockerfile.web
     image: spaghetti-slicer-web:after
+    environment:
+      SPAGHETTI_TOKEN: ${SPAGHETTI_TOKEN:?set SPAGHETTI_TOKEN in .env, see compose.yaml}
     ports:
       - "18457:8080"
   before:

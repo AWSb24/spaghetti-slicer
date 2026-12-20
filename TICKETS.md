@@ -310,7 +310,7 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 
 **T-055 Docker-Image**
 - [x] Mehrstufiger Build, minimales Laufzeit-Image, Nicht-Root, amd64 und arm64
-- [x] `docker run` mit Port-Freigabe genügt; Größe gemessen gegen Ziel ≤ 50 MB
+- [x] `docker run` mit Port-Freigabe genügt; Größe gemessen gegen Ziel ≤ 50 MB (seit 20.12.2026 zusätzlich `-e SPAGHETTI_TOKEN=…` nötig, siehe Startschutz)
 
 **T-056 Release-Pipeline**
 - [ ] Getaggte Version erzeugt Binaries für drei Betriebssysteme und das Image

@@ -4,7 +4,7 @@
 # the memory benchmark in docs/browser-benchmark.md):
 #
 #   docker build -f Dockerfile.web -t spaghetti-slicer-web .
-#   docker run --rm -p 8080:8080 spaghetti-slicer-web
+#   docker run --rm -p 8080:8080 -e SPAGHETTI_TOKEN=change-me spaghetti-slicer-web
 #
 # and open http://localhost:8080/app/ . The image is the one of `Dockerfile`
 # plus the built app in /web; it is not built by the CI or the release.

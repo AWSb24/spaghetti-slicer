@@ -303,8 +303,10 @@ The same app runs in a browser. Build it with `bash tools/build-web.sh` (needs `
 Start the server; it listens on port 8080:
 
 ```bash
-cargo run --release -p slicer-server
+SPAGHETTI_LISTEN=127.0.0.1:8080 cargo run --release -p slicer-server
 ```
+
+Without `SPAGHETTI_TOKEN` the server only starts on an address other machines cannot reach (`127.0.0.1`, `::1`); on any other address, the default `0.0.0.0:8080` and every container included, it refuses to start and says why. `SPAGHETTI_ALLOW_NO_TOKEN=1` lets it start without a token anyway, for a network you trust. With a token, add `-H "Authorization: Bearer <token>"` to the `curl` calls below.
 
 Or build and run the container image (runs as an unprivileged user, contains the server and the command line tool):
 
@@ -376,7 +378,7 @@ curl -F model=@project.3mf -F plate=2 localhost:8080/v1/jobs
 | `GET /v1/jobs/{id}/gcode.3mf` | The same G-code as a project file for Bambu Lab printers (untested on a printer, like the file the command line tool writes) |
 | `DELETE /v1/jobs/{id}` | Cancel an unfinished job or delete a finished one |
 
-Errors have the same shape and codes as the command line tool, plus `request.invalid`, `request.too_large`, `request.unauthorized`, `request.not_found`, `job.not_found`, `job.no_result` and `server.busy`. Jobs live in memory and are lost on restart. Cancelling a job that is already being sliced discards its result but does not stop the computation.
+Errors have the same shape and codes as the command line tool, plus `request.invalid`, `request.too_large`, `request.unauthorized`, `request.not_found`, `job.not_found`, `job.no_result`, `job.timeout` and `server.busy`. Jobs live in memory; finished ones survive a restart only with `SPAGHETTI_DATA_DIR`. Cancelling a job that is already being sliced stops the computation and frees its worker.
 
 The server is configured through environment variables only:
 
@@ -387,7 +389,9 @@ The server is configured through environment variables only:
 | `SPAGHETTI_MAX_PENDING` | `100` | Unfinished jobs accepted before new ones get `503` |
 | `SPAGHETTI_MAX_UPLOAD_BYTES` | `268435456` | Largest request body |
 | `SPAGHETTI_RESULT_TTL_SECONDS` | `3600` | How long finished jobs are kept |
-| `SPAGHETTI_TOKEN` | unset | If set, `/v1/` requires `Authorization: Bearer <token>` |
+| `SPAGHETTI_TOKEN` | unset | If set, `/v1/` requires `Authorization: Bearer <token>`. Required unless the server listens on `127.0.0.1`/`::1` or `SPAGHETTI_ALLOW_NO_TOKEN=1` is set |
+| `SPAGHETTI_ALLOW_NO_TOKEN` | `0` | `1` starts the server without a token on an address other machines can reach. Anyone who can reach the port can then slice, and start prints on the configured printers |
+| `SPAGHETTI_JOB_TIMEOUT_SECONDS` | `600` | Longest time one job may slice (waiting in the queue not counted); a job over it is stopped at the next checkpoint of slicing or G-code writing (reading the model is not interrupted) and fails with `job.timeout`; its worker stays busy until then. `0` for no limit |
 | `SPAGHETTI_PRINTERS` | unset | Printers jobs may be sent to, as `name=address,…` (e.g. `shop=moonraker://10.0.0.5:7125`). Callers can only name these; without `SPAGHETTI_TOKEN` anyone who can reach the port can start prints on them |
 | `SPAGHETTI_PRINTER_KEY_<NAME>` | unset | API key of printer NAME (upper case) |
 | `SPAGHETTI_WEB_DIR` | unset | Directory with the built browser app, served at `/app/` |

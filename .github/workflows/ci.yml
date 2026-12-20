@@ -185,16 +185,23 @@ jobs:
 
       - name: Slice through the API
         run: |
-          docker run -d --name slicer -p 8080:8080 spaghetti-slicer
+          docker run -d --name slicer -p 8080:8080 -e SPAGHETTI_TOKEN=ci-token spaghetti-slicer
+          auth='Authorization: Bearer ci-token'
           for _ in $(seq 30); do curl -fs localhost:8080/health && break; sleep 1; done
-          id=$(curl -fs -F model=@examples/gear_with_hub.stl localhost:8080/v1/jobs | jq -r .id)
+          id=$(curl -fs -H "$auth" -F model=@examples/gear_with_hub.stl localhost:8080/v1/jobs | jq -r .id)
           for _ in $(seq 60); do
-            status=$(curl -fs "localhost:8080/v1/jobs/$id" | jq -r .status)
+            status=$(curl -fs -H "$auth" "localhost:8080/v1/jobs/$id" | jq -r .status)
             [ "$status" = queued ] || [ "$status" = running ] || break
             sleep 1
           done
           test "$status" = done
-          curl -fs "localhost:8080/v1/jobs/$id/gcode" -o api.gcode
+          curl -fs -H "$auth" "localhost:8080/v1/jobs/$id/gcode" -o api.gcode
+
+      - name: Without a token the image refuses to start
+        run: |
+          code=0
+          timeout 20 docker run --rm spaghetti-slicer || code=$?
+          test "$code" = 1
 
       - name: Same G-code from the command line tool in the image
         run: |
