@@ -29,6 +29,10 @@ pub struct SliceRequest {
     /// support volumes of every object of its own, in the order of
     /// `objects` (see [`crate::plate::Plate::own_settings`]).
     pub own: PlateOwnSettings,
+    /// Whether the result carries the G-code text; `false` for a preview
+    /// only, whose text is written again by [`gcode_text`] when it is
+    /// needed.
+    pub keep_text: bool,
 }
 
 /// A finished slice.
@@ -79,13 +83,61 @@ pub fn slice(
     if stop.load(Ordering::Relaxed) {
         return Err(slicer_fdm::FdmError::Cancelled.diagnostic());
     }
-    let (output, map) = write(&toolpaths, request, stop, progress)?;
+    let (output, map) = if request.keep_text {
+        write(&toolpaths, request, stop, progress)?
+    } else {
+        preview(&toolpaths, request, stop, progress)?
+    };
     Ok(SliceResult {
         toolpaths,
         output,
         map: Some(map),
         warnings,
     })
+}
+
+/// The statistics of the G-code of `toolpaths` and where every path is in
+/// it, with the pictures of the plate counted in, but without keeping the
+/// text (see [`SliceRequest::keep_text`]). `stop` and `progress` are as in
+/// [`write`]; the pictures cannot be stopped, so they are left out when
+/// `stop` is set by then.
+fn preview(
+    toolpaths: &Toolpaths,
+    request: &SliceRequest,
+    stop: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Output, GcodeMap), Diagnostic> {
+    let settings = &request.settings;
+    let (stats, mut map) = slicer_gcode::preview_gcode(toolpaths, settings, stop, progress)
+        .map_err(|e| e.diagnostic())?;
+    if stop.load(Ordering::Relaxed) {
+        return Err(slicer_fdm::FdmError::Cancelled.diagnostic());
+    }
+    let pictures = slicer_gcode::thumbnails::pictures(
+        &request.objects,
+        slicer_fdm::Placement::AsGiven,
+        settings,
+    )
+    .map_err(|e| Diagnostic::error("thumbnail.encode", e.to_string()))?;
+    // The pictures go in above the paths.
+    map.shift(slicer_gcode::thumbnails::lines_of(&pictures));
+    let output = Output {
+        gcode: String::new(),
+        stats,
+    };
+    Ok((output, map))
+}
+
+/// The G-code of `toolpaths` as [`slice`] writes it, with the pictures of
+/// the plate: for a slice made with [`SliceRequest::keep_text`] `false`,
+/// which carries no text. `stop` and `progress` are as in [`slice`].
+pub fn gcode_text(
+    toolpaths: &Toolpaths,
+    request: &SliceRequest,
+    stop: &AtomicBool,
+    progress: &Progress,
+) -> Result<String, Diagnostic> {
+    write(toolpaths, request, stop, progress).map(|(output, _)| output.gcode)
 }
 
 /// Writes the G-code of `toolpaths` with the pictures of the plate, and
@@ -414,6 +466,7 @@ mod tests {
             objects: vec![cube_at([60.0, 130.0])],
             settings: Settings::default(),
             own: PlateOwnSettings::default(),
+            keep_text: true,
         }
     }
 
@@ -547,6 +600,26 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_keeps_no_text_and_gives_it_again_when_needed() {
+        let mut full = request();
+        full.settings.thumbnails = "32x32".into();
+        let preview = SliceRequest {
+            keep_text: false,
+            ..full.clone()
+        };
+        let stop = AtomicBool::new(false);
+        let written = slice(&full, &stop, &Progress::new()).unwrap();
+        let kept = slice(&preview, &stop, &Progress::new()).unwrap();
+        // The statistics and the map are those of the whole G-code.
+        assert_eq!(kept.output.stats, written.output.stats);
+        assert_eq!(kept.map, written.map);
+        assert!(written.output.gcode.contains("\n; thumbnail begin 32x32 "));
+        assert!(kept.output.gcode.is_empty());
+        let text = gcode_text(&kept.toolpaths, &preview, &stop, &Progress::new()).unwrap();
+        assert_eq!(text, written.output.gcode);
+    }
+
+    #[test]
     fn writing_stops_with_the_flag_of_the_job() {
         let request = request();
         let toolpaths = slicer_fdm::generate_plate_with_own_settings(
@@ -654,6 +727,7 @@ mod tests {
             objects: plate.meshes(),
             settings: settings.clone(),
             own: plate.own_settings(&settings).unwrap(),
+            keep_text: true,
         };
         let plain = SliceJob::start(request(&plate), || {}).wait().unwrap();
         let mut solid = Mesh::cuboid(40.0, 40.0, 10.0);

@@ -143,6 +143,9 @@ impl App {
         if let Some((settings, finish)) = prepared {
             request.settings = settings;
             self.calibrate.finish = Some(finish);
+            // The calibration changes the G-code afterwards, so the slice
+            // has to write and keep it.
+            request.keep_text = true;
         }
         request
     }

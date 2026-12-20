@@ -565,11 +565,19 @@ saving a `.gcode` file makes no second copy (it cloned the whole string
 before); a `.gcode.3mf` still builds its archive from it. Copies of the text on
 the desktop while a result is shown: the one in `SliceResult`. In the browser
 (unchanged, not measured): the one in the worker, the encoded buffer, the
-page's copy of the transferred buffer and the decoded string. **Open:** a
-slice that keeps no text (`preview_gcode`) with the G-code view asking the
-engine for the text of a layer on demand, and an export that streams with
-`write_gcode_to`; both need the G-code view and the calibration to stop
-reading `output.gcode`, and a browser benchmark (F8) to show the gain.
+page's copy of the transferred buffer and the decoded string. **Preview without text (20 December 2026).** A normal slice now
+runs `preview_gcode` (`SliceRequest::keep_text` is `false`): the result has
+statistics and the line map, with the lines of the pictures counted in
+(`thumbnails::pictures`, `thumbnails::lines_of`), but an empty
+`output.gcode`. This also keeps the text out of the worker's encoded buffer and
+the page's copies. The UI keeps the request and writes the text again
+(`job::gcode_text`, in the calling thread, once per slice) when the G-code
+view is opened, a file is saved or the Device page is shown. A calibration slice
+keeps the text (`keep_text` is `true`), since it edits it. **Open:** the text is
+written again whole, not per layer, and a save does not stream with
+`write_gcode_to` (`write_gcode_with_pictures_to` is ready for it); the
+rewrite blocks the UI thread for a large model; no browser benchmark (F8) yet,
+so the gain is not measured.
 
 ### UI-G09 (P2): feature and layer statistics
 
