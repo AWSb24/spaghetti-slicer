@@ -124,6 +124,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Angle limit (°)" => "Winkelgrenze (°)",
         "Only through the same state" => "Nur durch gleichen Zustand",
         "Band height (mm)" => "Bandhöhe (mm)",
+        "Click a small patch to paint it over." => "Kleinen Fleck anklicken, um ihn zu übermalen.",
         "Click on a model to fill the surface around the click. Press Esc to stop." => {
             "Auf ein Modell klicken, um die Fläche um den Klick zu füllen. Esc beendet."
         }
@@ -214,7 +215,9 @@ fn german(text: &str) -> Option<&'static str> {
         "Front view" => "Vorne",
         "Fuzzy skin" => "Rauhe Oberfläche",
         "G-code (.gcode)" => "G-Code (.gcode)",
+        "Gap area" => "Lückenfläche",
         "Gap fill" => "Lückenfüllung",
+        "Gap filler" => "Lückenfüller",
         "Generating paths" => "Pfade werden erzeugt",
         "Has settings of its own" => "Hat eigene Einstellungen",
         "Height" => "Höhe",
