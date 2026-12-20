@@ -473,7 +473,7 @@ fn orca_profiles_become_a_settings_file() {
     .unwrap();
     fs::write(
         &process,
-        r#"{"name": "Process", "layer_height": "0.12", "sparse_infill_density": "20%", "ironing_type": "top"}"#,
+        r#"{"name": "Process", "layer_height": "0.12", "sparse_infill_density": "20%", "accel_to_decel_enable": "1"}"#,
     )
     .unwrap();
     let settings = dir.join("imported.toml");
@@ -487,7 +487,7 @@ fn orca_profiles_become_a_settings_file() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let report = text(&out.stderr);
     assert!(
-        report.contains("ironing_type: no matching setting"),
+        report.contains("accel_to_decel_enable: no matching setting"),
         "{report}"
     );
     assert!(
