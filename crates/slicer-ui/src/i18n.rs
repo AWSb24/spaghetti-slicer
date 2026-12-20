@@ -125,6 +125,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Angle limit (°)" => "Winkelgrenze (°)",
         "Only through the same state" => "Nur durch gleichen Zustand",
         "Band height (mm)" => "Bandhöhe (mm)",
+        "Click a small patch to paint it over." => "Kleinen Fleck anklicken, um ihn zu übermalen.",
         "Click on a model to fill the surface around the click. Press Esc to stop." => {
             "Auf ein Modell klicken, um die Fläche um den Klick zu füllen. Esc beendet."
         }
@@ -181,6 +182,9 @@ fn german(text: &str) -> Option<&'static str> {
         "End" => "Ende",
         "Enforce" => "Erzwingen",
         "Erase" => "Radieren",
+        "Even out the layer heights with the neighbours" => {
+            "Die Schichthöhen mit den Nachbarn ausgleichen"
+        }
         "Every setting with search, also printer and filament values" => {
             "Alle Einstellungen mit Suche, auch Drucker- und Filamentwerte"
         }
@@ -212,8 +216,11 @@ fn german(text: &str) -> Option<&'static str> {
         "Front view" => "Vorne",
         "Fuzzy skin" => "Rauhe Oberfläche",
         "G-code (.gcode)" => "G-Code (.gcode)",
+        "Gap area" => "Lückenfläche",
         "Gap fill" => "Lückenfüllung",
+        "Gap filler" => "Lückenfüller",
         "Generating paths" => "Pfade werden erzeugt",
+        "Global" => "Global",
         "Has settings of its own" => "Hat eigene Einstellungen",
         "Height" => "Höhe",
         "Height above the bed in mm" => "Höhe über dem Bett in mm",
@@ -227,6 +234,7 @@ fn german(text: &str) -> Option<&'static str> {
         }
         "Import Orca profile…" => "Orca-Profil importieren…",
         "Infill" => "Füllung",
+        "inherited:" => "geerbt:",
         "Inner wall" => "Innenwand",
         "Ironing" => "Glätten",
         "Its layers print with the object's settings" => {
@@ -265,16 +273,18 @@ fn german(text: &str) -> Option<&'static str> {
         "Join" => "Vereinigen",
         "Keep what they have in common" => "Nur den gemeinsamen Teil behalten",
         "Layer:" => "Schicht:",
-        "Measure: click two points on the models (Esc to stop)" => {
-            "Messen: zwei Punkte auf den Modellen anklicken (Esc beendet)"
+        "Measure: click two points on the models, a third for the angle (Esc to stop)" => {
+            "Messen: zwei Punkte auf den Modellen anklicken, ein dritter für den Winkel (Esc beendet)"
         }
         "Layers" => "Schichten",
         "Object" => "Objekt",
         "Per object" => "Je Objekt",
         "Shown layer" => "Angezeigte Schicht",
+        "Distance between the two" => "Abstand der beiden",
         "Split into pieces" => "In Teile trennen",
         "Subtract the others from the first" => "Die anderen vom ersten abziehen",
         "Skirt, supports, tower" => "Schürze, Stützen, Turm",
+        "Smooth" => "Glätten",
         "Fan %" => "Lüfter %",
         "Fan off layers" => "Schichten ohne Lüfter",
         "Overhang fan %" => "Überhang-Lüfter %",
@@ -334,6 +344,7 @@ fn german(text: &str) -> Option<&'static str> {
         "No purge volumes; every tool change shares the solid tower layer" => {
             "Keine Spülmengen; jeder Werkzeugwechsel teilt sich die volle Turmschicht"
         }
+        "No setting matches" => "Keine Einstellung passt",
         "No setting matches." => "Keine Einstellung passt.",
         "None yet: File > Setup assistant…" => "Noch keins: Datei > Einrichtungsassistent…",
         "Not asked yet." => "Noch nicht abgefragt.",
@@ -436,10 +447,17 @@ fn german(text: &str) -> Option<&'static str> {
             "Drehen: Modell mit den Ringen drehen und kippen, nicht skalieren (R oder Esc beendet)"
         }
         "Search names and descriptions" => "Namen und Beschreibungen durchsuchen",
+        "Search settings" => "Einstellungen suchen",
         "Segments of this layer shown, in printing order" => {
             "Gezeigte Abschnitte dieser Schicht, in Druckreihenfolge"
         }
+        "Select a part, volume or height range in the object list." => {
+            "In der Objektliste ein Teil, Volumen oder einen Höhenbereich wählen."
+        }
         "Select all" => "Alle wählen",
+        "Select an object to edit its own settings." => {
+            "Ein Objekt wählen, um seine eigenen Einstellungen zu bearbeiten."
+        }
         "Select none" => "Keine wählen",
         "Send G-code" => "G-Code senden",
         "Send the G-code of this plate to a printer that runs Moonraker (Klipper) or OctoPrint." => {

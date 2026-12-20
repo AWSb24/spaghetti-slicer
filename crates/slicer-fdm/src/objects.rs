@@ -11,14 +11,17 @@ use crate::{DEGENERATE_HEIGHT, ObjectRange};
 
 /// Process settings that an object on the plate may set for itself,
 /// overriding the plate's: walls and their seam, top and bottom shells,
-/// sparse infill, whether it gets supports, the speeds and accelerations
+/// sparse infill, whether it gets supports and from which overhang angle,
+/// the speeds and accelerations
 /// of its walls, infill, top surfaces and bridges, the speeds of its
 /// overhangs and ironing, its fan, flow ratio, and the retraction, wipe
 /// and Z hop after its lines, its XY compensation, and its layer height
 /// and adaptive layers (see [`crate::generate_plate_with_own_settings`]
 /// for how objects with layers of their own print together). Everything
 /// else, among it the first layer height, line width, skirt, brim, the
-/// shape and speed of supports, the speed and acceleration of the first
+/// shape and speed of supports (their overhang angle counts for the
+/// overhangs of the object itself; the reach of the strip they take
+/// along walls stays the plate's), the speed and acceleration of the first
 /// layer and of travel, the shortest travel that retracts and the minimum
 /// layer time, stays the same for the whole plate.
 pub const OBJECT_SETTINGS: &[&str] = &[
@@ -56,6 +59,7 @@ pub const OBJECT_SETTINGS: &[&str] = &[
     "top_surface_line_width",
     "thick_bridges",
     "supports",
+    "support_threshold_angle",
     "outer_wall_speed",
     "inner_wall_speed",
     "infill_speed",
@@ -143,6 +147,7 @@ pub const RANGE_SETTINGS: &[&str] = &[
     "top_surface_line_width",
     "thick_bridges",
     "supports",
+    "support_threshold_angle",
     "outer_wall_speed",
     "inner_wall_speed",
     "infill_speed",
@@ -623,6 +628,7 @@ pub fn object_settings(plate: &Settings, own: &Settings) -> Settings {
         top_surface_line_width: own.top_surface_line_width,
         thick_bridges: own.thick_bridges,
         supports: own.supports,
+        support_threshold_angle: own.support_threshold_angle,
         xy_contour_compensation: own.xy_contour_compensation,
         xy_hole_compensation: own.xy_hole_compensation,
         layer_height: own.layer_height,
@@ -1582,6 +1588,59 @@ mod tests {
     }
 
     #[test]
+    fn the_support_angle_can_be_set_for_one_object() {
+        // A box leaning 30 degrees from the vertical, its underside rising
+        // at 30 degrees from the horizontal: supported at 70, not at 20.
+        let leaning = |x: f64| {
+            let mut mesh = Mesh::cuboid(10.0, 10.0, 20.0);
+            mesh.rotate_x(30f64.to_radians());
+            let (low, _) = mesh.bounds().unwrap();
+            mesh.translate([x, 60.0, -low[2]]);
+            mesh
+        };
+        let objects = [leaning(40.0), leaning(140.0)];
+        let plate = |angle: f64| Settings {
+            supports: true,
+            support_threshold_angle: angle,
+            ..Settings::default()
+        };
+        // Where the supports of the first (left) and second object stand.
+        let supported = |toolpaths: &Toolpaths| {
+            let mut sides = [false; 2];
+            for path in toolpaths
+                .layers
+                .iter()
+                .flat_map(|layer| &layer.paths)
+                .filter(|path| path.kind == PathKind::Support)
+            {
+                sides[usize::from(path.points[0][0] > 100.0)] = true;
+            }
+            sides
+        };
+        let (flat, _) = slice(&objects, &[None, None], &plate(20.0));
+        assert_eq!(supported(&flat), [false, false]);
+        let (steep, _) = slice(&objects, &[None, None], &plate(70.0));
+        assert_eq!(supported(&steep), [true, true]);
+        // The angle of the second object alone.
+        let (second, _) = slice(&objects, &[None, Some(plate(70.0))], &plate(20.0));
+        assert_eq!(supported(&second), [false, true]);
+        let (first, _) = slice(&objects, &[Some(plate(70.0)), None], &plate(20.0));
+        assert_eq!(supported(&first), [true, false]);
+        // The same for the layers of a height range of the second object.
+        let ranges = [
+            Vec::new(),
+            vec![range(
+                0.0,
+                100.0,
+                &plate(20.0),
+                "support_threshold_angle = 70",
+            )],
+        ];
+        let (ranged, _) = slice_ranges(&objects, &ranges, &plate(20.0));
+        assert_eq!(supported(&ranged), [false, true]);
+    }
+
+    #[test]
     fn only_objects_with_an_overhang_speed_get_overhang_walls() {
         let objects = [tee(20.0), tee(140.0)];
         let slow = Settings {
@@ -1673,6 +1732,7 @@ mod tests {
             top_surface_line_width: 0.4,
             thick_bridges: true,
             supports: true,
+            support_threshold_angle: 45.0,
             outer_wall_speed: 21.0,
             inner_wall_speed: 22.0,
             top_surface_speed: 26.0,
