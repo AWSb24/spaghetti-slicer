@@ -1,5 +1,11 @@
 //! Printing the objects on a plate one after the other, every one with all
 //! its layers, instead of together layer by layer (`sequential_print`).
+//!
+//! The rule for tall objects (those above the gantry rod go after every
+//! object that stands in the Y range of their upper part, only the tallest
+//! may exceed the lid) follows `sequential_print_vertical_clearance_valid`
+//! of Orca Slicer (AGPL-3.0), src/libslic3r/Print.cpp, commit
+//! 73b509bae6e2c43388be1c17ec69117b35bbc3fa; the code is our own.
 
 use std::sync::atomic::AtomicBool;
 
