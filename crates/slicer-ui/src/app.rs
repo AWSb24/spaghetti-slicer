@@ -26,7 +26,7 @@ use slicer_ui::job::{
 };
 use slicer_ui::paint::stroke;
 use slicer_ui::plate::{
-    Combine, Cut, HeightRange, Item, MODEL_EXTENSIONS, MeshTransform, Placement, Plate,
+    Combine, Cut, HeightRange, Item, MODEL_EXTENSIONS, MeshTransform, Model, Placement, Plate,
     SCALE_RANGE, VolumeKind, bed_center, check_placement, face_normal, load_model, load_volume,
 };
 use slicer_ui::plates::{self, Plates};
@@ -257,6 +257,28 @@ enum TreeAction {
     },
 }
 
+/// What is typed into the "Add text" area of the objects section, and how
+/// big the letters become.
+#[derive(Debug, Clone)]
+struct TextDraft {
+    /// The text to add; trimmed of spaces around it before it is used.
+    text: String,
+    /// Size of one pixel of the font, in millimetres.
+    pixel: f64,
+    /// Height the letters are raised, in millimetres.
+    depth: f64,
+}
+
+impl Default for TextDraft {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            pixel: 1.0,
+            depth: 2.0,
+        }
+    }
+}
+
 /// The application state.
 pub struct App {
     /// The plate shown; [`App::plates`] holds the others.
@@ -297,6 +319,8 @@ pub struct App {
     all_settings: bool,
     /// The open tab of the process settings.
     process_tab: usize,
+    /// What is typed into the "Add text" area of the objects section.
+    text_draft: TextDraft,
     /// Line types left out of the preview.
     hidden: Vec<PathKind>,
     /// Number of segments in every layer of the preview.
@@ -413,6 +437,7 @@ impl App {
             editor: SettingsEditor::default(),
             all_settings: false,
             process_tab: 0,
+            text_draft: TextDraft::default(),
             hidden: Vec::new(),
             segments: Vec::new(),
             moves: None,
@@ -1788,6 +1813,52 @@ impl App {
     /// ranges, and the placement of the selected one. Clicking selects,
     /// Ctrl-click adds or removes, Shift-click selects a range.
     fn objects(&mut self, ui: &mut egui::Ui) {
+        let mut add_text = false;
+        egui::CollapsingHeader::new(tr("Add text"))
+            .id_salt("add_text")
+            .show(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.text_draft.text).hint_text(tr("Text")));
+                ui.horizontal(|ui| {
+                    ui.label(tr("Pixel size"));
+                    ui.add(
+                        egui::DragValue::new(&mut self.text_draft.pixel)
+                            .range(0.2..=5.0)
+                            .speed(0.1)
+                            .suffix(" mm"),
+                    );
+                    ui.label(tr("Depth"));
+                    ui.add(
+                        egui::DragValue::new(&mut self.text_draft.depth)
+                            .range(0.2..=50.0)
+                            .speed(0.2)
+                            .suffix(" mm"),
+                    );
+                });
+                let ready = !self.text_draft.text.trim().is_empty();
+                let button = egui::Button::new(tr("Add"));
+                if ui.add_enabled(ready, button).clicked() {
+                    add_text = true;
+                }
+            });
+        if add_text {
+            let name = self.text_draft.text.trim().to_owned();
+            let mesh = slicer_core::text::text_mesh(
+                &self.text_draft.text,
+                self.text_draft.pixel,
+                self.text_draft.depth,
+            );
+            match Model::from_mesh(name.clone(), mesh) {
+                Ok(model) => {
+                    let settings = self.current.as_ref().unwrap_or(&self.base);
+                    self.plate.add(model, settings);
+                    self.sliced = None;
+                    self.job = None;
+                    self.tab = Tab::Plate;
+                    self.note(Level::Info, format!("Added text {name}"));
+                }
+                Err(diagnostic) => self.note(Level::Error, diagnostic.message),
+            }
+        }
         if self.plate.items.is_empty() {
             ui.label(
                 RichText::new(tr(

@@ -2692,4 +2692,14 @@ mod tests {
             .count();
         assert_eq!(negatives, slicer_fdm::MAX_NEGATIVES);
     }
+
+    #[test]
+    fn text_becomes_a_model_of_the_size_of_its_letters() {
+        // Two letters: 11 pixels wide (5 + 1 + 5), 7 high, raised 2 mm.
+        let mesh = slicer_core::text::text_mesh("HI", 0.5, 2.0);
+        let model = Model::from_mesh("HI", mesh).unwrap();
+        let [x, y, z] = model.size;
+        assert!((x - 5.5).abs() < 1e-6 && (y - 3.5).abs() < 1e-6 && (z - 2.0).abs() < 1e-6);
+        assert!(model.mesh.triangles.len() > 12);
+    }
 }
