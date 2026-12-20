@@ -180,6 +180,9 @@ fn german(text: &str) -> Option<&'static str> {
         "End" => "Ende",
         "Enforce" => "Erzwingen",
         "Erase" => "Radieren",
+        "Even out the layer heights with the neighbours" => {
+            "Die Schichthöhen mit den Nachbarn ausgleichen"
+        }
         "Every setting with search, also printer and filament values" => {
             "Alle Einstellungen mit Suche, auch Drucker- und Filamentwerte"
         }
@@ -263,8 +266,8 @@ fn german(text: &str) -> Option<&'static str> {
         "Join" => "Vereinigen",
         "Keep what they have in common" => "Nur den gemeinsamen Teil behalten",
         "Layer:" => "Schicht:",
-        "Measure: click two points on the models (Esc to stop)" => {
-            "Messen: zwei Punkte auf den Modellen anklicken (Esc beendet)"
+        "Measure: click two points on the models, a third for the angle (Esc to stop)" => {
+            "Messen: zwei Punkte auf den Modellen anklicken, ein dritter für den Winkel (Esc beendet)"
         }
         "Layers" => "Schichten",
         "Object" => "Objekt",
@@ -273,6 +276,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Split into pieces" => "In Teile trennen",
         "Subtract the others from the first" => "Die anderen vom ersten abziehen",
         "Skirt, supports, tower" => "Schürze, Stützen, Turm",
+        "Smooth" => "Glätten",
         "Fan %" => "Lüfter %",
         "Fan off layers" => "Schichten ohne Lüfter",
         "Overhang fan %" => "Überhang-Lüfter %",
