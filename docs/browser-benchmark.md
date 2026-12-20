@@ -5,7 +5,26 @@ without exceeding the tab's memory budget. It needs a browser, so it is done by
 hand. On the desktop the text is about 1 % of the peak (see
 `docs/ui-engine-interface.md`, U8); this checks whether the browser agrees.
 
-## Build the two versions
+## With Docker (no Rust needed on the machine)
+
+`Dockerfile.web` builds the server with the browser app (untested here: there
+is no Docker on the machine this was written on, so the first build may need a
+fix; the commands below are the ones in the CI that it follows).
+
+```sh
+# after: the current main
+docker build -f Dockerfile.web -t slicer-web:after .
+# before: main as it was before the preview without text (PR #29)
+git worktree add /tmp/before 983ad75        # the merge of #28, just before #29
+cp Dockerfile.web /tmp/before/ && cp .dockerignore /tmp/before/
+( cd /tmp/before && docker build -f Dockerfile.web -t slicer-web:before . )
+
+docker run --rm -p 8080:8080 slicer-web:before   # then slicer-web:after, one at a time
+```
+
+Open `http://localhost:8080/app/` and continue with "Run and measure" step 1.
+
+## Build the two versions without Docker
 
 ```sh
 rustup target add wasm32-unknown-unknown
