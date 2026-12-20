@@ -4231,6 +4231,7 @@ impl App {
                 .paint
                 .filter(|_| self.tab == Tab::Plate)
                 .map(|paint| (paint.brush, self.filament_colours())),
+            colours: self.filament_colours(),
             brush_ring: self
                 .paint
                 .filter(|p| {
