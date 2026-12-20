@@ -3994,6 +3994,7 @@ impl App {
                             fill_angle: state.fill_angle,
                             fill_same: state.fill_same,
                             band: state.band,
+                            gap_area: state.gap_area,
                         },
                         state.brush,
                     );
