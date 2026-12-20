@@ -2557,6 +2557,10 @@ struct PrimeTower {
     /// The wall of every layer before it is turned, where it is not the
     /// square itself.
     walls: Vec<Shapes>,
+    /// With a cone wall, what the first layer's wall reaches beyond the
+    /// square (before turning), which the first layer fills solid; empty
+    /// otherwise.
+    caps: Shapes,
     /// What the foot of the tower covers on the bed.
     base: Shapes,
     /// The centre the tower is turned about, and by how many degrees.
@@ -2749,9 +2753,21 @@ impl PrimeTower {
         }
         // The brim ends at the edge of the bed.
         let brim = room.min(settings.prime_tower_brim_width);
+        // The cone bulges past the square on the first layer; as in Orca's
+        // `generate_support_cone_wall` (WipeTower2.cpp, commit
+        // 73b509bae6e2c43388be1c17ec69117b35bbc3fa) the bulges are filled
+        // solid there, with lines at 45 degrees.
+        let caps = match walls.get(start) {
+            Some(wall) if settings.prime_tower_wall == TowerWall::Cone => polygon::difference(
+                &polygon::offset(wall, -0.5 * width),
+                &polygon::offset(&footprint, -0.5 * width),
+            ),
+            _ => Shapes::new(),
+        };
         Some(Self {
             footprint,
             walls,
+            caps,
             base,
             centre,
             angle,
@@ -2914,6 +2930,10 @@ impl PrimeTower {
                 position,
                 paths,
             );
+        }
+        if draws && index == self.start && !self.caps.is_empty() {
+            let lines = polygon::hatch(&self.caps, width, HatchDirection::Diagonal45, 0.5 * width);
+            push_lines(lines, PathKind::PrimeTower, 2.0 * width, position, paths);
         }
         let Some(share) = share else {
             return;
@@ -9473,6 +9493,35 @@ mod tests {
         settings.prime_tower_cone_angle = 90.0;
         let cone = reach(&settings, 0);
         assert!(cone[0] < 10.0, "{cone:?}");
+
+        // The cone bulges past the square on the first layer, and that is
+        // filled with lines (open paths), not only outlined.
+        let tall = two_cubes(10.0, 12.0);
+        let caps = |settings: &Settings| {
+            let toolpaths = generate(&tall, settings).unwrap();
+            (toolpaths.layers[0].paths.iter())
+                .filter(|p| p.kind == PathKind::PrimeTower && !p.closed)
+                .flat_map(|p| &p.points)
+                .filter(|p| (p[1] - 150.0).abs() > 5.5)
+                .count()
+        };
+        // A narrow tower, so that the cone is wider than it is at its foot.
+        settings.prime_tower_width = 10.0;
+        assert!(caps(&settings) > 0);
+        settings.prime_tower_wall = TowerWall::Rectangle;
+        assert_eq!(caps(&settings), 0);
+        settings.prime_tower_wall = TowerWall::Cone;
+        // Higher up there is no fill past the square.
+        let layers = generate(&tall, &settings).unwrap().layers.len();
+        let last = generate(&tall, &settings).unwrap().layers[layers - 1]
+            .paths
+            .iter()
+            .filter(|p| p.kind == PathKind::PrimeTower && !p.closed)
+            .flat_map(|p| &p.points)
+            .filter(|p| (p[1] - 150.0).abs() > 5.5)
+            .count();
+        assert_eq!(last, 0);
+        settings.prime_tower_width = 20.0;
 
         // Turned by 45 degrees the corners point along the axes.
         settings.prime_tower_wall = TowerWall::Rectangle;
