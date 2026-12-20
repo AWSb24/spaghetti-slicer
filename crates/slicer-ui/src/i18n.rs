@@ -233,6 +233,7 @@ fn german(text: &str) -> Option<&'static str> {
         }
         "Import Orca profile…" => "Orca-Profil importieren…",
         "Infill" => "Füllung",
+        "inherited:" => "geerbt:",
         "Inner wall" => "Innenwand",
         "Ironing" => "Glätten",
         "Its layers print with the object's settings" => {

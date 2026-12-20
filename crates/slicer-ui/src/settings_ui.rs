@@ -499,6 +499,17 @@ pub fn values_editor(
                 next[index].1 = draft.clone();
                 result = Some(next);
             }
+            // What the plate's settings say, where this value differs.
+            if let Some(inherited) = defaults
+                .get(key)
+                .filter(|default| default.as_str() != value.as_str())
+            {
+                ui.label(
+                    RichText::new(format!("{} {}", tr("inherited:"), inherited))
+                        .small()
+                        .color(theme::TEXT_WEAK),
+                );
+            }
             if ui.small_button("×").on_hover_text(tr("Remove")).clicked() {
                 remove = Some(index);
             }
@@ -1251,13 +1262,22 @@ fn setting_row(
         if let Some((min, max)) = row.range.filter(|_| !friendly) {
             ui.weak(format!("{min} – {max}"));
         }
-        if row.changed()
-            && ui
+        if row.changed() {
+            // What the settings files say, for a value that differs.
+            if friendly && !row.profile_value.is_empty() {
+                ui.label(
+                    RichText::new(format!("{} {}", tr("inherited:"), row.profile_value))
+                        .small()
+                        .color(theme::TEXT_WEAK),
+                );
+            }
+            if ui
                 .small_button(tr("reset"))
                 .on_hover_text(format!("Back to {}", row.profile_value))
                 .clicked()
-        {
-            editor.reset(base, common, key);
+            {
+                editor.reset(base, common, key);
+            }
         }
     });
     if let Some(error) = editor.errors.get(key) {
