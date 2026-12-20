@@ -1099,7 +1099,8 @@ pub struct Settings {
     /// layers, before the next one starts, lowest first; between objects
     /// the nozzle rises above everything printed. The objects must stand
     /// `extruder_clearance_radius` apart, and all but the last one printed
-    /// must be no taller than `gantry_height`. Every object gets its own
+    /// must be no taller than `gantry_height`, unless nothing printed after
+    /// it reaches into the Y range of its upper part (`lid_height`). Every object gets its own
     /// brim; the skirt goes round the first object only, and there is no
     /// prime tower.
     pub sequential_print: bool,
@@ -1111,6 +1112,14 @@ pub struct Settings {
     /// (the X axis) above the tip of the nozzle; every object but the last
     /// one printed must be lower.
     pub gantry_height: f64,
+    /// With `sequential_print`: height of the lid or the top of the print
+    /// head above the tip of the nozzle; only the last object printed may
+    /// be taller. An object between `gantry_height` and this may stand
+    /// where no object printed after it reaches into the Y range of its
+    /// upper part, because the gantry rod only passes there. 0 uses
+    /// `gantry_height`, as every object but the last one then has to stay
+    /// below that.
+    pub lid_height: f64,
     /// Whether arranging packs the objects by their convex outlines seen
     /// from above instead of their bounding rectangles, so round, slanted
     /// and triangular objects stand closer together. Off, arranging fills
@@ -1690,6 +1699,7 @@ impl Default for Settings {
             sequential_print: false,
             extruder_clearance_radius: 35.0,
             gantry_height: 20.0,
+            lid_height: 0.0,
             arrange_outlines: false,
             arrange_rotation: false,
             arrange_nonconvex: false,
@@ -3265,6 +3275,7 @@ impl Settings {
                 500.0,
             ),
             ("gantry_height", self.gantry_height, 0.0, 2000.0),
+            ("lid_height", self.lid_height, 0.0, 2000.0),
         ]
     }
 }

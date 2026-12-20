@@ -457,8 +457,9 @@ pub enum FdmError {
         clearance: f64,
     },
     /// With `Settings::sequential_print`, an object that is not the last
-    /// one printed is taller than `gantry_height`, so the gantry would hit
-    /// it while the next one prints.
+    /// one printed is taller than `gantry_height`, and either taller than
+    /// `lid_height` or in the way of the gantry rod, so the gantry would
+    /// hit it while another one prints.
     ObjectTooTall {
         /// Index of the object in the list, counted from 0.
         object: usize,
@@ -509,7 +510,7 @@ impl fmt::Display for FdmError {
                 gantry,
             } => write!(
                 f,
-                "object {} ({height:.1} mm) is taller than gantry_height ({gantry:.1} mm), and only the tallest object can be printed last; print the objects together or lower them",
+                "object {} ({height:.1} mm) is taller than gantry_height ({gantry:.1} mm), and it cannot be printed last or out of the way of the gantry rod in Y (see lid_height); print the objects together, lower them or move them apart in Y",
                 object + 1
             ),
         }

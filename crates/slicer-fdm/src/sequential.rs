@@ -191,18 +191,100 @@ fn order(objects: &[Mesh], settings: &Settings) -> Result<Vec<usize>, FdmError> 
         .iter()
         .map(|o| o.bounds().map_or(0.0, |(lo, hi)| hi[2] - lo[2]))
         .collect();
-    let mut order: Vec<usize> = (0..objects.len()).collect();
-    order.sort_by(|&a, &b| heights[a].total_cmp(&heights[b]));
-    if let [.., object, _] = order[..]
-        && heights[object] > settings.gantry_height + 1e-6
+    let gantry = settings.gantry_height + 1e-6;
+    let lid = settings.lid_height.max(settings.gantry_height) + 1e-6;
+    let too_tall = |object: usize| FdmError::ObjectTooTall {
+        object,
+        height: heights[object],
+        gantry: settings.gantry_height,
+    };
+    // Only the tallest may stand above the lid, and it comes last.
+    let mut by_height: Vec<usize> = (0..objects.len()).collect();
+    by_height.sort_by(|&a, &b| heights[a].total_cmp(&heights[b]));
+    if let [.., object, _] = by_height[..]
+        && heights[object] > lid
     {
-        return Err(FdmError::ObjectTooTall {
-            object,
-            height: heights[object],
-            gantry: settings.gantry_height,
-        });
+        return Err(too_tall(object));
     }
+    let last = by_height.last().copied().filter(|&o| heights[o] > lid);
+    // Where the gantry rod can hit an object that reaches above it, and
+    // where the print head goes while another one prints: if the two
+    // overlap in Y, the other has to print first.
+    let rods: Vec<Option<(f64, f64)>> = objects
+        .iter()
+        .zip(&heights)
+        .map(|(o, &height)| {
+            (height > gantry)
+                .then(|| above_rod(o, settings.gantry_height))
+                .flatten()
+        })
+        .collect();
+    let reaches: Vec<Option<(f64, f64)>> = grown.iter().map(span_y).collect();
+    let before = |b: usize, a: usize| match (rods[a], reaches[b]) {
+        (Some((low, high)), Some((from, to))) => high.min(to) - low.max(from) > 0.0,
+        _ => false,
+    };
+    // `b` has to print before `a`: edges of a graph, run through with
+    // the lowest ready object first, so that without such edges the order
+    // is plain lowest first.
+    let mut waiting: Vec<usize> = by_height
+        .iter()
+        .copied()
+        .filter(|&o| Some(o) != last)
+        .collect();
+    // The last one prints after all others and cannot be moved earlier.
+    if let Some(last) = last
+        && let Some(&a) = waiting.iter().find(|&&a| before(last, a))
+    {
+        return Err(too_tall(a));
+    }
+    let mut order = Vec::with_capacity(objects.len());
+    while !waiting.is_empty() {
+        let ready = waiting
+            .iter()
+            .position(|&a| !waiting.iter().any(|&b| b != a && before(b, a)));
+        let Some(at) = ready else {
+            // Objects that each stand in the way of the other.
+            let tallest = waiting
+                .iter()
+                .copied()
+                .max_by(|&a, &b| heights[a].total_cmp(&heights[b]));
+            return Err(too_tall(tallest.unwrap_or(0)));
+        };
+        order.push(waiting.remove(at));
+    }
+    order.extend(last);
     Ok(order)
+}
+
+/// The range in Y of what of an object reaches above `rod` above its
+/// foot, without 0.1 mm at either end for the tolerance.
+fn above_rod(object: &Mesh, rod: f64) -> Option<(f64, f64)> {
+    let (low, _) = object.bounds()?;
+    let top = low[2] + rod;
+    let mut range: Option<(f64, f64)> = None;
+    for triangle in &object.triangles {
+        let corners: Vec<[f64; 3]> = triangle
+            .iter()
+            .filter_map(|&i| object.vertices.get(i as usize).copied())
+            .collect();
+        if corners.iter().all(|c| c[2] <= top) {
+            continue;
+        }
+        for corner in corners {
+            let (from, to) = range.unwrap_or((corner[1], corner[1]));
+            range = Some((from.min(corner[1]), to.max(corner[1])));
+        }
+    }
+    range.map(|(from, to)| (from + 0.1, to - 0.1))
+}
+
+/// The range in Y of some shapes.
+fn span_y(shapes: &polygon::Shapes) -> Option<(f64, f64)> {
+    let ys = shapes.iter().flatten().flatten().map(|p| p[1]);
+    let low = ys.clone().min_by(f64::total_cmp)?;
+    let high = ys.max_by(f64::total_cmp)?;
+    Some((low, high))
 }
 
 #[cfg(test)]
@@ -349,6 +431,46 @@ mod tests {
             error.to_string().starts_with("object 2 (22.0 mm)"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn tall_objects_that_do_not_share_a_y_range_may_stand_before_the_last() {
+        let mut settings = Settings {
+            sequential_print: true,
+            // The rod is 20 mm up, the lid 40 mm.
+            lid_height: 40.0,
+            ..Settings::default()
+        };
+        let at = |x: f64, y: f64, height: f64| {
+            let mut mesh = cube(x, height);
+            mesh.translate([0.0, y, 0.0]);
+            mesh
+        };
+        // Both are above the rod, but in rows of their own: the lower one
+        // first, as ever.
+        let rows = [at(0.0, 0.0, 25.0), at(50.0, 50.0, 22.0)];
+        assert_eq!(order(&rows, &settings).unwrap(), [1, 0]);
+        // Side by side in one row, each would hit the other.
+        let row = [at(0.0, 0.0, 25.0), at(50.0, 0.0, 22.0)];
+        let error = order(&row, &settings).unwrap_err();
+        assert_eq!(error.code(), "slicing.object_too_tall");
+        // A short one in the way of the tall one prints before it, even if
+        // the tall one is first in the list.
+        let short = [at(0.0, 0.0, 25.0), at(50.0, 0.0, 2.0)];
+        assert_eq!(order(&short, &settings).unwrap(), [1, 0]);
+        // Above the lid only the last may be, and nothing may be in its way
+        // after it, which nothing is.
+        let high = [at(0.0, 0.0, 45.0), at(50.0, 0.0, 22.0)];
+        let error = order(&high, &settings).unwrap_err();
+        assert!(
+            error.to_string().starts_with("object 2 (22.0 mm)"),
+            "{error}"
+        );
+        let high = [at(0.0, 0.0, 45.0), at(50.0, 0.0, 2.0)];
+        assert_eq!(order(&high, &settings).unwrap(), [1, 0]);
+        // Without a lid height the rod rule is the whole rule, as before.
+        settings.lid_height = 0.0;
+        assert!(order(&rows, &settings).is_err());
     }
 
     #[test]
