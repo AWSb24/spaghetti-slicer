@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+
+# The server with the browser app, for trying the app in a browser (and for
+# the memory benchmark in docs/browser-benchmark.md):
+#
+#   docker build -f Dockerfile.web -t spaghetti-slicer-web .
+#   docker run --rm -p 8080:8080 spaghetti-slicer-web
+#
+# and open http://localhost:8080/app/ . The image is the one of `Dockerfile`
+# plus the built app in /web; it is not built by the CI or the release.
+FROM rust:1-alpine AS build
+RUN apk add --no-cache musl-dev bash jq
+RUN rustup target add wasm32-unknown-unknown
+WORKDIR /src
+# The command line tool must match the wasm-bindgen crate in Cargo.lock.
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    version=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version') \
+    && cargo install wasm-bindgen-cli --version "$version" --locked
+COPY tools ./tools
+COPY profiles ./profiles
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    bash tools/build-web.sh /web \
+    && cargo build --release --locked --config profile.release.strip=true -p slicer-server \
+    && cp target/release/spaghetti-slicer-server /server
+
+FROM scratch
+COPY --from=build /server /spaghetti-slicer-server
+COPY --from=build /web /web
+ENV SPAGHETTI_WEB_DIR=/web
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/spaghetti-slicer-server"]

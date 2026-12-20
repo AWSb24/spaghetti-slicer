@@ -3,3 +3,6 @@
 !Cargo.toml
 !Cargo.lock
 !crates/
+# The browser app image (Dockerfile.web) also needs the build script and the profiles.
+!tools/build-web.sh
+!profiles/
