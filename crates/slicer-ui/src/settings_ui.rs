@@ -19,7 +19,8 @@ use slicer_ui::profiles::import_orca_files;
 use slicer_ui::profiles::{ProfileSet, find_profiles_dir, profile_name};
 use slicer_ui::settings::CommonSettings;
 use slicer_ui::settings_list::{
-    PROCESS_TABS, Row, SettingsEditor, changed_overrides, rows_of, setting_label, setting_unit,
+    PROCESS_TABS, Row, SettingsEditor, changed_overrides, matches_search, rows_of, setting_label,
+    setting_unit,
 };
 
 use crate::theme;
@@ -448,8 +449,18 @@ pub fn object_settings(
         }
     };
     ui.push_id("object_settings", |ui| {
-        for row in &rows_of(&before, plate, slicer_ui::settings_list::object_keys()) {
+        ui.add(egui::TextEdit::singleline(&mut editor.search).hint_text(tr("Search settings")));
+        let rows = rows_of(&before, plate, slicer_ui::settings_list::object_keys());
+        let mut shown = 0;
+        for row in &rows {
+            if !matches_search(row.info.key, &editor.search) {
+                continue;
+            }
+            shown += 1;
             setting_row(ui, row, editor, plate, &mut common, "", true);
+        }
+        if shown == 0 {
+            ui.weak(tr("No setting matches"));
         }
     });
     let after = editor.build(plate, &common, "").ok()?;
