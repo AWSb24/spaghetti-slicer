@@ -169,6 +169,18 @@ pub fn comment_block(thumbnail: &Thumbnail) -> String {
     block
 }
 
+/// How many lines [`insert_thumbnails`] adds to a file: none without
+/// pictures, otherwise a line of `;` and the lines of the blocks.
+pub fn lines_of(thumbnails: &[Thumbnail]) -> usize {
+    if thumbnails.is_empty() {
+        return 0;
+    }
+    1 + thumbnails
+        .iter()
+        .map(|t| comment_block(t).lines().count())
+        .sum::<usize>()
+}
+
 /// Puts the comment blocks of `thumbnails` into G-code written by
 /// [`crate::write_gcode`]: after the statistics at the top, before the
 /// start G-code. Nothing changes without thumbnails.
