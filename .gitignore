@@ -24,3 +24,6 @@ Thumbs.db
 
 # Local tool configuration (machine-specific paths)
 /.claude/launch.json
+
+# Token for compose.yaml
+/.env

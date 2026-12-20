@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the browser version of the desktop app (crates/slicer-ui) into a
 # directory of static files, by default target/web. Serve it with
-#   SPAGHETTI_WEB_DIR=target/web spaghetti-slicer-server
+#   SPAGHETTI_LISTEN=127.0.0.1:8080 SPAGHETTI_WEB_DIR=target/web spaghetti-slicer-server
 # and open http://localhost:8080/app/ (any static file server works too).
 #
 # Needs the wasm target and the wasm-bindgen command line tool in the same

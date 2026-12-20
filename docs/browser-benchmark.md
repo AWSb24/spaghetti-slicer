@@ -19,7 +19,7 @@ git worktree add /tmp/before 983ad75        # the merge of #28, just before #29
 cp Dockerfile.web /tmp/before/ && cp .dockerignore /tmp/before/
 ( cd /tmp/before && docker build -f Dockerfile.web -t slicer-web:before . )
 
-docker run --rm -p 8080:8080 slicer-web:before   # then slicer-web:after, one at a time
+docker run --rm -p 8080:8080 -e SPAGHETTI_TOKEN=change-me slicer-web:before   # then slicer-web:after, one at a time
 ```
 
 With Compose (ports 18457 and 18458 instead of 8080): `docker compose up -d
@@ -46,7 +46,7 @@ git checkout feature/stream-with-thumbnails    && bash tools/build-web.sh && cp 
 For each of the two directories:
 
 ```sh
-SPAGHETTI_WEB_DIR=/tmp/web-before cargo run --release -p slicer-server   # then /tmp/web-after
+SPAGHETTI_LISTEN=127.0.0.1:8080 SPAGHETTI_WEB_DIR=/tmp/web-before cargo run --release -p slicer-server   # then /tmp/web-after
 ```
 
 1. Open `http://localhost:8080/app/` in Chrome, a fresh tab, no other tabs.

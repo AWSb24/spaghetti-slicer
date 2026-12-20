@@ -155,7 +155,7 @@ Ein Cargo-Workspace; der Kern kennt weder UI noch Netzwerk noch Dateisystem.
 - [ ] Health-Endpunkt für Container-Orchestrierung.
 
 **R12 Docker-Image.** Mehrstufiger Build, minimales Laufzeit-Image, Nicht-Root, für amd64 und arm64.
-- Given `docker run` mit Port-Freigabe, when der Container startet, then ist die API ohne weitere Konfiguration erreichbar.
+- Given `docker run` mit Port-Freigabe und `SPAGHETTI_TOKEN`, when der Container startet, then ist die API erreichbar. Ohne Token startet der Server nur auf `127.0.0.1`/`::1` oder mit `SPAGHETTI_ALLOW_NO_TOKEN=1`, sonst bricht er mit einer Meldung ab (geändert am 20.12.2026 auf Wunsch des Nutzers: Startschutz ohne Token).
 - [ ] Konfiguration ausschließlich über Umgebungsvariablen.
 
 **R13 Plattformen und CI.** Build und Tests laufen bei jeder Änderung auf Windows, Linux und macOS; Release-Binaries für alle drei.

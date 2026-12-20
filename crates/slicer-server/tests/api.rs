@@ -992,6 +992,121 @@ fn configuration_comes_from_the_environment() {
     assert_eq!(Config::from_lookup(|_| None).unwrap(), Config::default());
 }
 
+#[test]
+fn an_exposed_server_needs_a_token() {
+    let config = |vars: &[(&str, &str)]| {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect();
+        Config::from_lookup(move |name| {
+            vars.iter()
+                .find(|(known, _)| known == name)
+                .map(|(_, value)| value.clone())
+        })
+        .unwrap()
+    };
+    // The default address is reachable from other machines.
+    let error = config(&[]).check_exposure().unwrap_err();
+    assert!(error.contains("SPAGHETTI_TOKEN"), "{error}");
+    assert!(error.contains("SPAGHETTI_ALLOW_NO_TOKEN"), "{error}");
+    assert!(
+        config(&[("SPAGHETTI_TOKEN", "abc")])
+            .check_exposure()
+            .is_ok()
+    );
+    assert!(
+        config(&[("SPAGHETTI_LISTEN", "127.0.0.1:8080")])
+            .check_exposure()
+            .is_ok()
+    );
+    assert!(
+        config(&[("SPAGHETTI_LISTEN", "[::1]:8080")])
+            .check_exposure()
+            .is_ok()
+    );
+    assert!(
+        config(&[("SPAGHETTI_ALLOW_NO_TOKEN", "1")])
+            .check_exposure()
+            .is_ok()
+    );
+    assert!(
+        config(&[("SPAGHETTI_ALLOW_NO_TOKEN", "0")])
+            .check_exposure()
+            .is_err()
+    );
+    // An empty token is no token.
+    assert!(config(&[("SPAGHETTI_TOKEN", "")]).check_exposure().is_err());
+    assert!(
+        Config::from_lookup(|name| (name == "SPAGHETTI_ALLOW_NO_TOKEN").then(|| "maybe".into()))
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn an_exposed_server_without_a_token_does_not_start() {
+    let config = Config {
+        listen: ([0, 0, 0, 0], 0).into(),
+        ..Config::default()
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        slicer_server::serve(config, std::future::pending()),
+    )
+    .await
+    .unwrap();
+    assert!(result.unwrap_err().to_string().contains("SPAGHETTI_TOKEN"));
+}
+
+#[test]
+fn the_job_time_limit_comes_from_the_environment() {
+    assert_eq!(
+        Config::default().job_timeout,
+        Some(Duration::from_secs(600))
+    );
+    let limit = |text: &str| {
+        let text = text.to_string();
+        Config::from_lookup(move |name| {
+            (name == "SPAGHETTI_JOB_TIMEOUT_SECONDS").then(|| text.clone())
+        })
+    };
+    assert_eq!(
+        limit("30").unwrap().job_timeout,
+        Some(Duration::from_secs(30))
+    );
+    assert_eq!(limit("0").unwrap().job_timeout, None);
+    assert!(limit("soon").is_err());
+}
+
+#[tokio::test]
+async fn a_job_over_the_time_limit_fails_and_frees_its_worker() {
+    let router = App::new(Config {
+        workers: 1,
+        job_timeout: Some(Duration::from_millis(500)),
+        ..Config::default()
+    })
+    .router();
+    // Far more than 500 ms of slicing (about 2 s on a fast machine).
+    let large = slicer_formats::write_stl_binary(&Mesh::cuboid(200.0, 200.0, 200.0));
+    let fields: [(&str, &[u8]); 2] = [("model", &large), ("set", b"layer_height=0.05")];
+    let started = Instant::now();
+    let (_, job) = create(&router, &fields).await;
+    let job = finished(&router, job["id"].as_str().unwrap()).await;
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["error"]["code"], "job.timeout");
+    println!("stopped after {:?}", started.elapsed());
+
+    // The only worker is free again: the next job gets it and finishes.
+    // On a slow, busy machine even the small cube can take longer than the
+    // limit, so a timeout is accepted too; it also shows the job ran.
+    let (_, small) = create(&router, &[("model", &cube())]).await;
+    let small = finished(&router, small["id"].as_str().unwrap()).await;
+    assert!(
+        small["status"] == "done" || small["error"]["code"] == "job.timeout",
+        "{small}"
+    );
+}
+
 #[tokio::test]
 async fn server_stops_when_asked() {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
