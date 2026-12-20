@@ -573,9 +573,10 @@ statistics and the line map, with the lines of the pictures counted in
 the page's copies. The UI keeps the request and writes the text again
 (`job::gcode_text`, in the calling thread, once per slice) when the G-code
 view is opened, a file is saved or the Device page is shown. A calibration slice
-keeps the text (`keep_text` is `true`), since it edits it. **Open:** the text is
-written again whole, not per layer, and a save does not stream with
-`write_gcode_to` (`write_gcode_with_pictures_to` is ready for it); the
+keeps the text (`keep_text` is `true`), since it edits it. Saving plain G-code on the desktop streams into the file
+(`job::write_gcode_stream`, `write_gcode_with_pictures_to`) without a complete
+text; in the browser (no files) and for `.gcode.3mf` the text is written
+again whole. **Open:** the G-code view's text is written whole, not per layer; the
 rewrite blocks the UI thread for a large model; no browser benchmark (F8) yet,
 so the gain is not measured.
 

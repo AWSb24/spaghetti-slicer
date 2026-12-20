@@ -1158,7 +1158,6 @@ impl App {
     }
 
     fn save(&mut self, gcode_3mf: bool) {
-        self.ensure_gcode_text();
         let Some(sliced) = &self.sliced else {
             return;
         };
@@ -1179,6 +1178,37 @@ impl App {
         };
         let path = PathBuf::from(with_output_extension(&path.to_string_lossy(), gcode_3mf));
         let name = path.to_string_lossy().into_owned();
+        // Plain G-code of a preview slice goes to the file layer by layer,
+        // without a complete text, where the platform has files.
+        if !gcode_3mf
+            && sliced.result.output.gcode.is_empty()
+            && let Some(request) = &sliced.request
+            && let Some(file) = platform::create(&path)
+        {
+            let streamed = file
+                .map_err(|e| format!("{name}: {e}"))
+                .and_then(|mut file| {
+                    let stop = std::sync::atomic::AtomicBool::new(false);
+                    slicer_ui::job::write_gcode_stream(
+                        &sliced.result.toolpaths,
+                        request,
+                        &stop,
+                        &slicer_fdm::Progress::new(),
+                        &mut file,
+                    )
+                    .map_err(|e| e.message)?;
+                    std::io::Write::flush(&mut file).map_err(|e| format!("{name}: {e}"))
+                });
+            match streamed {
+                Ok(()) => self.note(Level::Info, format!("Saved {name}")),
+                Err(text) => self.note(Level::Error, text),
+            }
+            return;
+        }
+        self.ensure_gcode_text();
+        let Some(sliced) = &self.sliced else {
+            return;
+        };
         let objects = self.plate.meshes();
         let written = encode_output(&sliced.result.output, &sliced.settings, &objects, &name)
             .map_err(|e| e.message)

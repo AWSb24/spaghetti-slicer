@@ -140,6 +140,27 @@ pub fn gcode_text(
     write(toolpaths, request, stop, progress).map(|(output, _)| output.gcode)
 }
 
+/// Streams the G-code that [`gcode_text`] returns into `sink`, one layer in
+/// memory at a time: the same bytes, but no complete text.
+pub fn write_gcode_stream(
+    toolpaths: &Toolpaths,
+    request: &SliceRequest,
+    stop: &AtomicBool,
+    progress: &Progress,
+    sink: &mut dyn std::io::Write,
+) -> Result<(), Diagnostic> {
+    let settings = &request.settings;
+    let pictures = slicer_gcode::thumbnails::pictures(
+        &request.objects,
+        slicer_fdm::Placement::AsGiven,
+        settings,
+    )
+    .map_err(|e| Diagnostic::error("thumbnail.encode", e.to_string()))?;
+    slicer_gcode::write_gcode_with_pictures_to(toolpaths, settings, stop, progress, &pictures, sink)
+        .map(|_| ())
+        .map_err(|e| e.diagnostic())
+}
+
 /// Writes the G-code of `toolpaths` with the pictures of the plate, and
 /// where every path is in it. The writer gives up with `slicing.cancelled`
 /// once `stop` is set; the pictures cannot be stopped, so they are left out
@@ -617,6 +638,16 @@ mod tests {
         assert!(kept.output.gcode.is_empty());
         let text = gcode_text(&kept.toolpaths, &preview, &stop, &Progress::new()).unwrap();
         assert_eq!(text, written.output.gcode);
+        let mut streamed = Vec::new();
+        write_gcode_stream(
+            &kept.toolpaths,
+            &preview,
+            &stop,
+            &Progress::new(),
+            &mut streamed,
+        )
+        .unwrap();
+        assert_eq!(streamed, written.output.gcode.as_bytes());
     }
 
     #[test]
