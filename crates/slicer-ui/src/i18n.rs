@@ -277,6 +277,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Object" => "Objekt",
         "Per object" => "Je Objekt",
         "Shown layer" => "Angezeigte Schicht",
+        "Distance between the two" => "Abstand der beiden",
         "Split into pieces" => "In Teile trennen",
         "Subtract the others from the first" => "Die anderen vom ersten abziehen",
         "Skirt, supports, tower" => "Schürze, Stützen, Turm",
