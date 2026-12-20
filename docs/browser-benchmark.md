@@ -22,7 +22,12 @@ cp Dockerfile.web /tmp/before/ && cp .dockerignore /tmp/before/
 docker run --rm -p 8080:8080 slicer-web:before   # then slicer-web:after, one at a time
 ```
 
-Open `http://localhost:8080/app/` and continue with "Run and measure" step 1.
+With Compose (ports 18457 and 18458 instead of 8080): `docker compose -f
+compose.web.yaml up --build after` serves `http://localhost:18457/app/`; for
+`before` make the worktree as above (at `../spaghetti-slicer-before`) and use
+`up --build before`, `http://localhost:18458/app/`. See `compose.web.yaml`.
+
+Open the address and continue with "Run and measure" step 1.
 
 ## Build the two versions without Docker
 

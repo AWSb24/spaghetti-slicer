@@ -1,0 +1,29 @@
+# The server with the browser app, for the browser memory benchmark
+# (docs/browser-benchmark.md). One service per version, on different ports
+# that are unlikely to be taken:
+#
+#   docker compose -f compose.web.yaml up --build after    # http://localhost:18457/app/
+#
+# "before" is the version without the preview that keeps no G-code text; it
+# needs a checkout of that commit next to this one:
+#
+#   git worktree add ../spaghetti-slicer-before 983ad75
+#   cp Dockerfile.web .dockerignore ../spaghetti-slicer-before/
+#   docker compose -f compose.web.yaml up --build before   # http://localhost:18458/app/
+#
+# Run one at a time for a clean measurement.
+services:
+  after:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: spaghetti-slicer-web:after
+    ports:
+      - "18457:8080"
+  before:
+    build:
+      context: ../spaghetti-slicer-before
+      dockerfile: Dockerfile.web
+    image: spaghetti-slicer-web:before
+    ports:
+      - "18458:8080"
