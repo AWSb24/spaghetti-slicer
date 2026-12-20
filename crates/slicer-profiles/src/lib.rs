@@ -1036,8 +1036,23 @@ pub struct Settings {
     pub mmu_segmented_region_max_width: f64,
     /// On every other layer, starting with the first, painted colours reach
     /// this deep instead, in mm, so that the colours interlock; 0 turns it
-    /// off.
+    /// off. Left out while `interlocking_beam` is on.
     pub mmu_segmented_region_interlocking_depth: f64,
+    /// Where two extruders meet, builds beams of one into the other so that
+    /// the colours hold together (Orca's "beam interlocking"); off by
+    /// default.
+    pub interlocking_beam: bool,
+    /// Width of the beams of the interlocking structure, in mm.
+    pub interlocking_beam_width: f64,
+    /// The direction of the beams, in degrees.
+    pub interlocking_orientation: f64,
+    /// How many layers high a beam is.
+    pub interlocking_beam_layer_count: u32,
+    /// How far from the boundary between two extruders the structure
+    /// reaches, in cells (a cell is two beam widths).
+    pub interlocking_depth: u32,
+    /// How far from the outside of the model no structure is made, in cells.
+    pub interlocking_boundary_avoidance: u32,
     /// Width of the brim around the foot of the prime tower, on its lowest
     /// layer, in mm; 0 prints none.
     pub prime_tower_brim_width: f64,
@@ -1681,6 +1696,12 @@ impl Default for Settings {
             standby_temperature_delta: -5.0,
             mmu_segmented_region_max_width: 0.0,
             mmu_segmented_region_interlocking_depth: 0.0,
+            interlocking_beam: false,
+            interlocking_beam_width: 0.8,
+            interlocking_orientation: 22.5,
+            interlocking_beam_layer_count: 2,
+            interlocking_depth: 2,
+            interlocking_boundary_avoidance: 2,
             prime_tower_brim_width: 0.0,
             prime_tower_wall: TowerWall::Rectangle,
             prime_tower_rib_width: 8.0,
@@ -3026,6 +3047,36 @@ impl Settings {
                 self.mmu_segmented_region_interlocking_depth,
                 0.0,
                 100.0,
+            ),
+            (
+                "interlocking_beam_width",
+                self.interlocking_beam_width,
+                0.01,
+                20.0,
+            ),
+            (
+                "interlocking_orientation",
+                self.interlocking_orientation,
+                0.0,
+                360.0,
+            ),
+            (
+                "interlocking_beam_layer_count",
+                f64::from(self.interlocking_beam_layer_count),
+                1.0,
+                50.0,
+            ),
+            (
+                "interlocking_depth",
+                f64::from(self.interlocking_depth),
+                1.0,
+                20.0,
+            ),
+            (
+                "interlocking_boundary_avoidance",
+                f64::from(self.interlocking_boundary_avoidance),
+                0.0,
+                20.0,
             ),
             (
                 "prime_tower_brim_width",

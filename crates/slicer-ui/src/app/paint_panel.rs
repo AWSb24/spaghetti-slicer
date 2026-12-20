@@ -20,6 +20,8 @@ pub(super) struct PaintState {
     pub fill_same: bool,
     /// For the height tool: how thick the band is, in mm.
     pub band: f64,
+    /// For the gap filler: the largest area in mm² of a patch it repaints.
+    pub gap_area: f64,
 }
 
 impl Default for PaintState {
@@ -31,6 +33,7 @@ impl Default for PaintState {
             fill_angle: 30.0,
             fill_same: false,
             band: 2.0,
+            gap_area: 2.0,
         }
     }
 }
@@ -135,6 +138,12 @@ impl super::App {
                             state.tool = Tool::Fill;
                         }
                         if ui
+                            .selectable_label(state.tool == Tool::GapFill, tr("Gap filler"))
+                            .clicked()
+                        {
+                            state.tool = Tool::GapFill;
+                        }
+                        if ui
                             .selectable_label(state.tool == Tool::Height, tr("Height range"))
                             .clicked()
                         {
@@ -155,6 +164,14 @@ impl super::App {
                             );
                             ui.checkbox(&mut state.fill_same, tr("Only through the same state"));
                         }
+                        Tool::GapFill => {
+                            ui.add(
+                                egui::Slider::new(&mut state.gap_area, 0.0..=5.0)
+                                    .step_by(0.2)
+                                    .text(tr("Gap area"))
+                                    .suffix(" mm²"),
+                            );
+                        }
                         Tool::Height => {
                             ui.add(
                                 egui::Slider::new(&mut state.band, 0.2..=50.0)
@@ -170,6 +187,7 @@ impl super::App {
                         Tool::Fill => {
                             tr("Click on a model to fill the surface around the click. Press Esc to stop.")
                         }
+                        Tool::GapFill => tr("Click a small patch to paint it over."),
                         Tool::Height => {
                             tr("Click on a model to paint a band at that height. Press Esc to stop.")
                         }

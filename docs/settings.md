@@ -194,7 +194,13 @@ Numbers are in the unit of the Unit column (empty for counts and factors). A set
 | `ooze_prevention` | false |  | `true`, `false` | Keeps the extruders that are not printing from oozing: each one cools by `standby_temperature_delta` when it is put away, is heated again before it prints, and is switched off after its last use. Only for printers with a nozzle per extruder (`single_extruder_multi_material` off); it does nothing otherwise. |
 | `standby_temperature_delta` | -5 | °C | -500 to 500 | How much warmer an extruder that waits is than while it prints, in °C: negative to cool it, 0 to leave it until its last use. |
 | `mmu_segmented_region_max_width` | 0 | mm | 0 to 100 | How far the colour painted on a side reaches into the model, in mm; 0 for as deep as the walls (`wall_loops` × `line_width`). Orca's key of the same name, whose 0 means up to the middle of the model. |
-| `mmu_segmented_region_interlocking_depth` | 0 | mm | 0 to 100 | On every other layer, starting with the first, painted colours reach this deep instead, in mm, so that the colours interlock; 0 turns it off. |
+| `mmu_segmented_region_interlocking_depth` | 0 | mm | 0 to 100 | On every other layer, starting with the first, painted colours reach this deep instead, in mm, so that the colours interlock; 0 turns it off. Left out while `interlocking_beam` is on. |
+| `interlocking_beam` | false |  | `true`, `false` | Where two extruders meet, builds beams of one into the other so that the colours hold together (Orca's "beam interlocking"); off by default. |
+| `interlocking_beam_width` | 0.8 | mm | 0.01 to 20 | Width of the beams of the interlocking structure, in mm. |
+| `interlocking_orientation` | 22.5 | ° | 0 to 360 | The direction of the beams, in degrees. |
+| `interlocking_beam_layer_count` | 2 |  | 1 to 50 | How many layers high a beam is. |
+| `interlocking_depth` | 2 |  | 1 to 20 | How far from the boundary between two extruders the structure reaches, in cells (a cell is two beam widths). |
+| `interlocking_boundary_avoidance` | 2 |  | 0 to 20 | How far from the outside of the model no structure is made, in cells. |
 | `prime_tower_brim_width` | 0 | mm | 0 to 20 | Width of the brim around the foot of the prime tower, on its lowest layer, in mm; 0 prints none. |
 | `prime_tower_wall` | rectangle |  | `rectangle`, `rib`, `cone` | The wall around the prime tower. |
 | `prime_tower_rib_width` | 8 | mm | 0.5 to 50 | Width of the ribs of a rib wall in mm, at most half the side of the tower. |
