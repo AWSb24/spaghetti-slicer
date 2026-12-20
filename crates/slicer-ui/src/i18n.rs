@@ -90,6 +90,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Add models…" => "Modelle hinzufügen…",
         "Add setting" => "Einstellung hinzufügen",
         "Add settings file…" => "Einstellungsdatei hinzufügen…",
+        "Add text" => "Text hinzufügen",
         "Added the part to the object" => "Das Teil wurde dem Objekt hinzugefügt",
         "Advanced" => "Erweitert",
         "All printers" => "Alle Drucker",
@@ -261,6 +262,7 @@ fn german(text: &str) -> Option<&'static str> {
         "No points yet" => "Noch keine Punkte",
         "No prime tower" => "Kein Reinigungsturm",
         "Plate name" => "Plattenname",
+        "Pixel size" => "Pixelgröße",
         "Points" => "Punkte",
         "Print object by object" => "Objekt für Objekt drucken",
         "Reset" => "Zurücksetzen",
@@ -498,6 +500,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Support enforcer" => "Stützerzwinger",
         "Support interface" => "Stützschnittstelle",
         "Temperature" => "Temperatur",
+        "Text" => "Text",
         "The cut face has no room for a dowel hole with its wall" => {
             "Die Schnittfläche hat keinen Platz für ein Dübelloch mit seiner Wand"
         }

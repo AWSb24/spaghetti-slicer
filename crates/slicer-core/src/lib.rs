@@ -13,6 +13,7 @@ pub mod polygon;
 pub mod primitives;
 pub mod repair;
 pub mod slice;
+pub mod text;
 pub mod thumbnail;
 
 pub use cut::{DOWEL_WALL, Dowels};

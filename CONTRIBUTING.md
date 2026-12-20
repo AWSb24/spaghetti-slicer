@@ -57,6 +57,7 @@ All three must pass. New behaviour needs a test.
 | Thinning gyroid polylines (Ramer-Douglas-Peucker on open lines) and turning the pattern by the infill angle | Douglas and Peucker, "Algorithms for the reduction of the number of points required to represent a digitized line or its caricature", The Canadian Cartographer 10(2), 1973; own design |
 | Connected rectilinear infill (each line end joined to the next line end along the boundary of the area, if that stretch is at most two spacings long and its line is not yet taken) | Own design |
 | Top/bottom detection (intersection with neighbouring layers) | Own design |
+| Text as a mesh (`crates/slicer-core/src/text.rs`): a built-in 5 by 7 pixel font, one square per lit pixel, united and extruded | Own design; the glyph patterns are drawn by us, no font file, no font library |
 | Adaptive layer height (cusp height bounded with the triangle normals, layers ending on flat surfaces) | Cusp height from Dolenc and Mäkelä, "Slicing procedures for layered manufacturing techniques", Computer-Aided Design 26(2), 1994; planning own design |
 | Extrusion amount (line width × layer height per millimetre) | Volume conservation, own design |
 | STL parsing | Public STL format description |
