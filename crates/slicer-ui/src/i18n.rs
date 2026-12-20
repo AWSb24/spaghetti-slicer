@@ -124,6 +124,7 @@ fn german(text: &str) -> Option<&'static str> {
         "Angle limit (°)" => "Winkelgrenze (°)",
         "Only through the same state" => "Nur durch gleichen Zustand",
         "Band height (mm)" => "Bandhöhe (mm)",
+        "Click a small patch to paint it over." => "Kleinen Fleck anklicken, um ihn zu übermalen.",
         "Click on a model to fill the surface around the click. Press Esc to stop." => {
             "Auf ein Modell klicken, um die Fläche um den Klick zu füllen. Esc beendet."
         }
@@ -214,8 +215,11 @@ fn german(text: &str) -> Option<&'static str> {
         "Front view" => "Vorne",
         "Fuzzy skin" => "Rauhe Oberfläche",
         "G-code (.gcode)" => "G-Code (.gcode)",
+        "Gap area" => "Lückenfläche",
         "Gap fill" => "Lückenfüllung",
+        "Gap filler" => "Lückenfüller",
         "Generating paths" => "Pfade werden erzeugt",
+        "Global" => "Global",
         "Has settings of its own" => "Hat eigene Einstellungen",
         "Height" => "Höhe",
         "Height above the bed in mm" => "Höhe über dem Bett in mm",
@@ -229,6 +233,7 @@ fn german(text: &str) -> Option<&'static str> {
         }
         "Import Orca profile…" => "Orca-Profil importieren…",
         "Infill" => "Füllung",
+        "inherited:" => "geerbt:",
         "Inner wall" => "Innenwand",
         "Ironing" => "Glätten",
         "Its layers print with the object's settings" => {
@@ -337,6 +342,7 @@ fn german(text: &str) -> Option<&'static str> {
         "No purge volumes; every tool change shares the solid tower layer" => {
             "Keine Spülmengen; jeder Werkzeugwechsel teilt sich die volle Turmschicht"
         }
+        "No setting matches" => "Keine Einstellung passt",
         "No setting matches." => "Keine Einstellung passt.",
         "None yet: File > Setup assistant…" => "Noch keins: Datei > Einrichtungsassistent…",
         "Not asked yet." => "Noch nicht abgefragt.",
@@ -439,10 +445,17 @@ fn german(text: &str) -> Option<&'static str> {
             "Drehen: Modell mit den Ringen drehen und kippen, nicht skalieren (R oder Esc beendet)"
         }
         "Search names and descriptions" => "Namen und Beschreibungen durchsuchen",
+        "Search settings" => "Einstellungen suchen",
         "Segments of this layer shown, in printing order" => {
             "Gezeigte Abschnitte dieser Schicht, in Druckreihenfolge"
         }
+        "Select a part, volume or height range in the object list." => {
+            "In der Objektliste ein Teil, Volumen oder einen Höhenbereich wählen."
+        }
         "Select all" => "Alle wählen",
+        "Select an object to edit its own settings." => {
+            "Ein Objekt wählen, um seine eigenen Einstellungen zu bearbeiten."
+        }
         "Select none" => "Keine wählen",
         "Send G-code" => "G-Code senden",
         "Send the G-code of this plate to a printer that runs Moonraker (Klipper) or OctoPrint." => {

@@ -169,6 +169,19 @@ struct CutDialog {
     dowel_depth: f64,
 }
 
+/// Which settings the Process section shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Scope {
+    /// The process settings that apply to the whole plate.
+    #[default]
+    Global,
+    /// The settings the selected object sets for itself.
+    Object,
+    /// The settings of the part, volume or height range chosen in the
+    /// object list.
+    Part,
+}
+
 /// What the object tree has selected for editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TreeChoice {
@@ -298,6 +311,8 @@ pub struct App {
     all_settings: bool,
     /// The open tab of the process settings.
     process_tab: usize,
+    /// Which settings the Process section shows.
+    scope: Scope,
     /// Line types left out of the preview.
     hidden: Vec<PathKind>,
     /// Number of segments in every layer of the preview.
@@ -414,6 +429,7 @@ impl App {
             editor: SettingsEditor::default(),
             all_settings: false,
             process_tab: 0,
+            scope: Scope::default(),
             hidden: Vec::new(),
             segments: Vec::new(),
             moves: None,
@@ -1360,86 +1376,121 @@ impl App {
         }
 
         if Self::section_head(ui, Icon::Process, "Process", &process_summary) {
-            if let Some(chosen) = self.profiles.combo(ui, &paths, 2, 0.0) {
-                action = Some(chosen);
-            }
-            ui.add_space(2.0);
-            let current = match &self.current {
-                Ok(settings) => settings,
-                Err(_) => &self.base,
-            };
-            process_tabs(
-                ui,
-                &mut self.process_tab,
-                &mut self.editor,
-                &self.base,
-                &mut self.common,
-                &self.overrides,
-                current,
-            );
-            if self.process_tab == PROCESS_TABS.len() - 1 {
-                ui.add_space(6.0);
-                ui.label(tr("More settings, one key = value per line:"));
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.overrides)
-                        .hint_text(tr("brim_width = 5\nnozzle_temp = 220"))
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .font(egui::TextStyle::Monospace),
-                );
-            }
-            if let Err(error) = &self.current {
-                ui.colored_label(ui.visuals().error_fg_color, &error.message);
-            }
-            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let edits = self.editor.edit_count();
-                let label = if edits == 0 {
-                    tr("All settings…").to_owned()
-                } else {
-                    format!("All settings… ({edits} edited)")
-                };
-                if ui
-                    .button(label)
-                    .on_hover_text(tr(
-                        "Every setting with search, also printer and filament values",
-                    ))
-                    .clicked()
-                {
-                    self.all_settings = !self.all_settings;
-                }
+                ui.selectable_value(&mut self.scope, Scope::Global, tr("Global"));
+                ui.selectable_value(&mut self.scope, Scope::Object, tr("Object"));
+                ui.selectable_value(&mut self.scope, Scope::Part, tr("Part"));
             });
-
-            egui::CollapsingHeader::new(format!("Settings files ({})", self.files.len()))
-                .id_salt("settings_files")
-                .show(ui, |ui| {
-                    for (index, (path, file)) in self.files.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if ui.small_button(tr("Remove")).clicked() {
-                                remove = Some(index);
-                            }
-                            ui.label(&file.name)
-                                .on_hover_text(path.display().to_string());
-                        });
+            ui.add_space(2.0);
+            match self.scope {
+                Scope::Global => {
+                    if let Some(chosen) = self.profiles.combo(ui, &paths, 2, 0.0) {
+                        action = Some(chosen);
                     }
+                    ui.add_space(2.0);
+                    let current = match &self.current {
+                        Ok(settings) => settings,
+                        Err(_) => &self.base,
+                    };
+                    process_tabs(
+                        ui,
+                        &mut self.process_tab,
+                        &mut self.editor,
+                        &self.base,
+                        &mut self.common,
+                        &self.overrides,
+                        current,
+                    );
+                    if self.process_tab == PROCESS_TABS.len() - 1 {
+                        ui.add_space(6.0);
+                        ui.label(tr("More settings, one key = value per line:"));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.overrides)
+                                .hint_text(tr("brim_width = 5\nnozzle_temp = 220"))
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                    }
+                    if let Err(error) = &self.current {
+                        ui.colored_label(ui.visuals().error_fg_color, &error.message);
+                    }
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
+                        let edits = self.editor.edit_count();
+                        let label = if edits == 0 {
+                            tr("All settings…").to_owned()
+                        } else {
+                            format!("All settings… ({edits} edited)")
+                        };
                         if ui
-                            .small_button(tr("Add file…"))
+                            .button(label)
                             .on_hover_text(tr(
-                                "Settings in TOML; later files override earlier ones",
+                                "Every setting with search, also printer and filament values",
                             ))
                             .clicked()
                         {
-                            self.pick_settings_files(ui.ctx());
-                        }
-                        if !self.files.is_empty() && ui.small_button(tr("Reload")).clicked() {
-                            self.reload_settings_files();
+                            self.all_settings = !self.all_settings;
                         }
                     });
-                    if let Some(chosen) = self.profiles.tools(ui) {
-                        action = Some(chosen);
+
+                    egui::CollapsingHeader::new(format!("Settings files ({})", self.files.len()))
+                        .id_salt("settings_files")
+                        .show(ui, |ui| {
+                            for (index, (path, file)) in self.files.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if ui.small_button(tr("Remove")).clicked() {
+                                        remove = Some(index);
+                                    }
+                                    ui.label(&file.name)
+                                        .on_hover_text(path.display().to_string());
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .small_button(tr("Add file…"))
+                                    .on_hover_text(tr(
+                                        "Settings in TOML; later files override earlier ones",
+                                    ))
+                                    .clicked()
+                                {
+                                    self.pick_settings_files(ui.ctx());
+                                }
+                                if !self.files.is_empty() && ui.small_button(tr("Reload")).clicked()
+                                {
+                                    self.reload_settings_files();
+                                }
+                            });
+                            if let Some(chosen) = self.profiles.tools(ui) {
+                                action = Some(chosen);
+                            }
+                        });
+                }
+                Scope::Object => {
+                    if self.plate.selected.is_some() {
+                        self.object_settings(ui);
+                    } else {
+                        ui.label(
+                            RichText::new(tr("Select an object to edit its own settings."))
+                                .small()
+                                .color(theme::TEXT_WEAK),
+                        );
                     }
-                });
+                }
+                Scope::Part => {
+                    if self.tree.is_some() {
+                        self.child_editor(ui, &shown);
+                    } else {
+                        ui.label(
+                            RichText::new(tr(
+                                "Select a part, volume or height range in the object list.",
+                            ))
+                            .small()
+                            .color(theme::TEXT_WEAK),
+                        );
+                    }
+                }
+            }
         }
         if let Some(index) = remove {
             let mut files = self.files.clone();
@@ -2122,8 +2173,6 @@ impl App {
         if orient {
             self.orient_selected();
         }
-        self.child_editor(ui, &settings);
-        self.object_settings(ui);
     }
 
     /// Carries out what the object tree asked for.
@@ -2147,10 +2196,12 @@ impl App {
                 self.last_row = Some(index);
                 self.tree = None;
                 self.reset_drafts(None);
+                self.scope = Scope::Object;
             }
             TreeAction::Edit(choice) => {
                 self.tree = Some(choice);
                 self.reset_drafts(Some(choice));
+                self.scope = Scope::Part;
             }
             TreeAction::SetExtruder { object, extruder } => {
                 // Changing one object of a selection changes them all.
@@ -4099,6 +4150,7 @@ impl App {
                             fill_angle: state.fill_angle,
                             fill_same: state.fill_same,
                             band: state.band,
+                            gap_area: state.gap_area,
                         },
                         state.brush,
                     );
