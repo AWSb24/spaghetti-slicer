@@ -929,22 +929,37 @@ impl View3d {
         if let Some(points) = &scene.measure {
             let mark = Color32::from_rgb(255, 200, 60);
             let screen: Vec<Pos2> = points.iter().filter_map(|&p| project(p)).collect();
-            if let [a, b] = screen[..] {
-                painter.line_segment([a, b], Stroke::new(2.0, mark));
+            for pair in screen.windows(2) {
+                painter.line_segment([pair[0], pair[1]], Stroke::new(2.0, mark));
             }
             for &at in &screen {
                 painter.circle_filled(at, 5.0, mark);
                 painter.circle_stroke(at, 5.0, Stroke::new(1.5, Color32::BLACK));
             }
-            if let ([a, b], [pa, pb]) = (&points[..], &screen[..]) {
-                let m = slicer_ui::scene::measure(*a, *b);
-                let text = format!(
-                    "{:.2} mm   X {:+.2}  Y {:+.2}  Z {:+.2}",
-                    m.distance, m.delta[0], m.delta[1], m.delta[2]
-                );
+            // Two points give their distance; a third the angle at the second.
+            let label = match (&points[..], &screen[..]) {
+                ([a, b], [pa, pb]) => {
+                    let m = slicer_ui::scene::measure(*a, *b);
+                    let text = format!(
+                        "{:.2} mm   X {:+.2}  Y {:+.2}  Z {:+.2}",
+                        m.distance, m.delta[0], m.delta[1], m.delta[2]
+                    );
+                    Some((pa.lerp(*pb, 0.5), text))
+                }
+                ([a, vertex, b], [_, at_vertex, _]) => {
+                    let m = slicer_ui::scene::measure(*a, *b);
+                    let text = match slicer_ui::scene::angle_between(*a, *vertex, *b) {
+                        Some(angle) => format!("{:.2} mm   {:.1}°", m.distance, angle),
+                        None => format!("{:.2} mm", m.distance),
+                    };
+                    Some((*at_vertex, text))
+                }
+                _ => None,
+            };
+            if let Some((at, text)) = label {
                 let galley =
                     painter.layout_no_wrap(text, FontId::proportional(13.0), Color32::WHITE);
-                let middle = pa.lerp(*pb, 0.5) + Vec2::new(0.0, -12.0);
+                let middle = at + Vec2::new(0.0, -12.0);
                 let label = Align2::CENTER_BOTTOM
                     .anchor_size(middle, galley.size())
                     .expand(4.0);

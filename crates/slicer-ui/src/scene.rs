@@ -967,6 +967,24 @@ pub fn measure(a: [f64; 3], b: [f64; 3]) -> Measurement {
     }
 }
 
+/// The angle at `vertex` between the rays to `a` and to `b`, in degrees from
+/// 0 to 180. `None` if `a` or `b` falls on `vertex`: a point closer than a
+/// nanometre leaves no direction.
+pub fn angle_between(a: [f64; 3], vertex: [f64; 3], b: [f64; 3]) -> Option<f64> {
+    /// The shortest ray that still has a direction, in millimetres.
+    const SHORTEST: f64 = 1e-9;
+
+    let ray = |p: [f64; 3]| [p[0] - vertex[0], p[1] - vertex[1], p[2] - vertex[2]];
+    let length = |v: [f64; 3]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let (to_a, to_b) = (ray(a), ray(b));
+    let (la, lb) = (length(to_a), length(to_b));
+    if la < SHORTEST || lb < SHORTEST {
+        return None;
+    }
+    let dot: f64 = to_a.iter().zip(&to_b).map(|(x, y)| x * y).sum();
+    Some((dot / (la * lb)).clamp(-1.0, 1.0).acos().to_degrees())
+}
+
 #[cfg(test)]
 mod measure_tests {
     #![allow(clippy::unwrap_used)]
@@ -979,6 +997,29 @@ mod measure_tests {
         assert_eq!(m.delta, [3.0, 4.0, 0.0]);
         assert!((m.distance - 5.0).abs() < 1e-12);
         assert_eq!(measure([5.0; 3], [5.0; 3]).distance, 0.0);
+    }
+
+    #[test]
+    fn the_angle_at_a_vertex_runs_from_nought_to_half_a_turn() {
+        // A right angle.
+        let right = angle_between([1.0, 0.0, 0.0], [0.0; 3], [0.0, 1.0, 0.0]).unwrap();
+        assert!((right - 90.0).abs() < 1e-9, "{right}");
+        // Straight on.
+        let straight = angle_between([1.0, 0.0, 0.0], [0.0; 3], [-1.0, 0.0, 0.0]).unwrap();
+        assert!((straight - 180.0).abs() < 1e-9, "{straight}");
+        // The same direction.
+        let same = angle_between([1.0, 0.0, 0.0], [0.0; 3], [2.0, 0.0, 0.0]).unwrap();
+        assert!((same - 0.0).abs() < 1e-9, "{same}");
+        // The vertex counts from any point, not just the origin.
+        let shifted = angle_between([1.0, 2.0, 3.0], [1.0, 1.0, 3.0], [2.0, 1.0, 3.0]).unwrap();
+        assert!((shifted - 90.0).abs() < 1e-9, "{shifted}");
+        // A point on the vertex leaves no angle.
+        assert_eq!(angle_between([0.0; 3], [0.0; 3], [1.0, 0.0, 0.0]), None);
+        assert_eq!(angle_between([1.0, 0.0, 0.0], [0.0; 3], [0.0; 3]), None);
+        assert_eq!(
+            angle_between([1.0, 0.0, 0.0], [0.0; 3], [1e-12, 0.0, 0.0]),
+            None
+        );
     }
 
     #[test]

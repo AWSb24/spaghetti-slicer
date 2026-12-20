@@ -131,6 +131,41 @@ impl Plate {
         self.set_layer_profile(index, Some(profile), settings)
     }
 
+    /// Smooths the layer heights of the layer profile of object `index`: every
+    /// point in between takes a weighted mean of its two neighbours and
+    /// itself (a quarter of each neighbour, half of itself), kept between the
+    /// limits of `settings` (see [`height_limits`]). The first and the last
+    /// point stay as they are, and the heights above the bed do not move.
+    ///
+    /// An object without a profile, or with fewer than three points, changes
+    /// nothing. Returns whether the object changed.
+    pub fn smooth_layer_profile(
+        &mut self,
+        index: usize,
+        settings: &Settings,
+    ) -> Result<bool, Diagnostic> {
+        let Some(item) = self.items.get(index) else {
+            return Ok(false);
+        };
+        let Some(mut profile) = item.layer_profile.clone() else {
+            return Ok(false);
+        };
+        if profile.points.len() < 3 {
+            return Ok(false);
+        }
+        let (thinnest, thickest) = height_limits(settings);
+        // The heights before smoothing, so that a point does not take the
+        // smoothed height of its left neighbour.
+        let heights: Vec<f64> = profile.points.iter().map(|&(_, height)| height).collect();
+        // `windows` has no pair around the first and the last point, so the
+        // ends stay as they are.
+        for (point, near) in profile.points.iter_mut().skip(1).zip(heights.windows(3)) {
+            let smoothed = 0.25 * near[0] + 0.5 * near[1] + 0.25 * near[2];
+            point.1 = smoothed.clamp(thinnest, thickest);
+        }
+        self.set_layer_profile(index, Some(profile), settings)
+    }
+
     /// Removes point `point` of the layer profile of object `index`; a profile
     /// without points left is dropped to none. Returns whether the object
     /// changed.
@@ -366,6 +401,86 @@ mod tests {
         assert!(plate.items[0].layer_profile.is_none());
         history.redo(&mut plate);
         assert_eq!(points(&plate, 0), [(4.0, 0.25)]);
+    }
+
+    #[test]
+    fn smoothing_evens_out_the_middle_points_and_keeps_the_ends() {
+        let (mut plate, settings) = plate_with_cube();
+        for (z, height) in [(1.0, 0.1), (5.0, 0.3), (9.0, 0.1)] {
+            plate.add_layer_point(0, z, height, &settings).unwrap();
+        }
+
+        assert!(plate.smooth_layer_profile(0, &settings).unwrap());
+        // A quarter of each neighbour and half of the point itself; the
+        // mean of floats is only right to within rounding.
+        let smoothed = points(&plate, 0);
+        assert_eq!(smoothed.len(), 3);
+        assert_eq!(smoothed[0], (1.0, 0.1));
+        assert_eq!(smoothed[2], (9.0, 0.1));
+        assert_eq!(smoothed[1].0, 5.0);
+        assert!((smoothed[1].1 - 0.2).abs() < 1e-12);
+
+        // A profile that is already even changes nothing.
+        let (mut even, settings) = plate_with_cube();
+        for (z, height) in [(1.0, 0.2), (5.0, 0.2), (9.0, 0.2)] {
+            even.add_layer_point(0, z, height, &settings).unwrap();
+        }
+        let serial = even.serial;
+        assert!(!even.smooth_layer_profile(0, &settings).unwrap());
+        assert_eq!(even.serial, serial);
+
+        // No profile, and a profile of fewer than three points, change
+        // nothing.
+        let (mut bare, settings) = plate_with_cube();
+        assert!(!bare.smooth_layer_profile(0, &settings).unwrap());
+        assert!(bare.items[0].layer_profile.is_none());
+        for (z, height) in [(1.0, 0.1), (9.0, 0.3)] {
+            bare.add_layer_point(0, z, height, &settings).unwrap();
+        }
+        let serial = bare.serial;
+        assert!(!bare.smooth_layer_profile(0, &settings).unwrap());
+        assert_eq!(bare.serial, serial);
+        assert_eq!(points(&bare, 0), [(1.0, 0.1), (9.0, 0.3)]);
+        // An object that does not exist has no profile to smooth.
+        assert!(!bare.smooth_layer_profile(4, &settings).unwrap());
+    }
+
+    #[test]
+    fn a_smoothed_height_stays_within_the_limits_of_the_settings() {
+        let (mut plate, settings) = plate_with_cube();
+        // The middle point lies above what the settings allow; a quarter of
+        // each neighbour and half of it would be above the maximum as well.
+        plate.items[0].layer_profile = Some(LayerProfile {
+            points: vec![(1.0, 0.3), (5.0, 0.5), (9.0, 0.3)],
+        });
+        assert!(plate.smooth_layer_profile(0, &settings).unwrap());
+        assert_eq!(points(&plate, 0)[1], (5.0, settings.max_layer_height));
+        // Below the minimum it comes back into them from below.
+        plate.items[0].layer_profile = Some(LayerProfile {
+            points: vec![(1.0, 0.1), (5.0, 0.001), (9.0, 0.1)],
+        });
+        assert!(plate.smooth_layer_profile(0, &settings).unwrap());
+        assert_eq!(points(&plate, 0)[1], (5.0, settings.min_layer_height));
+    }
+
+    #[test]
+    fn smoothing_is_one_step_that_can_be_undone() {
+        let (mut plate, settings) = plate_with_cube();
+        let mut history = History::default();
+        history.settle(&plate);
+        for (z, height) in [(1.0, 0.1), (5.0, 0.3), (9.0, 0.1)] {
+            plate.add_layer_point(0, z, height, &settings).unwrap();
+        }
+        history.settle(&plate);
+
+        assert!(plate.smooth_layer_profile(0, &settings).unwrap());
+        history.settle(&plate);
+        assert!((points(&plate, 0)[1].1 - 0.2).abs() < 1e-12);
+        // One undo takes back the smoothing and nothing of the points before.
+        history.undo(&mut plate);
+        assert_eq!(points(&plate, 0), [(1.0, 0.1), (5.0, 0.3), (9.0, 0.1)]);
+        history.redo(&mut plate);
+        assert!((points(&plate, 0)[1].1 - 0.2).abs() < 1e-12);
     }
 
     #[test]

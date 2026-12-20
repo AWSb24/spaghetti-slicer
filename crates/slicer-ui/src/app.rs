@@ -2907,7 +2907,7 @@ impl App {
                                         ui,
                                         Icon::Ruler,
                                         34.0,
-                                        "Measure: click two points on the models, Shift-click for the wall thickness (Esc to stop)",
+                                        "Measure: click two points on the models, a third for the angle, Shift-click for the wall thickness (Esc to stop)",
                                         self.measure.is_some(),
                                     )
                                 })
@@ -3655,25 +3655,37 @@ impl App {
     }
 
     /// Takes a point picked with the measuring tool: the first and the
-    /// second give a distance, a third starts again.
+    /// second give a distance, a third the angle at the second point, a
+    /// fourth starts again.
     fn measure_point(&mut self, point: [f64; 3]) {
         let Some(points) = &mut self.measure else {
             return;
         };
-        if points.len() >= 2 {
+        if points.len() >= 3 {
             points.clear();
         }
         points.push(point);
-        if let [a, b] = points[..] {
-            let m = slicer_ui::scene::measure(a, b);
-            self.note(
-                Level::Info,
+        let message = match points[..] {
+            [a, b] => {
+                let m = slicer_ui::scene::measure(a, b);
                 format!(
                     "Distance {:.2} mm (X {:+.2}, Y {:+.2}, Z {:+.2})",
                     m.distance, m.delta[0], m.delta[1], m.delta[2]
-                ),
-            );
-        }
+                )
+            }
+            [a, vertex, b] => {
+                let m = slicer_ui::scene::measure(a, b);
+                match slicer_ui::scene::angle_between(a, vertex, b) {
+                    Some(angle) => format!(
+                        "Distance {:.2} mm, angle {:.1}° at the second point",
+                        m.distance, angle
+                    ),
+                    None => format!("Distance {:.2} mm", m.distance),
+                }
+            }
+            _ => return,
+        };
+        self.note(Level::Info, message);
     }
 
     /// Measures the shortest distance between the two selected models and
