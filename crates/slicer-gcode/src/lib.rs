@@ -437,6 +437,57 @@ fn label(kind: PathKind) -> &'static str {
 /// flush length of a printer preset.
 pub(crate) const SOAKED_UP: &str = "soaked_up";
 
+/// What a change flushes into the chute, as a printer preset of Bambu
+/// Studio gets it: the length in mm of filament for `volume` mm³, and that
+/// length split into up to four parts of about 135 mm³ each (Bambu Studio's
+/// `flush_length_1` to `flush_length_4`; unused parts are 0).
+pub(crate) fn flush_parts(volume: f64, filament_area: f64) -> (f64, [f64; 4]) {
+    let volume = volume.max(0.0);
+    let length = if filament_area > 0.0 {
+        volume / filament_area
+    } else {
+        0.0
+    };
+    let parts = if volume > 0.0 {
+        ((volume / 135.0).round() as usize).clamp(1, 4)
+    } else {
+        0
+    };
+    let mut shares = [0.0; 4];
+    for (part, share) in shares.iter_mut().enumerate() {
+        if part < parts {
+            *share = length / parts as f64;
+        }
+    }
+    (length, shares)
+}
+
+/// Adds `flush_length` and `flush_length_1` to `flush_length_4` to the
+/// values of a tool change from `previous` to `next` in a settings file's
+/// `toolchange_gcode`: the purge volume of the pair (`flush_volumes`, times
+/// `flush_multiplier`; 280 mm³ without a table, as a Bambu Studio preset
+/// assumes) less the `soaked` mm³ that support or infill take up, in mm of
+/// filament. A printer whose tool change G-code uses them flushes into its
+/// chute, and the prime tower only primes.
+fn insert_flush_lengths(
+    values: &mut BTreeMap<String, String>,
+    settings: &Settings,
+    (previous, next): (u32, u32),
+    soaked: f64,
+) {
+    let volume = (settings.flush_matrix().unwrap_or_default())
+        .get(previous as usize)
+        .and_then(|row| row.get(next as usize))
+        .copied()
+        .unwrap_or(280.0);
+    let area = PI * (settings.filament_diameter / 2.0).powi(2);
+    let (length, shares) = flush_parts(volume - soaked, area);
+    values.insert("flush_length".to_owned(), format!("{length:.3}"));
+    for (part, share) in shares.iter().enumerate() {
+        values.insert(format!("flush_length_{}", part + 1), format!("{share:.3}"));
+    }
+}
+
 /// Values for the placeholders of `toolchange_gcode`: the settings and the
 /// extruders before and after the change.
 fn toolchange_values(
@@ -2607,6 +2658,9 @@ fn write_layer(
                 if soaked > 0.0 {
                     values.insert(SOAKED_UP.to_owned(), soaked.to_string());
                 }
+                if context.preset.is_none() {
+                    insert_flush_lengths(&mut values, settings, (previous, next), soaked);
+                }
                 let name = "toolchange_gcode";
                 let template = &settings.toolchange_gcode;
                 let mut block = fill(context.preset, template, name, &values, previous)?;
@@ -3887,7 +3941,8 @@ fn write_parts(
     // ask for values that the print has there alone.
     if several && preset.is_none() {
         // Mistakes in the tool change G-code show up even without a change.
-        let check = toolchange_values(&values, 0, 1);
+        let mut check = toolchange_values(&values, 0, 1);
+        insert_flush_lengths(&mut check, settings, (0, 1), 0.0);
         expand(&settings.toolchange_gcode, "toolchange_gcode", &check)?;
     }
     let filament_area = PI * (settings.filament_diameter / 2.0).powi(2);
@@ -7241,6 +7296,53 @@ SET_PRESSURE_ADVANCE ADVANCE=0.04
         assert_eq!(output.gcode, slice(&plain, &settings).gcode);
         assert!(!output.gcode.lines().any(|l| l.starts_with('T')));
         assert!(output.stats.extruders.is_empty());
+    }
+
+    #[test]
+    fn settings_files_flush_into_the_chute_with_flush_length() {
+        let mut settings = Settings::default();
+        settings.extruder_count = 2;
+        settings.skirt_loops = 0;
+        settings.prime_tower_width = 40.0;
+        settings.prime_tower_x = 160.0;
+        settings.prime_tower_y = 160.0;
+        settings.set("flush_volumes", "0,50;200,0").unwrap();
+        settings.flush_multiplier = 1.5;
+        settings.toolchange_gcode =
+            "; flush {flush_length} = {flush_length_1} + {flush_length_2} + {flush_length_3} + {flush_length_4}"
+                .into();
+        let output = slice(&two_cubes(), &settings);
+        let area = PI * (settings.filament_diameter / 2.0).powi(2);
+        let flushes: Vec<Vec<f64>> = (output.gcode.lines())
+            .filter_map(|line| line.strip_prefix("; flush "))
+            .map(|line| {
+                (line.split(['=', '+']))
+                    .map(|n| n.trim().parse().unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(flushes.len(), 25, "one per change: 13 of 50 mm³, 12 of 200");
+        for (index, flush) in flushes.iter().enumerate() {
+            // 0 to 1 first: 50 mm³, then 200 mm³, both times 1.5.
+            let volume = if index % 2 == 0 { 75.0 } else { 300.0 };
+            assert!((flush[0] * area - volume).abs() < 0.01, "{flush:?}");
+            // Parts of about 135 mm³: one for 75, two for 300.
+            let parts = if index % 2 == 0 { 1 } else { 2 };
+            assert_eq!(flush[1..].iter().filter(|&&p| p > 0.0).count(), parts);
+            assert!((flush[1..].iter().sum::<f64>() - flush[0]).abs() < 0.01);
+        }
+        // The tower only primes: prime_volume, not the flush volumes.
+        let layers: Vec<&str> = output.gcode.split(";LAYER_CHANGE").skip(1).collect();
+        for (index, layer) in layers.iter().enumerate().skip(1).take(20) {
+            let volume: f64 = (extrusions(layer).iter())
+                .filter(|(kind, ..)| kind == "Prime tower")
+                .map(|(_, _, e)| e * area)
+                .sum();
+            assert!(
+                volume < 2.0 * settings.prime_volume,
+                "layer {index}: {volume}"
+            );
+        }
     }
 
     #[test]
