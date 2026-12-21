@@ -662,21 +662,11 @@ impl Preset {
             .copied()
             .unwrap_or(280.0);
         let grabbed = self.number("grab_length", 0) * self.filament_area;
-        let volume = (volume * multiplier - soaked - grabbed).max(0.0);
-        let length = volume / self.filament_area;
-        let parts = if volume > 0.0 {
-            ((volume / 135.0).round() as usize).clamp(1, 4)
-        } else {
-            0
-        };
+        let volume = volume * multiplier - soaked - grabbed;
+        let (length, shares) = crate::flush_parts(volume, self.filament_area);
         set("flush_length", float(length));
-        for part in 1..=4 {
-            let share = if part <= parts {
-                length / parts as f64
-            } else {
-                0.0
-            };
-            set(&format!("flush_length_{part}"), float(share));
+        for (part, share) in shares.iter().enumerate() {
+            set(&format!("flush_length_{}", part + 1), float(*share));
         }
         set("first_flush_volume", float(length / 2.0));
         set("second_flush_volume", float(length / 2.0));

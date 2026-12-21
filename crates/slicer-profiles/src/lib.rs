@@ -1430,6 +1430,13 @@ pub struct Settings {
     /// replaced, counted from 0 as in `T<n>`. A line `T{next_extruder}`
     /// selects the new extruder in place of the `T<n>` after the G-code, so
     /// that the G-code can wrap the change, as Bambu Lab printers need.
+    /// `{flush_length}` is what the change flushes, in mm of filament: the
+    /// volume of `flush_volumes` (times `flush_multiplier`; 280 mm³ without
+    /// one) less what support or infill take up; `{flush_length_1}` to
+    /// `{flush_length_4}` split it into parts of about 135 mm³, the unused
+    /// ones 0, as Bambu Studio does. G-code that uses them flushes into the
+    /// printer's chute, and the prime tower then only primes
+    /// (`prime_volume`).
     pub toolchange_gcode: String,
     /// G-code for the filament, after the start G-code and after every
     /// change to it. Placeholders as in `start_gcode`, and `{extruder}`, the

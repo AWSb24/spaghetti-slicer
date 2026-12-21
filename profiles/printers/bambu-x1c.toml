@@ -20,8 +20,10 @@
 #
 # Tool changes follow Bambu Studio's change_filament_gcode.json of the same
 # profile: lift, go to the chute, cut and change the filament in the AMS,
-# flush about 70 mm of the new one into the chute (Bambu Studio flushes as
-# much as the colours need; here the prime tower takes the rest), wipe and
+# flush the new one into the chute, as much as the colours need
+# (`flush_volumes` times `flush_multiplier`, in up to four parts at the
+# flush speed of the AMS as Bambu Studio does; the prime tower then only
+# primes, `prime_volume`), wipe and
 # shake off, back to the print. As there, the AMS gets the flush speed and
 # temperature (M620.1 E, 21 mm³/s as for Bambu PLA, at the print
 # temperature), and the old filament is pulled back 18 mm before the cut
@@ -342,18 +344,17 @@ M400
 M629 S1
 G92 E0
 M83
-; flush the old filament out into the chute
+; flush the old filament out into the chute, as much as the colours need
 M400
 M109 S{nozzle_temp}
-G1 E23.7 F300
+G1 E{flush_length_1} F523.843
 G1 E1 F50
-G1 E10 F300
+G1 E{flush_length_2} F523.843
 G1 E1 F50
-G1 E10 F300
+G1 E{flush_length_3} F523.843
 G1 E1 F50
-G1 E10 F300
+G1 E{flush_length_4} F523.843
 G1 E1 F50
-G1 E10 F300
 G1 E-0.8 F1800
 G1 E0.8 F300
 M400
