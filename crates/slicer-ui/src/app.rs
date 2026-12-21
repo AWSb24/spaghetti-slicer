@@ -1143,7 +1143,7 @@ impl App {
                         placements: self.plate.placements(),
                         serial: self.plate.serial,
                     });
-                    self.layer = 0;
+                    self.layer = self.top_layer();
                     self.tab = Tab::Preview;
                     self.upload_paths();
                 }
@@ -3294,6 +3294,14 @@ impl App {
         }
     }
 
+    /// The last layer of the shown slice, where the layer slider starts so
+    /// that the whole print is seen, as in Orca Slicer; 0 without a slice.
+    fn top_layer(&self) -> usize {
+        self.sliced.as_ref().map_or(0, |sliced| {
+            sliced.result.toolpaths.layers.len().saturating_sub(1)
+        })
+    }
+
     /// The upright layer slider at the right of the preview; the arrow keys
     /// move it too.
     fn layer_slider(&mut self, ui: &mut egui::Ui) {
@@ -3586,7 +3594,7 @@ impl App {
         }
         self.cut = None;
         self.face_mode = false;
-        self.layer = 0;
+        self.layer = self.top_layer();
         self.moves = None;
         self.view3d.forget_models();
         self.upload_paths();
@@ -4869,6 +4877,27 @@ mod tests {
         assert!(app.measure.is_none());
         app.toggle_mode(Mode::Rotate);
         assert_eq!(app.mode, Mode::All);
+    }
+
+    #[test]
+    fn a_new_slice_shows_its_top_layer() {
+        let mut app = App::new(&[], None);
+        let model = Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 2.0)).unwrap();
+        app.plate.add(model, &app.base);
+        let ctx = egui::Context::default();
+        app.start_slice(&ctx);
+        assert!(app.job.is_some(), "{:?}", app.notes);
+        let started = std::time::Instant::now();
+        let limit = std::time::Duration::from_secs(120);
+        while app.sliced.is_none() && started.elapsed() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            app.poll_job(&ctx);
+        }
+
+        let layers = app.sliced.as_ref().unwrap().result.toolpaths.layers.len();
+        assert!(layers > 1);
+        assert_eq!(app.layer, layers - 1);
+        assert_eq!(app.top_layer(), layers - 1);
     }
 
     #[test]
