@@ -4876,8 +4876,12 @@ mod tests {
         );
         let (mut i, mut added) = (0, Vec::new());
         for line in &b {
-            // The settings at the end differ in the one setting.
-            if a.get(i) == Some(line) || line.starts_with("; wipe_on_loops") {
+            // The settings at the end differ in the one setting, and the
+            // extra travels may round the time to another second.
+            if a.get(i) == Some(line)
+                || line.starts_with("; wipe_on_loops")
+                || line.starts_with("; estimated printing time")
+            {
                 i += 1;
             } else {
                 assert!(line.starts_with("G0 X"), "{line}");
