@@ -5,7 +5,8 @@ use std::collections::HashMap;
 /// Whose paint codes: they differ in the states from 17 on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Codes {
-    /// Orca Slicer and Bambu Studio (`paint_color` and the like).
+    /// Orca Slicer and Bambu Studio (`paint_color` and the like), which
+    /// write the states from 18 on in further four bits after 15.
     Orca,
     /// PrusaSlicer (`mmu_segmentation` and the like), which since version
     /// 2.9.6 writes the states 17 to 255 in eight bits of their own.
@@ -17,7 +18,10 @@ pub(crate) enum Codes {
 /// state is none the slicer has.
 // The long states of PrusaSlicer are taken from it (AGPL-3.0),
 // src/libslic3r/TriangleSelector.cpp, `decode_leaf_state`, version 2.9.8,
-// commit 9d6d12461f0ac466fa3f923a266a6ba818ef464a.
+// commit 9d6d12461f0ac466fa3f923a266a6ba818ef464a; those of Orca Slicer and
+// Bambu Studio from Bambu Studio (AGPL-3.0), the same file, `deserialize`,
+// version 02.09.02.62, commit 23a33758933e712c6041e1f8f135f7d6b50004aa.
+// Orca Slicer 2.5.5 writes the same up to its last state, 32.
 pub(crate) fn leaf_state(
     node: u32,
     codes: Codes,
@@ -31,7 +35,15 @@ pub(crate) fn leaf_state(
             let low = next()?;
             17 + (low | next()? << 4)
         }
-        (more, _) => 3 + more,
+        (mut more, Codes::Orca) => {
+            let mut state = 3;
+            while more == 0b1111 {
+                state += 15;
+                more = next()?;
+            }
+            state + more
+        }
+        (more, Codes::Prusa) => 3 + more,
     };
     (state <= 255).then_some(state)
 }
@@ -231,6 +243,15 @@ mod tests {
         let r = split("4EC443", Codes::Orca, [0, 1, 2], &mut v, &mut m).unwrap();
         let states: Vec<u32> = r.iter().map(|leaf| leaf.1).collect();
         assert_eq!(states, [1, 1, 17, 1]);
+    }
+
+    #[test]
+    fn long_states_of_orca_slicer() {
+        // Split on three sides; the third part read has state 19.
+        let (mut v, mut m) = tri();
+        let r = split("41FC443", Codes::Orca, [0, 1, 2], &mut v, &mut m).unwrap();
+        let states: Vec<u32> = r.iter().map(|leaf| leaf.1).collect();
+        assert_eq!(states, [1, 1, 19, 1]);
     }
 
     #[test]

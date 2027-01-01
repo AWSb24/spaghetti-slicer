@@ -934,7 +934,8 @@ fn split_partly_painted(object: &mut Object) {
 /// that is not split the upper two bits are its state, where 3 means the
 /// state is 3 more than the next four bits. In the codes of PrusaSlicer
 /// 14 in these four bits means the state is 17 more than the eight bits
-/// after them ([`paint_split::leaf_state`]).
+/// after them; in those of the others 15 adds 15 and four more bits follow
+/// ([`paint_split::leaf_state`]).
 // Taken from PrusaSlicer (src/libslic3r/TriangleSelector.cpp,
 // TriangleSelector::deserialize, and src/libslic3r/Model.cpp,
 // FacetsAnnotation::set_triangle_from_string; AGPL-3.0), whose format Orca
@@ -3293,8 +3294,29 @@ mod tests {
         for broken in ["EC", "1EC", "EFEC", "FFEC"] {
             assert_eq!(prusa(broken), None, "{broken}");
         }
-        // In Orca Slicer and Bambu Studio the same four bits are state 17.
-        assert_eq!(decode_painting("EC", Codes::Orca), Some((17, false)));
+    }
+
+    #[test]
+    fn long_painting_codes_of_orca_slicer_are_decoded() {
+        let orca = |code: &str| decode_painting(code, Codes::Orca);
+        // The codes of `CONST_FILAMENTS` in src/libslic3r/Model.cpp of both
+        // slicers, from state 16 to their last, 32.
+        let codes = [
+            "DC", "EC", "0FC", "1FC", "2FC", "3FC", "4FC", "5FC", "6FC", "7FC", "8FC", "9FC",
+            "AFC", "BFC", "CFC", "DFC", "EFC",
+        ];
+        for (code, state) in codes.into_iter().zip(16..) {
+            assert_eq!(orca(code), Some((state, false)), "{code}");
+        }
+        // Bambu Studio goes on the same way after that.
+        assert_eq!(orca("0FFC"), Some((33, false)));
+        // One of four parts, with parts after it still read rightly.
+        assert_eq!(orca("41FC443"), Some((1, true)));
+        // Cut off, or above the states there are.
+        let long = format!("0{}C", "F".repeat(17));
+        for broken in ["FC", "FFC", &long] {
+            assert_eq!(orca(broken), None, "{broken}");
+        }
     }
 
     #[test]
@@ -3302,7 +3324,7 @@ mod tests {
         let body = tetrahedron_with([
             "slic3rpe:mmu_segmentation=\"01EC\"",
             "slic3rpe:mmu_segmentation=\"DC\"",
-            "paint_color=\"EC\"",
+            "paint_color=\"1FC\"",
             "slic3rpe:mmu_segmentation=\"401EC443\"",
         ]);
         let text = model(
@@ -3317,7 +3339,7 @@ mod tests {
         // its three neighbours in two each.
         let count = |extruder| mesh.extruders.iter().filter(|&&e| e == extruder).count();
         assert_eq!(mesh.triangles.len(), 10);
-        assert_eq!([count(17), count(15), count(16), count(0)], [3, 2, 2, 3]);
+        assert_eq!([count(17), count(15), count(18), count(0)], [3, 2, 2, 3]);
     }
 
     #[test]
