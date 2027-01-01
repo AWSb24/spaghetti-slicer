@@ -7,6 +7,11 @@
 //! extruder takes the part of the piece that lies under its own triangles,
 //! down to a depth: the walls sideways, the top and bottom shells below
 //! upward and above downward facing triangles.
+//!
+//! How deep the walls go on each layer ([`Depths::interlocking`] on every
+//! other one) follows `cut_segmented_layers` of Orca Slicer (AGPL-3.0),
+//! `src/libslic3r/MultiMaterialSegmentation.cpp`, commit
+//! `73b509bae6e2c43388be1c17ec69117b35bbc3fa`; the rest is our own design.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

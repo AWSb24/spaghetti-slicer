@@ -2,7 +2,8 @@
 # PEI plate, filament from the AMS.
 #
 # The start, end and tool change G-code are adapted from Bambu Studio 02.09
-# (resources/profiles/BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle template
+# (tag v02.09.02.62, commit 23a33758933e712c6041e1f8f135f7d6b50004aa;
+# resources/profiles/BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle template
 # machine_start_gcode.json of 2025-10-31, machine_end_gcode.json of
 # 2024-05-28 and change_filament_gcode.json of 2025-10-31; the layer change,
 # timelapse and pause G-code from fdm_bbl_3dp_001_common.json), Copyright

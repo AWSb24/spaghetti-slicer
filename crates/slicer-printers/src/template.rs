@@ -2,7 +2,8 @@
 //! `[name]` and `{name}` give a setting, `{expression}` computes, and
 //! `{if}`, `{elsif}`, `{else}`, `{endif}` choose.
 //!
-//! Translated from `src/libslic3r/PlaceholderParser.cpp` of Orca Slicer
+//! Translated from `src/libslic3r/PlaceholderParser.cpp` of Orca Slicer,
+//! commit `4d70f355868d1b7c2b5e4e191efd9369b4664bee`
 //! (Copyright the authors of PrusaSlicer, Bambu Studio and Orca Slicer,
 //! AGPL-3.0): the grammar, the types and how values are compared and
 //! printed. Not translated: writing to the settings, `filament_change` and

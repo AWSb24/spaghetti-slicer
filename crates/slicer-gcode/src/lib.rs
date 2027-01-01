@@ -588,6 +588,8 @@ fn fill(
 /// Puts the first layer temperatures around start G-code that does not set
 /// them itself, as Orca does: of the bed, and of the nozzles of `tools`,
 /// which are named if there are `several`.
+// After Orca Slicer (AGPL-3.0), src/libslic3r/GCode.cpp and GCodeWriter.cpp,
+// commit 4d70f355868d1b7c2b5e4e191efd9369b4664bee.
 fn with_temperatures(
     start: String,
     settings: &Settings,
@@ -2605,7 +2607,9 @@ fn write_layer(
                 }
                 // With a nozzle per extruder the one put away cools down
                 // while it waits, and is off once it has printed its last.
-                // Orca's `OozePrevention` (`GCode.cpp`).
+                // After `OozePrevention` of Orca Slicer (AGPL-3.0),
+                // src/libslic3r/GCode.cpp, commit
+                // 73b509bae6e2c43388be1c17ec69117b35bbc3fa.
                 let cools = settings.ooze_prevention && !settings.single_extruder_multi_material;
                 let after = layer.paths.get(number..).unwrap_or_default();
                 if cools {

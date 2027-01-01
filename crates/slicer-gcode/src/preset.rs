@@ -3,8 +3,10 @@
 //! template language, every setting of the preset and the values of the
 //! print they give it.
 //!
-//! What the variables of a print mean was taken from `GCode.cpp` of Bambu
-//! Studio and Orca Slicer (AGPL-3.0).
+//! What the variables of a print mean was taken from
+//! `src/libslic3r/GCode.cpp` of Bambu Studio, commit
+//! `211e4497b37cabce91e8cc64bf078f20ea7ec844`, and Orca Slicer, commit
+//! `4d70f355868d1b7c2b5e4e191efd9369b4664bee` (AGPL-3.0).
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

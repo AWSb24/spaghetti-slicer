@@ -931,7 +931,9 @@ fn split_partly_painted(object: &mut Object) {
 // Taken from PrusaSlicer (src/libslic3r/TriangleSelector.cpp,
 // TriangleSelector::deserialize, and src/libslic3r/Model.cpp,
 // FacetsAnnotation::set_triangle_from_string; AGPL-3.0), whose format Orca
-// Slicer and Bambu Studio keep.
+// Slicer and Bambu Studio keep. The commit read was not recorded; the format
+// is that of version 2.9.4, commit
+// 69c8e569410efe82259e706cd09a05ea82da9359.
 // ponytail: the parts of a split triangle count alike, while a triangle
 // split on one or two sides has parts of different sizes; the state that
 // covers most is then only nearly right.
