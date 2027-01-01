@@ -62,9 +62,16 @@ jobs:
         shell: bash
         run: |
           mkdir -p gcode
+          cargo build --release --locked -p slicer-cli
+          slicer=target/release/spaghetti-slicer
+          x1c=profiles/printers/bambu-x1c.toml
           for model in examples/*.stl corpus/3dbenchy/3dbenchy.stl; do
-            cargo run --release --locked -p slicer-cli -- slice "$model" -o "gcode/$(basename "${model%.stl}").gcode"
+            name="$(basename "${model%.stl}")"
+            "$slicer" slice "$model" -o "gcode/$name.gcode"
+            "$slicer" slice "$model" -c "$x1c" -o "gcode/$name-bambu-x1c.gcode"
           done
+          # Two filaments, for the tool change G-code of the profile.
+          "$slicer" slice examples/steps.stl -c "$x1c" -c examples/two-filaments.toml -o gcode/steps-bambu-x1c-two-filaments.gcode
 
       # Time and peak memory per model, shown on the summary page of the run.
       - name: Benchmark

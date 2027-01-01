@@ -811,7 +811,10 @@ fn thingi10k_repair() {
     assert!(clean >= 20, "only {clean} came out clean");
 }
 
-/// Fingerprints of the G-code of the reference models, compared with
+/// Fingerprints of the G-code of the reference models with the default
+/// settings, with the Bambu Lab X1C profile (`bambu-x1c/…`) and, for one
+/// model, with that profile and two filaments, which runs its tool change
+/// G-code (`bambu-x1c-two-filaments/…`), compared with
 /// `examples/golden.tsv` (whole file) and `examples/golden-layers.tsv` (one
 /// row per layer; layer 0 is the start G-code, the last layer includes the
 /// end G-code). Any change to the output shows up here, and the message names
@@ -836,14 +839,39 @@ fn reference_models_match_golden() {
             (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
         })
     };
-    let settings = Settings::default();
+    let x1c = dir.join("../profiles/printers/bambu-x1c.toml");
+    let two_filaments = dir.join("two-filaments.toml");
+    let load = |files: &[&std::path::Path]| {
+        let mut settings = Settings::default();
+        for file in files {
+            let text = std::fs::read_to_string(file).unwrap();
+            settings.apply_toml(&text).unwrap();
+        }
+        settings
+    };
+    // Prefix of the model name, settings, and the only model if not all.
+    let runs = [
+        ("", Settings::default(), None),
+        ("bambu-x1c/", load(&[&x1c]), None),
+        (
+            "bambu-x1c-two-filaments/",
+            load(&[&x1c, &two_filaments]),
+            Some("steps"),
+        ),
+    ];
+    let cases = runs.iter().flat_map(|(prefix, settings, only)| {
+        paths
+            .iter()
+            .map(move |path| (path, path.file_stem().unwrap().to_string_lossy()))
+            .filter(move |(_, name)| only.is_none_or(|only| only == name))
+            .map(move |(path, name)| (format!("{prefix}{name}"), path, settings))
+    });
     let mut actual = String::from("model\tbytes\tlines\tfnv1a64\n");
     let mut actual_layers = String::from("model\tlayer\tz\tfnv1a64\n");
-    for path in &paths {
-        let model = path.file_stem().unwrap().to_string_lossy();
+    for (model, path, settings) in cases {
         let mesh = slicer_formats::parse_stl(&std::fs::read(path).unwrap()).unwrap();
-        let toolpaths = slicer_fdm::generate(&mesh, &settings).unwrap();
-        let gcode = slicer_gcode::write_gcode(&toolpaths, &settings)
+        let toolpaths = slicer_fdm::generate(&mesh, settings).unwrap();
+        let gcode = slicer_gcode::write_gcode(&toolpaths, settings)
             .unwrap()
             .gcode;
         actual.push_str(&format!(
