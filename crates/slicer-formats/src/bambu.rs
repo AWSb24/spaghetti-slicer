@@ -41,8 +41,9 @@ pub const PLATE_THUMBNAIL_SMALL_SIZE: u32 = 128;
 /// The printers read from it what a file can do; an empty one leaves out
 /// the choice of AMS spools on the printer.
 // ponytail: the version of Bambu Studio's source the attributes were
-// taken from (bbs_3mf.cpp, AGPL-3.0); newer printer firmware may expect
-// more, which only a print on the printer shows.
+// taken from (src/libslic3r/Format/bbs_3mf.cpp, tag v02.09.02.62, commit
+// 23a33758933e712c6041e1f8f135f7d6b50004aa, AGPL-3.0); newer printer
+// firmware may expect more, which only a print on the printer shows.
 const BAMBU_STUDIO_VERSION: &str = "02.09.02.62";
 
 /// What the description files say about a print.
@@ -494,10 +495,12 @@ fn filament_columns(info: &PrintInfo) -> [Vec<String>; 3] {
 
 /// The settings of an X1 Carbon as Bambu Studio exports them: those every
 /// filament has one value of, and the others.
-// ponytail: from one export of Bambu Studio 02.09 (0.4 mm nozzle, 0.20 mm
-// Standard, Bambu PLA Basic), whose values come from resources/profiles/BBL
-// (AGPL-3.0). Other printers need an export of their own; which of the keys
-// the printer reads is not narrowed down.
+// ponytail: from one export of Bambu Studio 02.09.02.62 (0.4 mm nozzle,
+// 0.20 mm Standard, Bambu PLA Basic), whose values come from
+// resources/profiles/BBL (tag v02.09.02.62, commit
+// 23a33758933e712c6041e1f8f135f7d6b50004aa, AGPL-3.0). Other printers
+// need an export of their own; which of the keys the printer reads is not
+// narrowed down.
 const X1C_SETTINGS: &str = include_str!("bambu_x1c_settings.json");
 
 /// The preset [`X1C_SETTINGS`] was saved from, which gets it as it is.

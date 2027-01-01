@@ -4,7 +4,8 @@
 //!
 //! The data (`data/printers.zip`) is made by `tools/printers.py` from
 //! `resources/profiles` of both programs (Copyright Bambu Lab and the
-//! authors of Orca Slicer and of the profiles, AGPL-3.0).
+//! authors of Orca Slicer and of the profiles, AGPL-3.0); the commits are in
+//! its `index.json`.
 
 pub mod settings;
 pub mod template;

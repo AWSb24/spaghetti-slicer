@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| Status | Entwurf v0.1 |
-| Stand | 2026-11-11 |
+| Status | Entwurf v0.2 |
+| Stand | 2027-01-01 (erste Fassung 2026-11-11) |
 | Rahmen | Solo-Projekt, Open Source |
-| Detailtiefe | Phase 0–1 ausspezifiziert, Phase 2–5 als Fahrplan |
+| Detailtiefe | Phase 0–1 ausspezifiziert, Phase 2–5 als Fahrplan; was davon gebaut ist, steht in [TICKETS.md](TICKETS.md) |
 | Referenzhardware | Bambu Lab X1C (FDM) und Anycubic Photon Mono X (Resin); kein Marlin-/Klipper-Gerät |
 
 ---
@@ -31,14 +31,13 @@ Die verbreiteten Open-Source-Slicer (Orca Slicer, Bambu Studio, PrusaSlicer) sin
 | G3 | **Reproduzierbarkeit.** Gleiche Eingabe, gleiches Profil, gleiche Version ergeben auf Windows, Linux und macOS byte-identischen G-Code. | CI-Vergleich der Ausgabe über alle drei Plattformen. |
 | G4 | **Leichter Server-Betrieb.** Der Container braucht keine GUI-Bibliotheken, keinen X-Server, keine GPU. | Image ≤ 50 MB (Ziel), startet in < 1 s, läuft als Nicht-Root. |
 | G5 | **Konkurrenzfähige Geschwindigkeit.** Slicing der Referenzmodelle dauert nicht länger als in Orca bei vergleichbaren Einstellungen. | Benchmark-Suite in CI, Vergleichswerte dokumentiert. |
-
 | G6 | **Alle Drucker von Orca Slicer und Bambu Studio.** Deren Druckervorlagen (Maße, Start-, Wechsel- und End-G-Code, Dateiformat) lassen sich wählen und erzeugen den G-Code, den der Drucker erwartet. | `slicer-printers` führt die Vorlagen beider Programme (Auswahl „Alle Drucker…“ in der Oberfläche); je Drucker eine Abnahme am Gerät, bisher nur am X1C. |
 | G7 | **Mehrfarb- und Mehrmaterialdruck wie in Orca.** Werkzeugwechsel, Wischturm (Rechteck, Rippen, Kegel, Drehung), Spülen in Füllung, Objekte und Stützen, Reihenfolge der Wechsel, Filamentprofile je Platz, Bemalen feiner als ganze Dreiecke, Bambu-Projekte mit mehreren Platten. | Abnahme je Paket im [Auftrag](docs/auftrag-deepseek-mehrfarbe.md); Turm- und Wechsel-G-Code gilt bis zu einem Druck am Drucker als ungeprüft. |
-| G8 | **Herkunft nachweisen.** Aus Orca, Bambu Studio und anderen verträglich lizenzierten Slicern darf Code und Daten übernommen werden (AGPL-3.0-or-later, [Entscheidung 0003](docs/decisions/0003-license-agpl.md)). | Jede übernommene Datei nennt Quelle und Commit im Kopf und steht in der Herkunftstabelle von `CONTRIBUTING.md`. |
+| G8 | **Herkunft nachweisen.** Aus Orca, Bambu Studio und anderen verträglich lizenzierten Slicern darf Code und Daten übernommen werden (AGPL-3.0-or-later, [Entscheidung 0003](docs/decisions/0003-license-agpl.md)). | Übernommenes nennt Quelle und Commit im Dateikopf oder über der Stelle und steht in der Herkunftstabelle von `CONTRIBUTING.md`. |
 
 G1–G4 sind Nutzerziele, G6 und G7 Ziele für Nutzer von Bambu- und Orca-Druckern. Projektziel (statt Geschäftsziel): eine Codebasis, die eine Einzelperson warten kann und in die Außenstehende einsteigen können.
 
-*Ziele und Nicht-Ziele zuletzt angepasst am 2026-12-17; der übrige Text stammt vom Stand 2026-11-11.*
+*Ziele zuletzt angepasst am 2026-12-17. Am 2027-01-01 wurden Nicht-Ziele, Architektur, offene Fragen, Risiken und Parkplatz an den gebauten Stand angeglichen; die Anforderungen R1–R28 sind inhaltlich unverändert.*
 
 ## 3. Non-Goals
 
@@ -47,9 +46,9 @@ G1–G4 sind Nutzerziele, G6 und G7 Ziele für Nutzer von Bambu- und Orca-Drucke
 | **Vollständige Feature-Parität mit Orca** | Orca enthält viele Personenjahre Arbeit. Gebaut werden die Bereiche der Ziele G6 und G7; alles andere nur bei Bedarf. |
 | **Übernommener Code ohne Herkunftsangabe** | Übernehmen ist erlaubt (G8), aber nur mit Quelle, Commit und Eintrag in `CONTRIBUTING.md`. Code aus GPL-2.0-only, ohne Lizenz oder proprietär (etwa Bambus Netzwerk-Plugin) bleibt ausgeschlossen. |
 | **Hersteller-Cloud-Anbindung** (Bambu Cloud, MakerWorld, Prusa Connect) | Proprietäre, instabile Schnittstellen; kein Beitrag zum Kernproblem. |
-| **Drucker-Fernsteuerung und Farm-Management** (Warteschlangen über Drucker, Kamera, Überwachung) | Eigene Produktkategorie; dafür existieren Werkzeuge, die den Slicer per API ansprechen können. Das Senden einer fertigen Datei an Moonraker und OctoPrint (`slicer-send`) gehört dazu nicht. |
+| **Drucker-Fernsteuerung und Farm-Management** (Warteschlangen über Drucker, Kamera, Steuern laufender Drucke) | Eigene Produktkategorie; dafür existieren Werkzeuge, die den Slicer per API ansprechen können. Kein Teil davon und gebaut: eine fertige Datei an Moonraker oder OctoPrint senden (`slicer-send`), auf Wunsch den Druck starten und den Zustand dieses einen Druckers anzeigen (Gerät-Tab). |
 | **Benutzerverwaltung und Mandantenfähigkeit im Server** | Der Server ist ein Dienst hinter einem Reverse-Proxy bzw. im vertrauenswürdigen Netz. Nur einfache Token-Authentifizierung. |
-| **Modellieren und Mesh-Bearbeitung** über Platzieren/Skalieren/Drehen und das Bemalen von Farbe, Naht und Stützen hinaus (Schneiden, Boolesche Operationen) | Großer Aufwand, für den Kernnutzen nicht nötig. Das Bemalen ist gebaut, weil Mehrfarbdruck (G7) es braucht. |
+| **Modellieren** (Formen entwerfen, Netze frei bearbeiten) | Großer Aufwand, für den Kernnutzen nicht nötig; dafür gibt es CAD-Programme. Kein Teil davon und gebaut: was die Druckvorbereitung braucht, also Platzieren, Skalieren, Drehen, Schneiden (auch mit Passstiften), Modelle vereinigen oder voneinander abziehen sowie das Bemalen von Farbe, Naht und Stützen. |
 
 ## 4. Personas und User Stories
 
@@ -95,13 +94,15 @@ Ein Cargo-Workspace; der Kern kennt weder UI noch Netzwerk noch Dateisystem.
 | `slicer-fdm` | Perimeter, Infill, Stützen, Pfadplanung |
 | `slicer-gcode` | G-Code-Erzeugung mit austauschbaren Flavors |
 | `slicer-sla` | Resin-Pipeline (Phase 5) |
+| `slicer-printers` | Druckervorlagen von Orca Slicer und Bambu Studio samt Vorlagensprache ihres G-Codes (G6) |
+| `slicer-send` | Dateien an Moonraker und OctoPrint senden, Druckerzustand abfragen |
 | `slicer-formats` | Modell- und Projektformate lesen/schreiben |
 | `slicer-profiles` | Drucker-, Material- und Prozessprofile |
 | `slicer-cli` | Kommandozeile |
-| `slicer-server` | HTTP-API, liefert später die Web-UI aus |
+| `slicer-server` | HTTP-API, liefert die Web-UI aus |
 | `slicer-ui` | Eine UI-Codebasis für Desktop (nativ) und Browser (WASM) |
 
-- **UI-Technik (Empfehlung):** egui + wgpu. Baut nativ für alle drei Betriebssysteme und nach WebAssembly, sodass Desktop-App und Web-UI derselbe Code sind und alles Rust bleibt. Bestätigung in Q5.
+- **UI-Technik (entschieden):** egui mit OpenGL über `glow` (im Browser WebGL) statt des zuerst empfohlenen wgpu: viel weniger zu kompilieren und für die 3D-Ansicht genug. Baut nativ für alle drei Betriebssysteme und nach WebAssembly, sodass Desktop-App und Web-UI derselbe Code sind und alles Rust bleibt (Q5).
 - **Lizenz (entschieden):** AGPL-3.0-or-later seit Dezember 2026 (siehe `docs/decisions/0003-license-agpl.md`). Bis dahin MIT/Apache-2.0 dual unter einer Clean-Room-Regel ohne Code aus AGPL-Slicern.
 
 ### P0 – Must-Have (Phase 0 und 1: Headless-FDM-MVP)
@@ -132,7 +133,7 @@ Ein Cargo-Workspace; der Kern kennt weder UI noch Netzwerk noch Dateisystem.
 - [ ] Kein Leerweg über Außenflächen ohne Retraction.
 
 **R8 G-Code-Ausgabe.** Flavors Bambu (X1C, ein Material, ohne AMS), Marlin und Klipper; benutzerdefinierter Start- und End-G-Code mit Platzhaltern, relative oder absolute Extrusion. Der Bambu-Flavor ist der an Hardware abgenommene; Marlin und Klipper werden in Phase 1 nur über Regressionstests und G-Code-Prüfung abgesichert und im Release als „nicht an Hardware verifiziert" gekennzeichnet.
-- Given ein für den X1C geslictes Referenzmodell, when die Ausgabe per SD-Karte auf den Drucker gebracht und gestartet wird, then druckt der X1C es ohne Bambu Studio vollständig durch. *(Dateiform siehe Q13.)*
+- Given ein für den X1C geslictes Referenzmodell, when die Ausgabe per SD-Karte auf den Drucker gebracht und gestartet wird, then druckt der X1C es ohne Bambu Studio vollständig durch. *(Dateiform `.gcode.3mf`, siehe Q13.)*
 - Given gleiche Eingabe, gleiches Profil, gleiche Version, when auf Windows, Linux und macOS gesliced wird, then ist der G-Code byte-identisch.
 - [ ] Die Ausgabe enthält Kommentare zum Linientyp und einen Kopf mit Druckzeit-Schätzung und Materialverbrauch.
 - [ ] Die Flavor-Schnittstelle ist so geschnitten, dass ein weiterer Flavor ohne Änderung an `slicer-fdm` ergänzt werden kann.
@@ -186,15 +187,15 @@ Ein Cargo-Workspace; der Kern kennt weder UI noch Netzwerk noch Dateisystem.
 
 ### P2 – Future Considerations (Phase 4 und 5)
 
-Nicht in v1 gebaut, aber die Architektur muss sie zulassen:
+Ursprünglich nur Themen, die die Architektur zulassen muss. Inzwischen ist vieles davon vorgezogen; der genaue Stand steht in [TICKETS.md](TICKETS.md).
 
-| Thema | Was heute schon berücksichtigt wird |
-|---|---|
-| **Bambu Lab, erweitert** (kompatibles 3MF-Projekt, LAN-Versand; der einfarbige G-Code-Flavor ist bereits P0) | Ausgabe ist ein Container, nicht zwingend eine einzelne G-Code-Datei. |
-| **Mehrmaterial / AMS** (Werkzeugwechsel, Wischturm, Spülmengen) | Datenmodell führt von Anfang an eine Material-/Extruder-Zuordnung pro Objekt und Bereich, auch wenn v1 nur einen Extruder nutzt. |
-| **Resin/SLA** (Schichtbilder, Resin-Stützen, Aushöhlen, Ablauflöcher) | `slicer-core` liefert technologieneutrale Schichtkonturen; alles FDM-Spezifische liegt in `slicer-fdm`. Profile haben eine Technologie-Kennung. |
-| **Mesh-Bearbeitung** (Schneiden, Bemalen von Naht/Stützen) | Modifikatoren pro Bereich sind im Datenmodell vorgesehen. |
-| **STEP-Import** | Importer sind über eine gemeinsame Schnittstelle austauschbar. |
+| Thema | Vorgabe an die Architektur | Stand 2027-01-01 |
+|---|---|---|
+| **Bambu Lab, erweitert** (kompatibles 3MF-Projekt, LAN-Versand; der einfarbige G-Code-Flavor ist bereits P0) | Ausgabe ist ein Container, nicht zwingend eine einzelne G-Code-Datei. | `.gcode.3mf` gebaut und auf dem X1C gedruckt; LAN-Versand offen (Q4) |
+| **Mehrmaterial / AMS** (Werkzeugwechsel, Wischturm, Spülmengen) | Datenmodell führt von Anfang an eine Material-/Extruder-Zuordnung pro Objekt und Bereich, auch wenn v1 nur einen Extruder nutzt. | Gebaut (G7); am X1C bisher mit einem Farbwechsel je Druck geprüft |
+| **Resin/SLA** (Schichtbilder, Resin-Stützen, Aushöhlen, Ablauflöcher) | `slicer-core` liefert technologieneutrale Schichtkonturen; alles FDM-Spezifische liegt in `slicer-fdm`. Profile haben eine Technologie-Kennung. | Gebaut, auch `.pwmx`; am Gerät ungeprüft |
+| **Mesh-Bearbeitung** (Schneiden, Bemalen von Naht/Stützen) | Modifikatoren pro Bereich sind im Datenmodell vorgesehen. | Gebaut |
+| **STEP-Import** | Importer sind über eine gemeinsame Schnittstelle austauschbar. | Nicht gebaut (Q11); STEP-Dateien werden mit einem Hinweis abgelehnt |
 
 ## 6. Success Metrics
 
@@ -226,17 +227,17 @@ Zielwerte sind **Hypothesen** und werden nach den ersten Messungen angepasst.
 | # | Frage | Wer | Blockierend? |
 |---|---|---|---|
 | Q1 | ~~Welche Drucker stehen als Referenz zur Verfügung?~~ **Beantwortet:** Bambu Lab X1C (FDM) und Anycubic Photon Mono X (Resin). Kein Marlin-/Klipper-Gerät. | Projektinhaber | Erledigt |
-| Q13 | In welcher Dateiform nimmt der X1C fremden G-Code von der SD-Karte an (reine `.gcode`-Datei oder `.gcode.3mf`-Container), und welche Start-/Endsequenz braucht er mindestens (Aufheizen, Homing, Bettnivellierung)? Die Sequenz muss selbst erarbeitet oder aus eigenen Nutzerprofilen stammen, nicht aus AGPL-Quellen kopiert werden. | Engineering (Versuch am Gerät) | **Ja, für Phase 1** – Zeitbox: wenige Tage |
+| Q13 | ~~In welcher Dateiform nimmt der X1C fremden G-Code von der SD-Karte an (reine `.gcode`-Datei oder `.gcode.3mf`-Container), und welche Start-/Endsequenz braucht er mindestens (Aufheizen, Homing, Bettnivellierung)?~~ **Beantwortet:** Der `.gcode.3mf`-Container dieses Programms druckt von der SD-Karte, auch mit Farbwechsel ([Teststand](docs/bambu-x1c-farbwechsel-teststand.md), Tests 19–21, Dezember 2026). Start- und Endsequenz sind aus Bambu Studio angepasst (erlaubt seit Entscheidung 0003). Nicht untersucht: reine `.gcode`-Dateien und die kürzeste mögliche Sequenz. | Engineering (Versuch am Gerät) | Erledigt |
 | Q14 | Soll für die Hardware-Abnahme von Marlin/Klipper ein günstiger Zweitdrucker beschafft werden, oder reicht Verifikation durch die Community? | Projektinhaber | Nein |
 | Q2 | ~~Polygon-Operationen: vorhandenes Rust-Crate oder Eigenbau?~~ **Beantwortet:** Crate `i_overlay` auf festem 10-nm-Raster, kein Eigenbau. Begründung und Messwerte in `docs/decisions/0001-polygon-library.md`. | Engineering | Erledigt |
 | Q3 | ~~Lizenz endgültig: MIT/Apache-2.0 oder bewusst Copyleft?~~ **Beantwortet:** zuerst MIT oder Apache-2.0, seit 2026-12-12 AGPL-3.0-or-later ([Entscheidung 0003](docs/decisions/0003-license-agpl.md)). Die Clean-Room-Regel entfällt; die Herkunftsregeln stehen in `CONTRIBUTING.md`. | Projektinhaber | Erledigt |
-| Q4 | Was ist an Bambu-Druckern ohne das proprietäre Netzwerk-Plugin möglich (LAN-Modus), und wie stabil ist das angesichts der Firmware- und Autorisierungsänderungen des Herstellers? | Engineering (Recherche) | Ja, für Phase 4 |
-| Q5 | UI-Technik bestätigen: Reicht egui für eine Oberfläche mit sehr vielen Einstellungen, und ist die 3D-Leistung im Browser (WebGPU/WebGL-Fallback) ausreichend? | Engineering | Ja, für Phase 2 – Prototyp |
-| Q6 | Dürfen die mit Orca ausgelieferten Druckerprofile übernommen werden, oder nur der Import von Nutzerprofilen? | Recht/Lizenz | Nein (betrifft R27) |
-| Q7 | macOS-Signierung/Notarisierung und Windows-Code-Signing kosten Geld. Budget vorhanden, oder unsignierte Builds? | Projektinhaber | Nein (R20) |
+| Q4 | Was ist an Bambu-Druckern ohne das proprietäre Netzwerk-Plugin möglich (LAN-Modus), und wie stabil ist das angesichts der Firmware- und Autorisierungsänderungen des Herstellers? Zwischenstand einer kurzen Recherche: wohl nur im LAN-Modus mit Entwicklermodus, ohne offiziell dokumentierte Schnittstelle ([Notizen](docs/auftrag-deepseek-ui.md#bambu-lab-anbindung)); nicht am Gerät geprüft. | Engineering (Recherche) | Ja, für Phase 4 |
+| Q5 | ~~UI-Technik bestätigen: Reicht egui für eine Oberfläche mit sehr vielen Einstellungen, und ist die 3D-Leistung im Browser (WebGPU/WebGL-Fallback) ausreichend?~~ **Beantwortet:** egui mit `glow` (OpenGL, im Browser WebGL); Desktop- und Browser-App sind damit gebaut. Die 3D-Leistung im Browser ist noch nicht gemessen. | Engineering | Erledigt |
+| Q6 | ~~Dürfen die mit Orca ausgelieferten Druckerprofile übernommen werden, oder nur der Import von Nutzerprofilen?~~ **Beantwortet:** ja, mit Herkunftsangabe, seit das Projekt unter AGPL-3.0-or-later steht ([Entscheidung 0003](docs/decisions/0003-license-agpl.md)); `slicer-printers` enthält sie (G6). | Recht/Lizenz | Erledigt |
+| Q7 | macOS-Signierung/Notarisierung und Windows-Code-Signing kosten Geld. Budget vorhanden, oder unsignierte Builds? Bis zur Entscheidung sind die Builds unsigniert. | Projektinhaber | Nein (R20) |
 | Q8 | Gibt es konkrete Nutzer (eigene Drucker, Bekannte, Community), deren Bedarf die Priorisierung prüfen kann? | Projektinhaber | Nein |
 | Q9 | ~~Resin-Ausgabeformat: Durch den Photon Mono X ist das Zielformat das Anycubic-eigene Dateiformat dieses Druckers (nach aktuellem Kenntnisstand `.pwmx`, am Gerät zu bestätigen). Gibt es dafür eine frei nutzbare Formatbeschreibung, oder muss das Format aus eigenen Beispieldateien erschlossen werden? Vorhandene Community-Werkzeuge auf ihre Lizenz prüfen, bevor deren Quelltext gelesen wird (Clean-Room).~~ **Beantwortet:** aus sechs eigenen Beispieldateien von Anycubic Photon Workshop erschlossen (`docs/pwmx-format.md`), Schreiber umgesetzt (`slice-sla … -o model.pwmx`); Spiegelung und Druck am Gerät noch zu prüfen. | Engineering (Recherche) | Erledigt |
-| Q10 | Rechnet die Web-UI im Browser (WASM) oder schickt sie Aufträge an den Server? Beides hat Folgen für Speicherlimits und Offline-Fähigkeit. | Engineering | Nein (Phase 2) |
+| Q10 | ~~Rechnet die Web-UI im Browser (WASM) oder schickt sie Aufträge an den Server? Beides hat Folgen für Speicherlimits und Offline-Fähigkeit.~~ **Beantwortet:** Sie rechnet im Browser, in einem Web Worker; Modelle werden nicht hochgeladen. Der Speicherbedarf im Browser ist noch nicht gemessen ([Anleitung](docs/browser-benchmark.md)). | Engineering | Erledigt |
 | Q11 | STEP-Import gewünscht? In Rust derzeit nur eingeschränkt abgedeckt. | Projektinhaber | Nein |
 | Q12 | Projektname: Bleibt es bei „Spaghetti Slicer"? | Projektinhaber | Nein |
 
@@ -253,15 +254,19 @@ Zielwerte sind **Hypothesen** und werden nach den ersten Messungen angepasst.
 | **4 Bambu Lab, erweitert** | 3MF-Projekt, AMS-Mehrfarbdruck, LAN-Versand | Mehrfarbdruck ohne Bambu Studio | Q4; AMS am X1C nötig |
 | **5 Resin** | SLA-Pipeline, Ausgabe im Format des Photon Mono X | Erfolgreicher Druck auf dem Anycubic Photon Mono X | Q9 |
 
+*Stand 2027-01-01: Teile der Phasen 2 bis 5 sind vorgezogen gebaut. Die Abnahme von Phase 1, die Referenzdrucke (G2), steht noch aus.*
+
 ### Risiken
 
 - **Umfang für eine Person (größtes Risiko).** Der Gesamtumfang entspricht einem mehrjährigen Vorhaben. Gegenmaßnahme: Jede Phase liefert für sich Nutzen; nach Phase 1 existiert ein eigenständig brauchbares Produkt (Slicing-API/CLI). Phase 4 und 5 sind die ersten Streichkandidaten.
 - **Geometrische Robustheit.** Reale Modelle sind fehlerhaft; die meisten Slicer-Fehler entstehen hier. Gegenmaßnahme: Testkorpus und Fuzzing ab Phase 0.
 - **Herkunft und Lizenzverträglichkeit.** Übernommener Code aus einer nicht verträglichen Lizenz (GPL-2.0-only, ohne Lizenz, proprietär) oder ohne Herkunftsangabe gefährdet die AGPL-Lizenzierung. Gegenmaßnahme: Quelle und Commit im Dateikopf, Eintrag in der Herkunftstabelle von `CONTRIBUTING.md`, Prüfung im Review.
-- **Bambu als bewegliches Ziel.** Der Hersteller kann Schnittstellen jederzeit ändern (Q4). Weil der X1C die einzige Referenzhardware ist, trifft das bereits das MVP: Die Abnahme von Phase 1 hängt daran, dass der Drucker fremden G-Code von der SD-Karte annimmt (Q13).
+- **Bambu als bewegliches Ziel.** Der Hersteller kann Schnittstellen jederzeit ändern (Q4). Weil der X1C die einzige FDM-Referenzhardware ist, trifft das bereits das MVP: Er nimmt fremden G-Code von der SD-Karte an (Q13, Dezember 2026), eine neue Firmware kann das ändern.
 - **Marlin/Klipper ohne Hardware-Abnahme.** Die generischen Flavors können Fehler enthalten, die erst an einem echten Gerät auffallen. Gegenmaßnahme: klare Kennzeichnung im Release, Prüfung durch Community-Tester oder Zweitdrucker (Q14).
 - **Scope Creep.** Regel: Jede Ergänzung zu P0 braucht eine Streichung in P0 oder wandert nach P1. Ideen landen im Parkplatz unten.
 
 ### Parkplatz
 
-Ideen außerhalb des aktuellen Umfangs: Plugin-System, Skriptbare Nachbearbeitung, Kostenkalkulation, G-Code-Viewer als eigenständiges Werkzeug, Anbindung an Klipper/Moonraker und OctoPrint zum Hochladen, Belt-Drucker, nicht-planares Slicen.
+Ideen außerhalb des aktuellen Umfangs: Plugin-System, Kostenkalkulation, G-Code-Viewer als eigenständiges Werkzeug, Belt-Drucker, nicht-planares Slicen (T-070).
+
+Aus dem Parkplatz inzwischen gebaut: Nachbearbeitung durch eigene Programme (`--post-process`), Hochladen zu Moonraker und OctoPrint (`slicer-send`).

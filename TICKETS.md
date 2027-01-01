@@ -264,8 +264,8 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 - [ ] Abweichung der Zeit gegen echten Druck gemessen und dokumentiert (Zielwert nach erster Messung festlegen)
 
 **T-045 X1C-Profile**
-- [ ] Ein getestetes Profil-Set, Werte selbst ermittelt oder aus Herstellerangaben, nicht aus AGPL-Profilen kopiert
-- [ ] Auswirkung der offenen Lizenzfrage Q6 vermerkt
+- [ ] Ein getestetes Profil-Set, Werte selbst ermittelt, aus Herstellerangaben oder mit Herkunftsangabe aus verträglich lizenzierten Profilen (seit [Entscheidung 0003](docs/decisions/0003-license-agpl.md))
+- [x] Auswirkung der Lizenzfrage Q6 vermerkt: beantwortet, siehe PRD
 
 **T-046 Plattformgleiche Ausgabe**
 - [x] CI vergleicht G-Code der Referenzmodelle zwischen Windows, Linux, macOS byteweise
