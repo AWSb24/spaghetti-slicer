@@ -30,3 +30,6 @@ slicer-send = { workspace = true, features = ["mock"] }
 # Projects written by the desktop app's own save code, and the plate
 # sliced the way the app slices it, to compare with the command line.
 slicer-ui = { path = "../slicer-ui" }
+# To look into a written `.gcode.3mf` and its pictures.
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

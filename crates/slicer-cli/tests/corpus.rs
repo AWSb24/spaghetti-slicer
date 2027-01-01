@@ -811,10 +811,44 @@ fn thingi10k_repair() {
     assert!(clean >= 20, "only {clean} came out clean");
 }
 
+/// FNV-1a, 64 bit.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Printer, material and process of `profiles/` sliced together for the
+/// golden files: every file at least once, every printer with every
+/// material. CI slices the same ones to compare the platforms (`ci.yml`).
+const PROFILES: [[&str; 3]; 4] = [
+    ["generic-220", "pla", "standard-0.20"],
+    ["generic-220", "petg", "draft-0.28"],
+    ["bambu-x1c", "pla", "fine-0.12"],
+    ["bambu-x1c", "petg", "standard-0.20"],
+];
+
+#[test]
+fn golden_files_cover_every_profile() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles");
+    for (kind, folder) in ["printers", "materials", "processes"].iter().enumerate() {
+        for entry in std::fs::read_dir(dir.join(folder)).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_stem().unwrap().to_string_lossy();
+            assert!(
+                PROFILES.iter().any(|run| run[kind] == name),
+                "{} is in no run of PROFILES",
+                path.display()
+            );
+        }
+    }
+}
+
 /// Fingerprints of the G-code of the reference models with the default
 /// settings, with the Bambu Lab X1C profile (`bambu-x1c/…`) and, for one
-/// model, with that profile and two filaments, which runs its tool change
-/// G-code (`bambu-x1c-two-filaments/…`), compared with
+/// model each, with that profile and two filaments, which runs its tool
+/// change G-code (`bambu-x1c-two-filaments/…`), and with the printer,
+/// material and process profiles together ([`PROFILES`]), compared with
 /// `examples/golden.tsv` (whole file) and `examples/golden-layers.tsv` (one
 /// row per layer; layer 0 is the start G-code, the last layer includes the
 /// end G-code). Any change to the output shows up here, and the message names
@@ -833,12 +867,6 @@ fn reference_models_match_golden() {
         .collect();
     paths.sort();
 
-    // FNV-1a, 64 bit.
-    let fnv = |text: &str| {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-    };
     let x1c = dir.join("../profiles/printers/bambu-x1c.toml");
     let two_filaments = dir.join("two-filaments.toml");
     let load = |files: &[&std::path::Path]| {
@@ -850,15 +878,27 @@ fn reference_models_match_golden() {
         settings
     };
     // Prefix of the model name, settings, and the only model if not all.
-    let runs = [
-        ("", Settings::default(), None),
-        ("bambu-x1c/", load(&[&x1c]), None),
+    let mut runs = vec![
+        (String::new(), Settings::default(), None),
+        ("bambu-x1c/".to_owned(), load(&[&x1c]), None),
         (
-            "bambu-x1c-two-filaments/",
+            "bambu-x1c-two-filaments/".to_owned(),
             load(&[&x1c, &two_filaments]),
             Some("steps"),
         ),
     ];
+    for [printer, material, process] in PROFILES {
+        let file = |folder: &str, name: &str| dir.join(format!("../profiles/{folder}/{name}.toml"));
+        runs.push((
+            format!("{printer}+{material}+{process}/"),
+            load(&[
+                &file("printers", printer),
+                &file("materials", material),
+                &file("processes", process),
+            ]),
+            Some("gear_with_hub"),
+        ));
+    }
     let cases = runs.iter().flat_map(|(prefix, settings, only)| {
         paths
             .iter()
@@ -878,14 +918,17 @@ fn reference_models_match_golden() {
             "{model}\t{}\t{}\t{:016x}\n",
             gcode.len(),
             gcode.lines().count(),
-            fnv(&gcode)
+            fnv(gcode.as_bytes())
         ));
         for (layer, part) in gcode.split(";LAYER_CHANGE").enumerate() {
             let z = part
                 .lines()
                 .find_map(|line| line.strip_prefix(";Z:"))
                 .unwrap_or("-");
-            actual_layers.push_str(&format!("{model}\t{layer}\t{z}\t{:016x}\n", fnv(part)));
+            actual_layers.push_str(&format!(
+                "{model}\t{layer}\t{z}\t{:016x}\n",
+                fnv(part.as_bytes())
+            ));
         }
     }
 
@@ -915,4 +958,102 @@ fn reference_models_match_golden() {
         first.and_then(|i| e.get(i)),
         first.and_then(|i| a.get(i)),
     );
+}
+
+/// Fingerprints of everything inside the project file the command line tool
+/// writes for a Bambu Lab printer (`.gcode.3mf`), with the X1C profile, for
+/// one filament and for two, compared with `examples/golden-package.tsv`.
+/// Rewrite it like the other golden files (`UPDATE_GOLDEN=1`, see
+/// [`reference_models_match_golden`]).
+///
+/// The parts are compared unpacked and the pictures by their pixels: how
+/// well zlib packs the same content may depend on the processor.
+#[test]
+fn project_files_match_golden() {
+    use std::io::Read;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden-package");
+    std::fs::create_dir_all(&out).unwrap();
+    let x1c = "profiles/printers/bambu-x1c.toml";
+    let runs: [(&str, &str, &[&str]); 2] = [
+        ("bambu-x1c", "cube_20mm", &[x1c]),
+        (
+            "bambu-x1c-two-filaments",
+            "steps",
+            &[x1c, "examples/two-filaments.toml"],
+        ),
+    ];
+    let mut actual = String::from("model\tpart\tbytes\tfnv1a64\n");
+    for (prefix, model, configs) in runs {
+        let file = out.join(format!("{model}.gcode.3mf"));
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_spaghetti-slicer"));
+        command
+            .current_dir(&root)
+            .args(["slice", &format!("examples/{model}.stl"), "-o"])
+            .arg(&file);
+        for config in configs {
+            command.args(["-c", config]);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut package = zip::ZipArchive::new(std::fs::File::open(&file).unwrap()).unwrap();
+        for index in 0..package.len() {
+            let mut part = package.by_index(index).unwrap();
+            let name = part.name().unwrap().into_owned();
+            let mut content = Vec::new();
+            part.read_to_end(&mut content).unwrap();
+            if name.ends_with(".png") {
+                content = png_content(&content);
+            }
+            actual.push_str(&format!(
+                "{prefix}/{model}\t{name}\t{}\t{:016x}\n",
+                content.len(),
+                fnv(&content)
+            ));
+        }
+    }
+
+    let golden = root.join("examples/golden-package.tsv");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&golden)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    let (a, e): (Vec<_>, Vec<_>) = (actual.lines().collect(), expected.lines().collect());
+    let differing: Vec<_> = (0..a.len().max(e.len()))
+        .filter(|&i| a.get(i) != e.get(i))
+        .map(|i| format!("expected {:?}, got {:?}", e.get(i), a.get(i)))
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "the .gcode.3mf changed; see the comment on this test.\n{}",
+        differing.join("\n")
+    );
+}
+
+/// The header (size and colour type) and the unpacked pixel data of a PNG.
+fn png_content(png: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let (mut content, mut packed) = (Vec::new(), Vec::new());
+    // After the signature: length, type, data and checksum of every chunk.
+    let mut rest = &png[8..];
+    while !rest.is_empty() {
+        let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        let data = &rest[8..8 + length];
+        match &rest[4..8] {
+            b"IHDR" => content.extend_from_slice(data),
+            b"IDAT" => packed.extend_from_slice(data),
+            _ => {}
+        }
+        rest = &rest[12 + length..];
+    }
+    flate2::read::ZlibDecoder::new(&packed[..])
+        .read_to_end(&mut content)
+        .unwrap();
+    content
 }

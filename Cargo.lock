@@ -2783,6 +2783,7 @@ name = "slicer-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "flate2",
  "serde_json",
  "slicer-core",
  "slicer-fdm",
@@ -2793,6 +2794,7 @@ dependencies = [
  "slicer-send",
  "slicer-sla",
  "slicer-ui",
+ "zip",
 ]
 
 [[package]]
