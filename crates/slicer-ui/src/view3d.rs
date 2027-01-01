@@ -25,8 +25,9 @@ use slicer_ui::camera::{CameraView, Mat4, OrbitCamera, multiply, ray_plane_z, tr
 use slicer_ui::paint::{self, Brush};
 use slicer_ui::plate::{Model, Placement, bounds_2d, cut_normal, placed_outline};
 use slicer_ui::scene::{
-    INDICES_PER_SEGMENT, Lines, Strands, Triangles, bed_grid, bed_plate, mesh_triangles,
-    model_matrix, pick, toolpath_strands, tower_outline,
+    CORNERS_PER_SEGMENT, INDICES_PER_SEGMENT, Lines, SEGMENTS_PER_CHUNK, Strands, Triangles,
+    bed_grid, bed_plate, chunks_of, mesh_triangles, model_matrix, pick, strand_indices,
+    toolpath_strands, tower_outline,
 };
 
 use crate::icons::{self, Icon};
@@ -306,10 +307,12 @@ pub struct View3d {
 }
 
 impl View3d {
-    /// Hands the toolpaths of a slice to the GPU on the next frame as
+    /// Hands the toolpaths of a slice to the GPU on the next frames as
     /// strands `line_width` wide in the colours `color` gives, without the
     /// kinds in `hidden`, and returns the number of segments in every
-    /// layer.
+    /// layer. The strands shown before stay until the new ones are there;
+    /// [`View3d::clear_toolpaths`] removes them if they are of another
+    /// slice.
     pub fn set_toolpaths(
         &mut self,
         toolpaths: &Toolpaths,
@@ -323,6 +326,15 @@ impl View3d {
             gpu.pending_paths = Some(strands);
         }
         segments
+    }
+
+    /// Shows no toolpaths from the next frame on, until the ones of a later
+    /// [`View3d::set_toolpaths`] are there.
+    pub fn clear_toolpaths(&mut self) {
+        if let Ok(mut gpu) = self.gpu.lock() {
+            gpu.pending_paths = None;
+            gpu.clear_paths = true;
+        }
     }
 
     /// Builds the models again on the next frame, for example after
@@ -843,6 +855,10 @@ impl View3d {
             plate: rgb([theme::BED.r(), theme::BED.g(), theme::BED.b()]),
         };
         self.send(scene);
+        // Strands can take several frames to get to the GPU.
+        if self.gpu.lock().is_ok_and(|gpu| gpu.sends_paths()) {
+            ui.ctx().request_repaint();
+        }
 
         painter.rect_filled(rect, 0.0, theme::CANVAS);
         let gpu = Arc::clone(&self.gpu);
@@ -1208,7 +1224,11 @@ struct Gpu {
     volumes: Vec<Buffers>,
     /// Painted triangles over every entry of `models`, with their colours.
     overlays: Vec<Vec<(Buffers, [f32; 3])>>,
-    paths: Option<Buffers>,
+    paths: Option<Paths>,
+    /// New strands on their way to take the place of `paths`.
+    upload: Option<Upload>,
+    /// Whether to delete `paths` and `upload` first.
+    clear_paths: bool,
     pending_bed: Option<(Triangles, Lines)>,
     pending_models: Option<(Vec<Triangles>, Vec<usize>)>,
     pending_volumes: Option<Vec<Triangles>>,
@@ -1220,12 +1240,31 @@ struct Gpu {
 struct Buffers {
     vao: glow::VertexArray,
     buffers: Vec<glow::Buffer>,
-    /// Indices of the triangles, for strands.
-    elements: Option<glow::Buffer>,
-    /// For strands, the number of indices up to the end of each layer.
-    strands: Strands,
     count: i32,
 }
+
+/// The strands of a slice on the GPU.
+struct Paths {
+    /// [`SEGMENTS_PER_CHUNK`] segments each, the last one fewer.
+    chunks: Vec<Buffers>,
+    /// The triangles of a chunk, shared by all of them.
+    indices: glow::Buffer,
+    /// Only the layer ends; the corners are on the GPU.
+    strands: Strands,
+}
+
+/// Strands being sent to the GPU, over several frames in the browser.
+struct Upload {
+    strands: Strands,
+    paths: Paths,
+    /// Passed once the GPU has drawn everything from before it.
+    #[cfg(target_arch = "wasm32")]
+    fence: Option<glow::Fence>,
+}
+
+/// The most chunks sent in one frame of the browser, 10 MB.
+#[cfg(target_arch = "wasm32")]
+const CHUNKS_PER_FRAME: usize = 8;
 
 struct Program {
     program: glow::Program,
@@ -1397,8 +1436,6 @@ impl Buffers {
             Ok(Self {
                 vao,
                 buffers,
-                elements: None,
-                strands: Strands::default(),
                 count: i32::try_from(count).map_err(|e| e.to_string())?,
             })
         }
@@ -1441,53 +1478,53 @@ impl Buffers {
         )
     }
 
-    fn strands(gl: &glow::Context, strands: Strands) -> Result<Self, String> {
+    /// Chunk `chunk` of `strands`, drawn with the triangles in `indices`.
+    fn strands(
+        gl: &glow::Context,
+        strands: &Strands,
+        chunk: usize,
+        indices: glow::Buffer,
+    ) -> Result<Self, String> {
+        let size = SEGMENTS_PER_CHUNK * CORNERS_PER_SEGMENT;
+        let corners = chunk * size..strands.positions.len().min((chunk + 1) * size);
+        let count = corners.len();
         let buffers = Self::new(
             gl,
             &[
                 (
-                    bytemuck::cast_slice(&strands.positions),
+                    bytemuck::cast_slice(&strands.positions[corners.clone()]),
                     3,
                     glow::FLOAT,
                     false,
                 ),
                 (
-                    bytemuck::cast_slice(&strands.normals),
-                    3,
-                    glow::FLOAT,
-                    false,
+                    bytemuck::cast_slice(&strands.normals[corners.clone()]),
+                    4,
+                    glow::BYTE,
+                    true,
                 ),
-                (strands.colors.as_flattened(), 4, glow::UNSIGNED_BYTE, true),
+                (
+                    strands.colors[corners].as_flattened(),
+                    4,
+                    glow::UNSIGNED_BYTE,
+                    true,
+                ),
             ],
-            strands.indices.len(),
+            count,
         )?;
         unsafe {
-            let elements = gl.create_buffer()?;
             gl.bind_vertex_array(Some(buffers.vao));
-            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(elements));
-            gl.buffer_data_u8_slice(
-                glow::ELEMENT_ARRAY_BUFFER,
-                bytemuck::cast_slice(&strands.indices),
-                glow::STATIC_DRAW,
-            );
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
-            // Only the layer ends are needed from here on.
-            Ok(Self {
-                elements: Some(elements),
-                strands: Strands {
-                    layer_ends: strands.layer_ends,
-                    ..Strands::default()
-                },
-                ..buffers
-            })
         }
+        Ok(buffers)
     }
 
     fn delete(self, gl: &glow::Context) {
         unsafe {
             gl.delete_vertex_array(self.vao);
-            for buffer in self.buffers.into_iter().chain(self.elements) {
+            for buffer in self.buffers {
                 gl.delete_buffer(buffer);
             }
         }
@@ -1503,13 +1540,125 @@ impl Buffers {
         if count > 0 {
             unsafe {
                 gl.bind_vertex_array(Some(self.vao));
-                if self.elements.is_some() {
-                    gl.draw_elements(mode, count, glow::UNSIGNED_INT, first.saturating_mul(4));
-                } else {
-                    gl.draw_arrays(mode, first, count);
-                }
+                gl.draw_arrays(mode, first, count);
             }
         }
+    }
+}
+
+impl Paths {
+    /// Draws `segments`.
+    fn draw(&self, gl: &glow::Context, segments: std::ops::Range<usize>) {
+        for (chunk, part) in chunks_of(segments) {
+            let Some(buffers) = self.chunks.get(chunk) else {
+                return;
+            };
+            // At most the indices of one chunk, which fit.
+            let count = (part.len() * INDICES_PER_SEGMENT) as i32;
+            let offset = (part.start * INDICES_PER_SEGMENT * size_of::<u16>()) as i32;
+            unsafe {
+                gl.bind_vertex_array(Some(buffers.vao));
+                gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_SHORT, offset);
+            }
+        }
+    }
+
+    fn delete(self, gl: &glow::Context) {
+        for chunk in self.chunks {
+            chunk.delete(gl);
+        }
+        unsafe { gl.delete_buffer(self.indices) };
+    }
+}
+
+impl Upload {
+    fn new(gl: &glow::Context, mut strands: Strands) -> Result<Self, String> {
+        let indices = unsafe {
+            let buffer = gl.create_buffer()?;
+            // An index buffer is bound to a vertex array, and desktop OpenGL
+            // has none by default.
+            let vao = gl.create_vertex_array()?;
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buffer));
+            gl.buffer_data_u8_slice(
+                glow::ELEMENT_ARRAY_BUFFER,
+                bytemuck::cast_slice(&strand_indices()),
+                glow::STATIC_DRAW,
+            );
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+            gl.delete_vertex_array(vao);
+            buffer
+        };
+        let layer_ends = std::mem::take(&mut strands.layer_ends);
+        Ok(Self {
+            strands,
+            paths: Paths {
+                chunks: Vec::new(),
+                indices,
+                strands: Strands {
+                    layer_ends,
+                    ..Strands::default()
+                },
+            },
+            #[cfg(target_arch = "wasm32")]
+            fence: None,
+        })
+    }
+
+    /// The most chunks to send in this frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn chunks_now(&mut self, _gl: &glow::Context) -> usize {
+        usize::MAX
+    }
+
+    /// The most chunks to send in this frame: none until the GPU has drawn
+    /// the earlier frames. In the browser, sending while the GPU is behind
+    /// stops the page until it has caught up, a second and more when it
+    /// draws a large model in software.
+    #[cfg(target_arch = "wasm32")]
+    fn chunks_now(&mut self, gl: &glow::Context) -> usize {
+        // WebGL 1 has no fences. The version glow remembers; asking WebGL
+        // (`ShaderVersion::get`) would wait for the GPU as well.
+        if gl.version().major < 3 {
+            return usize::MAX;
+        }
+        if let Some(fence) = self.fence {
+            unsafe {
+                if gl.get_sync_status(fence) != glow::SIGNALED {
+                    return 0;
+                }
+                gl.delete_sync(fence);
+            }
+            self.fence = None;
+            return CHUNKS_PER_FRAME;
+        }
+        // Without a fence, sending waits by itself.
+        self.fence = unsafe { gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).ok() };
+        if self.fence.is_some() {
+            0
+        } else {
+            CHUNKS_PER_FRAME
+        }
+    }
+
+    /// Sends the next chunks, at most `most`; returns whether all are sent.
+    fn send(&mut self, gl: &glow::Context, most: usize) -> Result<bool, String> {
+        let all = (self.strands.positions.len()).div_ceil(SEGMENTS_PER_CHUNK * CORNERS_PER_SEGMENT);
+        let paths = &mut self.paths;
+        for chunk in (paths.chunks.len()..all).take(most) {
+            let buffers = Buffers::strands(gl, &self.strands, chunk, paths.indices)?;
+            paths.chunks.push(buffers);
+        }
+        Ok(paths.chunks.len() == all)
+    }
+
+    fn delete(self, gl: &glow::Context) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(fence) = self.fence {
+            unsafe { gl.delete_sync(fence) };
+        }
+        self.paths.delete(gl);
     }
 }
 
@@ -1610,13 +1759,11 @@ impl Gpu {
                 gl.uniform_matrix_4_f32_slice(strands.mvp.as_ref(), false, &frame.view_projection);
                 gl.uniform_3_f32_slice(strands.light.as_ref(), &frame.light);
                 gl.uniform_1_f32(strands.dim.as_ref(), BELOW_DIM);
-                paths.draw(gl, glow::TRIANGLES, paths.strands.below(layer));
+                paths.draw(gl, paths.strands.below(layer));
                 gl.uniform_1_f32(strands.dim.as_ref(), 1.0);
                 let top = paths.strands.layer(layer);
-                let end = frame.moves.map_or(top.end, |moves| {
-                    (top.start + moves * INDICES_PER_SEGMENT).min(top.end)
-                });
-                paths.draw(gl, glow::TRIANGLES, top.start..end);
+                let end = (frame.moves).map_or(top.end, |moves| (top.start + moves).min(top.end));
+                paths.draw(gl, top.start..end);
             }
 
             gl.bind_vertex_array(None);
@@ -1667,8 +1814,41 @@ impl Gpu {
                 self.volumes.push(Buffers::triangles(gl, volume)?);
             }
         }
-        if let Some(paths) = self.pending_paths.take() {
-            replace(gl, &mut self.paths, Buffers::strands(gl, paths))?;
+        self.prepare_paths(gl)
+    }
+
+    /// Whether strands are still on their way to the GPU; after an error
+    /// nothing is sent any more.
+    fn sends_paths(&self) -> bool {
+        self.error.is_none() && (self.pending_paths.is_some() || self.upload.is_some())
+    }
+
+    /// Sends waiting strands, as many as [`Upload::chunks_now`] allows, and
+    /// shows them once all are sent.
+    fn prepare_paths(&mut self, gl: &glow::Context) -> Result<(), String> {
+        if std::mem::take(&mut self.clear_paths) {
+            if let Some(old) = self.paths.take() {
+                old.delete(gl);
+            }
+            if let Some(old) = self.upload.take() {
+                old.delete(gl);
+            }
+        }
+        if let Some(strands) = self.pending_paths.take() {
+            let new = Upload::new(gl, strands)?;
+            if let Some(old) = self.upload.replace(new) {
+                old.delete(gl);
+            }
+        }
+        let Some(upload) = &mut self.upload else {
+            return Ok(());
+        };
+        let most = upload.chunks_now(gl);
+        if upload.send(gl, most)?
+            && let Some(done) = self.upload.take()
+            && let Some(old) = self.paths.replace(done.paths)
+        {
+            old.delete(gl);
         }
         Ok(())
     }
@@ -1707,9 +1887,19 @@ fn on_tower([x, y, width]: [f64; 3], shape: &[Vec<[f64; 2]>], point: [f32; 3]) -
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{distinct, on_tower};
+    use super::{Gpu, Strands, distinct, on_tower};
     use slicer_core::Mesh;
     use slicer_ui::plate::{Model, Placement};
+
+    #[test]
+    fn strands_ask_for_frames_until_sent_or_an_error() {
+        let mut gpu = Gpu::default();
+        assert!(!gpu.sends_paths());
+        gpu.pending_paths = Some(Strands::default());
+        assert!(gpu.sends_paths());
+        gpu.error = Some("lost".to_owned());
+        assert!(!gpu.sends_paths());
+    }
 
     #[test]
     fn copies_of_a_model_are_sent_once() {

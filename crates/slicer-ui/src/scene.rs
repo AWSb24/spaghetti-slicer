@@ -61,34 +61,70 @@ impl Lines {
     }
 }
 
+/// Corners per strand segment.
+pub const CORNERS_PER_SEGMENT: usize = 8;
+
 /// Indices per strand segment: four sides of two triangles.
 pub const INDICES_PER_SEGMENT: usize = 24;
+
+/// Strand segments in one set of GPU buffers. Few enough that 16 bits hold
+/// the number of every corner, without 65535, which WebGL 2 reserves.
+pub const SEGMENTS_PER_CHUNK: usize = 8000;
+
+/// The triangles of [`SEGMENTS_PER_CHUNK`] segments as corner numbers. All
+/// segments are built alike, so every chunk of [`Strands`] shares them.
+pub fn strand_indices() -> Vec<u16> {
+    (0..SEGMENTS_PER_CHUNK * CORNERS_PER_SEGMENT)
+        .step_by(CORNERS_PER_SEGMENT)
+        .flat_map(|base| {
+            (0..4).flat_map(move |i| {
+                let j = (i + 1) % 4;
+                [i, j, 4 + j, i, 4 + j, 4 + i].map(|corner| (base + corner) as u16)
+            })
+        })
+        .collect()
+}
+
+/// Splits a range of segments at the chunks of [`SEGMENTS_PER_CHUNK`]: the
+/// number of each chunk and the segments in it, counted from its start.
+pub fn chunks_of(segments: Range<usize>) -> impl Iterator<Item = (usize, Range<usize>)> {
+    let chunks = if segments.is_empty() {
+        0..0
+    } else {
+        segments.start / SEGMENTS_PER_CHUNK..segments.end.div_ceil(SEGMENTS_PER_CHUNK)
+    };
+    chunks.map(move |chunk| {
+        let first = chunk * SEGMENTS_PER_CHUNK;
+        let start = segments.start.max(first) - first;
+        let end = segments.end.min(first + SEGMENTS_PER_CHUNK) - first;
+        (chunk, start..end)
+    })
+}
 
 /// Extrusions as solid strands, grouped by layer: every segment is a prism
 /// with a diamond cross-section as wide as its line and as high as its
 /// layer. The normals at the four corners point outwards, so the strand
-/// looks round when lit.
+/// looks round when lit. The triangles are in [`strand_indices`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Strands {
     /// Corner positions, eight per segment.
     pub positions: Vec<[f32; 3]>,
-    /// Unit normal at each corner.
-    pub normals: Vec<[f32; 3]>,
+    /// Unit normal at each corner, in 127ths; the fourth number only fills
+    /// up to four bytes.
+    pub normals: Vec<[i8; 4]>,
     /// RGBA colour at each corner.
     pub colors: Vec<[u8; 4]>,
-    /// Triangles as corner indices.
-    pub indices: Vec<u32>,
-    /// Number of indices up to the end of each layer.
+    /// Number of segments up to the end of each layer.
     pub layer_ends: Vec<usize>,
 }
 
 impl Strands {
-    /// Indices of the layers below `layer`.
+    /// Segments of the layers below `layer`.
     pub fn below(&self, layer: usize) -> Range<usize> {
         0..self.start_of(layer)
     }
 
-    /// Indices of `layer`; empty past the last layer.
+    /// Segments of `layer`; empty past the last layer.
     pub fn layer(&self, layer: usize) -> Range<usize> {
         let start = self.start_of(layer);
         start..self.layer_ends.get(layer).copied().unwrap_or(start)
@@ -97,7 +133,7 @@ impl Strands {
     /// Number of segments in every layer.
     pub fn segments_per_layer(&self) -> Vec<usize> {
         (0..self.layer_ends.len())
-            .map(|layer| self.layer(layer).len() / INDICES_PER_SEGMENT)
+            .map(|layer| self.layer(layer).len())
             .collect()
     }
 
@@ -130,9 +166,6 @@ impl Strands {
         let length = (dx * dx + dy * dy).sqrt();
         let side = [-dy / length, dx / length];
         let (w, h) = (width / 2.0, height / 2.0);
-        let Ok(base) = u32::try_from(self.positions.len()) else {
-            return;
-        };
         for (p, z) in [(a, z[0]), (b, z[1])] {
             for (offset, normal) in [
                 ([side[0] * w, side[1] * w, 0.0], [side[0], side[1], 0.0]),
@@ -145,20 +178,10 @@ impl Strands {
                     (p[1] + offset[1]) as f32,
                     (z + offset[2]) as f32,
                 ]);
-                self.normals.push(normal.map(|v| v as f32));
+                let [x, y, z] = normal.map(|v| (v * 127.0).round() as i8);
+                self.normals.push([x, y, z, 0]);
                 self.colors.push(color);
             }
-        }
-        for i in 0..4 {
-            let j = (i + 1) % 4;
-            self.indices.extend([
-                base + i,
-                base + j,
-                base + 4 + j,
-                base + i,
-                base + 4 + j,
-                base + 4 + i,
-            ]);
         }
     }
 }
@@ -495,7 +518,9 @@ pub fn toolpath_strands(
                 strands.push(last, first, [at(n - 1), at(n)], size, [r, g, b, 255]);
             }
         }
-        strands.layer_ends.push(strands.indices.len());
+        strands
+            .layer_ends
+            .push(strands.positions.len() / CORNERS_PER_SEGMENT);
     }
     strands
 }
@@ -855,9 +880,8 @@ mod tests {
         };
         let by_kind = |path: &Path, _: usize, _: &Layer, _: usize| path_color(path.kind);
         let strands = toolpath_strands(&toolpaths, 0.4, &[], by_kind);
-        let n = INDICES_PER_SEGMENT;
         // Closed square: 4 segments; open: 3; a single point: none; thin: 1.
-        assert_eq!(strands.layer_ends, [4 * n, 4 * n, 8 * n]);
+        assert_eq!(strands.layer_ends, [4, 4, 8]);
         assert_eq!(strands.segments_per_layer(), [4, 0, 4]);
         assert_eq!(strands.positions.len(), 8 * 8);
         assert_eq!(strands.normals.len(), strands.positions.len());
@@ -868,25 +892,20 @@ mod tests {
         assert_eq!(strands.positions[1], [0.0, 0.0, 0.2]);
         assert_eq!(strands.positions[2], [0.0, -0.2, 0.1]);
         assert!((strands.positions[3][2]).abs() < 1e-6);
-        assert_eq!(strands.normals[0], [0.0, 1.0, 0.0]);
+        assert_eq!(strands.normals[0], [0, 127, 0, 0]);
+        assert_eq!(strands.normals[3], [0, 0, -127, 0]);
         // The thin line keeps its own width.
         let last = strands.positions.len() - 8;
         assert!((strands.positions[last][1] - 0.1).abs() < 1e-6);
         let [r, g, b] = path_color(PathKind::OuterWall);
         assert_eq!(strands.colors[0], [r, g, b, 255]);
-        assert!(
-            strands
-                .indices
-                .iter()
-                .all(|&i| (i as usize) < strands.positions.len())
-        );
         assert_eq!(strands.below(0), 0..0);
-        assert_eq!(strands.layer(0), 0..4 * n);
-        assert_eq!(strands.layer(1), 4 * n..4 * n);
-        assert_eq!(strands.below(2), 0..4 * n);
+        assert_eq!(strands.layer(0), 0..4);
+        assert_eq!(strands.layer(1), 4..4);
+        assert_eq!(strands.below(2), 0..4);
         // Past the top everything counts as below.
-        assert_eq!(strands.below(7), 0..8 * n);
-        assert_eq!(strands.layer(7), 8 * n..8 * n);
+        assert_eq!(strands.below(7), 0..8);
+        assert_eq!(strands.layer(7), 8..8);
         // Hidden kinds are left out.
         let walls_only = toolpath_strands(
             &toolpaths,
@@ -895,6 +914,33 @@ mod tests {
             by_kind,
         );
         assert_eq!(walls_only.segments_per_layer(), [4, 0, 0]);
+    }
+
+    #[test]
+    fn chunks_share_indices_that_fit_16_bits() {
+        let indices = strand_indices();
+        assert_eq!(indices.len(), SEGMENTS_PER_CHUNK * INDICES_PER_SEGMENT);
+        assert_eq!(indices[..6], [0, 1, 5, 0, 5, 4]);
+        assert_eq!(indices[18..30], [3, 0, 4, 3, 4, 7, 8, 9, 13, 8, 13, 12]);
+        let last = SEGMENTS_PER_CHUNK * CORNERS_PER_SEGMENT - 1;
+        assert_eq!(indices.iter().max().map(|&i| usize::from(i)), Some(last));
+        assert!(last < usize::from(u16::MAX));
+    }
+
+    #[test]
+    fn segments_are_split_at_the_chunks() {
+        let n = SEGMENTS_PER_CHUNK;
+        let split = |range| chunks_of(range).collect::<Vec<_>>();
+        assert_eq!(split(0..0), []);
+        assert_eq!(split(n..n), []);
+        assert_eq!(split(3..7), [(0, 3..7)]);
+        // Up to the end of a chunk, and from there on.
+        assert_eq!(split(5..n), [(0, 5..n)]);
+        assert_eq!(split(n..n + 1), [(1, 0..1)]);
+        assert_eq!(
+            split(n - 1..2 * n + 4),
+            [(0, n - 1..n), (1, 0..n), (2, 0..4)]
+        );
     }
 
     #[test]
