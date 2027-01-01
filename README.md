@@ -401,13 +401,13 @@ Without a token anyone who can reach the port can submit jobs. Logs are JSON lin
 
 ## Reference models
 
-`examples/` holds six generated models that print without supports: a cube, a cylinder, a dome, a tube, a stepped block and a gear with a hub. CI slices all of them on Linux, Windows and macOS and fails if the G-code differs between platforms. Regenerate them with:
+`examples/` holds six generated models that print without supports: a cube, a cylinder, a dome, a tube, a stepped block and a gear with a hub. CI slices all of them on Linux, Windows and macOS, with the default settings and with the Bambu Lab X1C profile (`profiles/printers/bambu-x1c.toml`), and fails if the G-code differs between platforms. The stepped block is also sliced with that profile and two filaments (`examples/two-filaments.toml`), which runs its tool change G-code. Regenerate them with:
 
 ```bash
 cargo run -p slicer-formats --example reference_models -- examples
 ```
 
-`examples/golden.tsv` holds size, line count and a checksum of the G-code of each reference model, and `examples/golden-layers.tsv` a checksum per layer (layer 0 is the start G-code, the last layer also holds the end G-code and the settings). The tests fail if the output changes and name the first layer that differs. After an intended change, rewrite both files and commit them with the change:
+`examples/golden.tsv` holds size, line count and a checksum of the G-code of each of these runs (`bambu-x1c/…` and `bambu-x1c-two-filaments/…` for those with the profile), and `examples/golden-layers.tsv` a checksum per layer (layer 0 is the start G-code, the last layer also holds the end G-code and the settings). The tests fail if the output changes and name the first layer that differs. After an intended change, rewrite both files and commit them with the change:
 
 ```bash
 UPDATE_GOLDEN=1 cargo test -p slicer-cli --test corpus golden

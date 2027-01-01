@@ -1,0 +1,6 @@
+# Two filaments for the golden and cross-platform tests, layered over a
+# printer profile: the top surfaces print with the second one, so the tool
+# change G-code runs, with a different purge volume in each direction.
+extruder_count = 2
+top_surface_extruder = 2
+flush_volumes = "0,140;280,0"
