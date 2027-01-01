@@ -380,7 +380,7 @@ impl Device {
 fn status_grid(ui: &mut egui::Ui, status: &slicer_send::Status) {
     let heater = |[actual, target]: [f64; 2]| {
         if target > 0.0 {
-            format!("{actual:.1} °C → {target:.0} °C")
+            format!("{actual:.1} °C ➡ {target:.0} °C")
         } else {
             format!("{actual:.1} °C (off)")
         }

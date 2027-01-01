@@ -1,4 +1,4 @@
-//! Slicing in the background, and saving the result.
+//! Slicing and opening files in the background, and saving the result.
 //!
 //! On the desktop a slice runs in a thread of its own; in the browser, which
 //! has no threads, in a Web Worker (see `worker.rs`).
@@ -17,6 +17,7 @@ use slicer_gcode::{GcodeMap, ObjectUsage, Output, Usage};
 use slicer_profiles::Settings;
 
 use crate::plate::{PlateOwnSettings, toolpath_bounds};
+use crate::project::Opened;
 
 /// Everything a slice needs. Owned, so it can move to another thread.
 #[derive(Debug, Clone)]
@@ -208,7 +209,7 @@ pub struct SliceJob {
     result: Receiver<Result<SliceResult, Diagnostic>>,
     /// The worker that slices; it posts progress and the result back.
     #[cfg(target_arch = "wasm32")]
-    worker: crate::worker::WorkerJob,
+    worker: crate::worker::WorkerJob<SliceResult>,
 }
 
 impl SliceJob {
@@ -231,8 +232,12 @@ impl SliceJob {
             });
         }
         #[cfg(target_arch = "wasm32")]
-        let worker =
-            crate::worker::WorkerJob::start(&request, sender, Arc::clone(&progress), notify);
+        let worker = crate::worker::WorkerJob::start(
+            &crate::worker::Work::slice(&request),
+            sender,
+            Arc::clone(&progress),
+            notify,
+        );
         Self {
             stop,
             progress,
@@ -297,6 +302,57 @@ impl Drop for SliceJob {
     }
 }
 
+/// A model or project file being read in the background: in a Web Worker in
+/// the browser, where reading a large one would freeze the page, and in a
+/// thread elsewhere. Dropping the job discards what is read.
+#[derive(Debug)]
+pub struct LoadJob {
+    result: Receiver<OpenedFile>,
+    #[cfg(target_arch = "wasm32")]
+    _worker: crate::worker::WorkerJob<(Opened, Diagnostics)>,
+}
+
+/// What [`open_file`](crate::project::open_file) returns.
+pub type OpenedFile = Result<(Opened, Diagnostics), Diagnostic>;
+
+impl LoadJob {
+    /// Starts reading the file `bytes` called `name`, as
+    /// [`open_file`](crate::project::open_file) does. `notify` is called when
+    /// the result is ready.
+    pub fn start(name: String, bytes: Vec<u8>, notify: impl FnOnce() + Send + 'static) -> Self {
+        let (sender, result) = mpsc::channel();
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || {
+            // The receiver is gone if the job was dropped; nobody waits
+            // then.
+            let _ = sender.send(crate::project::open_file(&name, &bytes));
+            notify();
+        });
+        Self {
+            result,
+            #[cfg(target_arch = "wasm32")]
+            _worker: crate::worker::WorkerJob::start(
+                &crate::worker::Work::open(&name, &bytes),
+                sender,
+                Arc::new(Progress::new()),
+                notify,
+            ),
+        }
+    }
+
+    /// The file once it has been read, `None` while that runs.
+    pub fn try_result(&self) -> Option<OpenedFile> {
+        match self.result.try_recv() {
+            Ok(outcome) => Some(outcome),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Diagnostic::error(
+                "ui.load_failed",
+                "opening stopped unexpectedly",
+            ))),
+        }
+    }
+}
+
 /// Checks `request` as slicing it would, without making paths
 /// ([`slicer_fdm::check_plate`]): the warnings, such as repaired meshes, or
 /// the error that would stop the slice.
@@ -321,6 +377,9 @@ pub struct CheckJob {
 }
 
 impl CheckJob {
+    /// Whether checks run at all: not in the browser (see [`Self::start`]).
+    pub const AVAILABLE: bool = cfg!(not(target_arch = "wasm32"));
+
     /// Starts checking `request` in a thread of its own; `notify` is called
     /// when the result is ready. `None` in the browser, which has no
     /// threads: there the slice reports the same problems.

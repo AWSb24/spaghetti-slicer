@@ -363,6 +363,7 @@ fn german(text: &str) -> Option<&'static str> {
         }
         "Only changed" => "Nur geänderte",
         "Open project…" => "Projekt öffnen…",
+        "Opening" => "Öffnet",
         "Ordering paths" => "Pfade werden geordnet",
         "Other layers speed" => "Geschwindigkeit weiterer Schichten",
         "Others" => "Sonstiges",

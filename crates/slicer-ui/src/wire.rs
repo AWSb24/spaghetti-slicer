@@ -1,8 +1,9 @@
-//! A slice request and its outcome as bytes, for slicing in a Web Worker.
+//! A slice request, its outcome and an opened file as bytes, for the Web
+//! Workers.
 //!
-//! The browser build slices in a worker so that the page keeps reacting
-//! (see `worker.rs`); request and outcome cross over as byte arrays, which
-//! the browser hands over without copying. Page and worker always come from
+//! The browser build slices and reads models in workers so that the page
+//! keeps reacting (see `worker.rs`); requests and outcomes cross over as
+//! byte arrays, which the browser hands over without copying. Page and worker always come from
 //! the same build, so the format needs no versions: little-endian numbers,
 //! lengths as `u64` before their items, texts as UTF-8 bytes. The settings
 //! travel as TOML, which gives every number back exactly.
@@ -10,18 +11,26 @@
 //! Every struct is taken apart completely when written, so a new field
 //! fails to compile here until it is written and read as well.
 
-use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use slicer_core::{Diagnose, Diagnostic, Mesh, SeamPaint, Severity};
-use slicer_fdm::{Layer, ObjectRange, Path, PathKind, Step, SupportVolumeKind, Toolpaths};
+use slicer_core::{Diagnose, Diagnostic, Diagnostics, Mesh, SeamPaint, Severity};
+use slicer_fdm::{
+    Layer, LayerProfile, ObjectRange, Path, PathKind, Step, SupportVolumeKind, Toolpaths,
+};
 use slicer_gcode::{
     ExtruderStats, GcodeMap, ObjectUsage, Output, PathPreview, PathRecord, Stats, Usage,
 };
 use slicer_profiles::Settings;
 
 use crate::job::{SliceRequest, SliceResult};
-use crate::plate::PlateOwnSettings;
+use crate::plate::{
+    HeightRange, Item, MeshTransform, Model, Part, Placement, Plate, PlateOwnSettings, Volume,
+    VolumeKind,
+};
+use crate::project::{Opened, Project, ProjectInfo, ProjectSettings};
+use crate::settings::{CommonSettings, SettingsFile};
 
 /// The bytes do not hold what they should.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +42,358 @@ fn malformed() -> Diagnostic {
         "ui.slice_failed",
         "the slice could not be passed between the page and its worker",
     )
+}
+
+/// Writes what [`open_file`](crate::project::open_file) returned as bytes
+/// for [`decode_opened`].
+pub fn encode_opened(outcome: &Result<(Opened, Diagnostics), Diagnostic>) -> Vec<u8> {
+    let mut out = Writer::default();
+    out.bool(outcome.is_ok());
+    match outcome {
+        Ok((opened, warnings)) => {
+            match opened {
+                Opened::Model(model) => {
+                    out.bool(false);
+                    write_model(&mut out, model);
+                }
+                Opened::Project {
+                    project,
+                    own,
+                    printer,
+                } => {
+                    out.bool(true);
+                    write_project(&mut out, project);
+                    out.bool(*own);
+                    out.option(printer.as_deref(), Writer::text);
+                }
+            }
+            out.len(warnings.as_slice().len());
+            for warning in warnings.as_slice() {
+                write_diagnostic(&mut out, warning);
+            }
+        }
+        Err(error) => write_diagnostic(&mut out, error),
+    }
+    out.0
+}
+
+/// Reads a file written by [`encode_opened`]; an error written there comes
+/// back as the error.
+pub fn decode_opened(bytes: &[u8]) -> Result<(Opened, Diagnostics), Diagnostic> {
+    read_opened(&mut Reader(bytes)).unwrap_or_else(|_| {
+        Err(Diagnostic::error(
+            "ui.load_failed",
+            "the file could not be passed between the page and its worker",
+        ))
+    })
+}
+
+fn read_opened(input: &mut Reader) -> Result<Result<(Opened, Diagnostics), Diagnostic>, Malformed> {
+    if !input.bool()? {
+        let error = read_diagnostic(input)?;
+        input.end()?;
+        return Ok(Err(error));
+    }
+    let opened = if input.bool()? {
+        Opened::Project {
+            project: read_project(input)?,
+            own: input.bool()?,
+            printer: input.option(Reader::text)?,
+        }
+    } else {
+        Opened::Model(read_model(input)?)
+    };
+    let mut warnings = Diagnostics::new();
+    for warning in input.list(read_diagnostic)? {
+        warnings.push(warning);
+    }
+    input.end()?;
+    Ok(Ok((opened, warnings)))
+}
+
+fn write_model(out: &mut Writer, model: &Model) {
+    let Model {
+        name,
+        mesh,
+        hull,
+        size,
+        volume,
+    } = model;
+    out.text(name);
+    write_mesh(out, mesh);
+    out.len(hull.len());
+    for point in hull {
+        out.f64s(point);
+    }
+    out.f64s(size);
+    out.f64(*volume);
+}
+
+fn read_model(input: &mut Reader) -> Result<Model, Malformed> {
+    Ok(Model {
+        name: input.text()?,
+        mesh: read_mesh(input)?,
+        hull: input.list(Reader::f64s)?,
+        size: input.f64s()?,
+        volume: input.f64()?,
+    })
+}
+
+fn write_texts(out: &mut Writer, map: &BTreeMap<String, String>) {
+    out.len(map.len());
+    for (key, value) in map {
+        out.text(key);
+        out.text(value);
+    }
+}
+
+fn read_texts(input: &mut Reader) -> Result<BTreeMap<String, String>, Malformed> {
+    Ok(read_values(input)?.into_iter().collect())
+}
+
+fn write_project(out: &mut Writer, project: &Project) {
+    let Project {
+        plates,
+        settings,
+        info,
+    } = project;
+    // Copies share their model, here as well as on the other side.
+    let mut models: Vec<&Arc<Model>> = Vec::new();
+    for item in plates.iter().flat_map(|plate| &plate.items) {
+        if !models.iter().any(|known| Arc::ptr_eq(known, &item.model)) {
+            models.push(&item.model);
+        }
+    }
+    out.len(models.len());
+    for model in &models {
+        write_model(out, model);
+    }
+    out.len(plates.len());
+    for plate in plates {
+        let Plate {
+            items,
+            selected,
+            multi,
+            serial,
+            name,
+            settings,
+        } = plate;
+        out.len(items.len());
+        for item in items {
+            let model = models.iter().position(|m| Arc::ptr_eq(m, &item.model));
+            out.len(model.unwrap_or_default());
+            write_item(out, item);
+        }
+        out.option(*selected, Writer::len);
+        out.len(multi.len());
+        multi.iter().for_each(|&index| out.len(index));
+        out.0.extend_from_slice(&serial.to_le_bytes());
+        out.text(name);
+        write_texts(out, settings);
+    }
+    let ProjectSettings {
+        files,
+        common:
+            CommonSettings {
+                layer_height,
+                infill_density,
+                wall_loops,
+                supports,
+            },
+        edits,
+        overrides,
+    } = settings;
+    out.len(files.len());
+    for (path, SettingsFile { name, text }) in files {
+        // Paths come from texts: the project file or a `builtin:` name.
+        out.text(&path.to_string_lossy());
+        out.text(name);
+        out.text(text);
+    }
+    out.f64(*layer_height);
+    out.f64(*infill_density);
+    out.u32(*wall_loops);
+    out.bool(*supports);
+    write_texts(out, edits);
+    out.text(overrides);
+    let ProjectInfo {
+        title,
+        designer,
+        license,
+        description,
+    } = info;
+    for text in [title, designer, license, description] {
+        out.text(text);
+    }
+}
+
+fn read_project(input: &mut Reader) -> Result<Project, Malformed> {
+    let models = input.list(|input| read_model(input).map(Arc::new))?;
+    let plates = input.list(|input| {
+        Ok(Plate {
+            items: input.list(|input| {
+                let model = models.get(input.len()?).ok_or(Malformed)?;
+                read_item(input, Arc::clone(model))
+            })?,
+            selected: input.option(Reader::len)?,
+            multi: input.list(Reader::len)?,
+            serial: u64::from_le_bytes(input.take()?),
+            name: input.text()?,
+            settings: read_texts(input)?,
+        })
+    })?;
+    let settings = ProjectSettings {
+        files: input.list(|input| {
+            let path = PathBuf::from(input.text()?);
+            let (name, text) = (input.text()?, input.text()?);
+            Ok((path, SettingsFile { name, text }))
+        })?,
+        common: CommonSettings {
+            layer_height: input.f64()?,
+            infill_density: input.f64()?,
+            wall_loops: input.u32()?,
+            supports: input.bool()?,
+        },
+        edits: read_texts(input)?,
+        overrides: input.text()?,
+    };
+    let info = ProjectInfo {
+        title: input.text()?,
+        designer: input.text()?,
+        license: input.text()?,
+        description: input.text()?,
+    };
+    Ok(Project {
+        plates,
+        settings,
+        info,
+    })
+}
+
+/// Writes everything of `item` but its model.
+fn write_item(out: &mut Writer, item: &Item) {
+    let Item {
+        model: _,
+        placement:
+            Placement {
+                center,
+                rotation_deg,
+                scale,
+            },
+        overrides,
+        extruder,
+        parts,
+        volumes,
+        ranges,
+        layer_profile,
+    } = item;
+    out.f64s(center);
+    out.f64(*rotation_deg);
+    out.f64(*scale);
+    write_texts(out, overrides);
+    out.option(*extruder, Writer::u32);
+    out.len(parts.len());
+    for part in parts {
+        let Part {
+            name,
+            mesh,
+            transform,
+            extruder,
+        } = part;
+        out.text(name);
+        write_mesh(out, mesh);
+        write_transform(out, transform);
+        out.option(*extruder, Writer::u32);
+    }
+    out.len(volumes.len());
+    for volume in volumes {
+        let Volume {
+            name,
+            kind,
+            mesh,
+            transform,
+            values,
+        } = volume;
+        out.text(name);
+        out.u8(match kind {
+            VolumeKind::Modifier => 0,
+            VolumeKind::Negative => 1,
+            VolumeKind::SupportBlocker => 2,
+            VolumeKind::SupportEnforcer => 3,
+        });
+        write_mesh(out, mesh);
+        write_transform(out, transform);
+        write_values(out, values);
+    }
+    write_ranges(out, ranges);
+    out.option(layer_profile.as_ref(), |out, LayerProfile { points }| {
+        out.len(points.len());
+        points
+            .iter()
+            .for_each(|&(z, height)| out.f64s(&[z, height]));
+    });
+}
+
+fn read_item(input: &mut Reader, model: Arc<Model>) -> Result<Item, Malformed> {
+    Ok(Item {
+        model,
+        placement: Placement {
+            center: input.f64s()?,
+            rotation_deg: input.f64()?,
+            scale: input.f64()?,
+        },
+        overrides: read_texts(input)?,
+        extruder: input.option(Reader::u32)?,
+        parts: input.list(|input| {
+            Ok(Part {
+                name: input.text()?,
+                mesh: Arc::new(read_mesh(input)?),
+                transform: read_transform(input)?,
+                extruder: input.option(Reader::u32)?,
+            })
+        })?,
+        volumes: input.list(|input| {
+            Ok(Volume {
+                name: input.text()?,
+                kind: match input.u8()? {
+                    0 => VolumeKind::Modifier,
+                    1 => VolumeKind::Negative,
+                    2 => VolumeKind::SupportBlocker,
+                    3 => VolumeKind::SupportEnforcer,
+                    _ => return Err(Malformed),
+                },
+                mesh: read_mesh(input)?,
+                transform: read_transform(input)?,
+                values: read_values(input)?,
+            })
+        })?,
+        ranges: read_ranges(input)?,
+        layer_profile: input.option(|input| {
+            let points = input.list(Reader::f64s::<2>)?;
+            Ok(LayerProfile {
+                points: points.into_iter().map(|[z, height]| (z, height)).collect(),
+            })
+        })?,
+    })
+}
+
+fn write_transform(out: &mut Writer, transform: &MeshTransform) {
+    let MeshTransform {
+        offset,
+        rotation_deg,
+        scale,
+    } = transform;
+    out.f64s(offset);
+    out.f64s(rotation_deg);
+    out.f64(*scale);
+}
+
+fn read_transform(input: &mut Reader) -> Result<MeshTransform, Malformed> {
+    Ok(MeshTransform {
+        offset: input.f64s()?,
+        rotation_deg: input.f64s()?,
+        scale: input.f64()?,
+    })
 }
 
 /// Writes `request` as bytes for [`decode_request`].
@@ -315,17 +676,31 @@ fn read_settings_list(input: &mut Reader) -> Result<Vec<Option<Settings>>, Malfo
     })
 }
 
+fn write_ranges(out: &mut Writer, ranges: &[HeightRange]) {
+    out.len(ranges.len());
+    for HeightRange { from, to, values } in ranges {
+        out.f64(*from);
+        out.f64(*to);
+        write_values(out, values);
+    }
+}
+
+fn read_ranges(input: &mut Reader) -> Result<Vec<HeightRange>, Malformed> {
+    input.list(|input| {
+        Ok(HeightRange {
+            from: input.f64()?,
+            to: input.f64()?,
+            values: read_values(input)?,
+        })
+    })
+}
+
 /// Writes the settings, ranges and volumes of every object of a request.
 fn write_own(out: &mut Writer, own: &PlateOwnSettings) {
     write_settings_list(out, &own.object_settings);
     out.len(own.ranges.len());
     for ranges in &own.ranges {
-        out.len(ranges.len());
-        for range in ranges {
-            out.f64(range.from);
-            out.f64(range.to);
-            write_values(out, &range.values);
-        }
+        write_ranges(out, ranges);
     }
     out.len(own.modifiers.len());
     for modifiers in &own.modifiers {
@@ -359,15 +734,7 @@ fn write_own(out: &mut Writer, own: &PlateOwnSettings) {
 fn read_own(input: &mut Reader) -> Result<PlateOwnSettings, Malformed> {
     Ok(PlateOwnSettings {
         object_settings: read_settings_list(input)?,
-        ranges: input.list(|input| {
-            input.list(|input| {
-                Ok(slicer_fdm::HeightRange {
-                    from: input.f64()?,
-                    to: input.f64()?,
-                    values: read_values(input)?,
-                })
-            })
-        })?,
+        ranges: input.list(read_ranges)?,
         modifiers: input.list(|input| {
             input.list(|input| {
                 Ok(slicer_fdm::Modifier {
@@ -434,8 +801,8 @@ fn read_paint(input: &mut Reader) -> Result<SeamPaint, Malformed> {
 
 fn read_mesh(input: &mut Reader) -> Result<Mesh, Malformed> {
     Ok(Mesh {
-        vertices: input.list(|input| Ok([input.f64()?, input.f64()?, input.f64()?]))?,
-        triangles: input.list(|input| Ok([input.u32()?, input.u32()?, input.u32()?]))?,
+        vertices: input.triples(f64::from_le_bytes)?,
+        triangles: input.triples(u32::from_le_bytes)?,
         extruders: input.list(Reader::u32)?,
         seams: input.list(read_paint)?,
         supports: input.list(read_paint)?,
@@ -785,6 +1152,18 @@ impl Writer {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    fn f64s(&mut self, values: &[f64]) {
+        values.iter().for_each(|&value| self.f64(value));
+    }
+
+    /// Whether there is a value, then the value as `write` writes it.
+    fn option<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
+        self.bool(value.is_some());
+        if let Some(value) = value {
+            write(self, value);
+        }
+    }
+
     fn len(&mut self, len: usize) {
         // `usize` is at most 64 bits wide on every target.
         self.0.extend_from_slice(&(len as u64).to_le_bytes());
@@ -826,6 +1205,25 @@ impl Reader<'_> {
         Ok(f64::from_le_bytes(self.take()?))
     }
 
+    fn f64s<const N: usize>(&mut self) -> Result<[f64; N], Malformed> {
+        let mut values = [0.0; N];
+        for value in &mut values {
+            *value = self.f64()?;
+        }
+        Ok(values)
+    }
+
+    fn option<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, Malformed>,
+    ) -> Result<Option<T>, Malformed> {
+        if self.bool()? {
+            read(self).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn len(&mut self) -> Result<usize, Malformed> {
         usize::try_from(u64::from_le_bytes(self.take()?)).map_err(|_| Malformed)
     }
@@ -853,6 +1251,19 @@ impl Reader<'_> {
             items.push(item(self)?);
         }
         Ok(items)
+    }
+
+    /// A length and that many groups of three numbers of `N` bytes: what
+    /// meshes mostly consist of, much faster than [`Self::list`].
+    fn triples<T, const N: usize>(
+        &mut self,
+        number: impl Fn([u8; N]) -> T + Copy,
+    ) -> Result<Vec<[T; 3]>, Malformed> {
+        let size = self.len()?.checked_mul(3 * N).ok_or(Malformed)?;
+        let (bytes, rest) = self.0.split_at_checked(size).ok_or(Malformed)?;
+        self.0 = rest;
+        let groups = bytes.as_chunks::<N>().0.as_chunks::<3>().0;
+        Ok(groups.iter().map(|group| group.map(number)).collect())
     }
 
     /// Checks that nothing is left over.
@@ -947,6 +1358,74 @@ mod tests {
             ..request()
         };
         assert!(!decode_request(&encode_request(&preview)).unwrap().keep_text);
+    }
+
+    #[test]
+    fn opened_models_round_trip() {
+        let mut mesh = Mesh::cuboid(0.1 + 0.2, 10.0, 2.0);
+        mesh.set_extruder(2, 1);
+        mesh.set_seam(5, SeamPaint::Block);
+        let model = Model::from_mesh("würfel.stl", mesh).unwrap();
+        let mut warnings = Diagnostics::new();
+        warnings.push(Diagnostic::warning("model.first_plate", "two plates").with("plates", 2));
+        let bytes = encode_opened(&Ok((Opened::Model(model.clone()), warnings.clone())));
+        let (back, notes) = decode_opened(&bytes).unwrap();
+        assert!(matches!(back, Opened::Model(back) if back == model));
+        assert_eq!(notes.as_slice(), warnings.as_slice());
+
+        // Cut short anywhere, it is refused instead of panicking.
+        for len in 0..bytes.len() {
+            assert_eq!(
+                decode_opened(&bytes[..len]).unwrap_err().code,
+                "ui.load_failed"
+            );
+        }
+        // So is a length no file could have.
+        let mut wrong = bytes.clone();
+        let vertices = 2 + 8 + "würfel.stl".len();
+        wrong[vertices..vertices + 8].fill(0xff);
+        assert!(decode_opened(&wrong).is_err());
+
+        let error = Diagnostic::error("model.no_triangles", "nothing in it");
+        let back = decode_opened(&encode_opened(&Err(error.clone())));
+        assert_eq!(back.unwrap_err(), error);
+    }
+
+    #[test]
+    fn opened_projects_round_trip() {
+        let (mut plate, settings) = crate::project::tests::sample();
+        plate.name = "first".into();
+        plate.settings = BTreeMap::from([("prime_tower_x".into(), "12".into())]);
+        // A copy shares its model, on both sides.
+        plate.items.push(plate.items[0].clone());
+        let opened = Opened::Project {
+            project: Project {
+                plates: vec![plate, Plate::default()],
+                settings,
+                info: ProjectInfo {
+                    title: "Box".into(),
+                    designer: "me".into(),
+                    license: "CC0".into(),
+                    description: "two\nlines".into(),
+                },
+            },
+            own: false,
+            printer: Some("Bambu Lab X1 Carbon 0.4 nozzle".into()),
+        };
+        let bytes = encode_opened(&Ok((opened.clone(), Diagnostics::new())));
+        let (back, _) = decode_opened(&bytes).unwrap();
+        // The text of a number names it exactly.
+        assert_eq!(format!("{back:?}"), format!("{opened:?}"));
+        let Opened::Project { project, .. } = back else {
+            panic!("no project");
+        };
+        let items = &project.plates[0].items;
+        let last = items.len() - 1;
+        assert!(Arc::ptr_eq(&items[0].model, &items[last].model));
+        assert!(!Arc::ptr_eq(&items[0].model, &items[1].model));
+        for len in (0..bytes.len()).step_by(7) {
+            assert!(decode_opened(&bytes[..len]).is_err());
+        }
     }
 
     #[test]

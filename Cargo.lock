@@ -2803,6 +2803,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "flate2",
+ "foldhash 0.2.0",
  "i_overlay",
  "serde",
 ]
@@ -2910,8 +2911,10 @@ dependencies = [
 name = "slicer-ui"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "chrono",
  "eframe",
+ "egui",
  "js-sys",
  "png",
  "rfd",

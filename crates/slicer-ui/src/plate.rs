@@ -69,6 +69,9 @@ pub struct Model {
     pub hull: Vec<[f64; 2]>,
     /// Size of the bounding box in X, Y and Z, in millimetres.
     pub size: [f64; 3],
+    /// Volume of the mesh in mm³, kept because the window shows it in every
+    /// frame. Painting may split triangles but never changes the shape.
+    pub volume: f64,
 }
 
 impl Model {
@@ -76,23 +79,45 @@ impl Model {
     pub fn from_mesh(name: impl Into<String>, mut mesh: Mesh) -> Result<Self, Diagnostic> {
         let size = slicer_fdm::project::center_on_axis(&mut mesh)
             .ok_or_else(|| Diagnostic::error("ui.empty_model", "the model contains no geometry"))?;
-        let used = mesh
-            .triangles
-            .iter()
-            .flatten()
-            .map(|&i| mesh.vertices[i as usize])
-            .map(|v| [v[0], v[1]]);
-        let hull = convex_hull(used.collect());
+        // Every corner once, however many triangles share it.
+        let mut used = vec![false; mesh.vertices.len()];
+        for &i in mesh.triangles.iter().flatten() {
+            used[i as usize] = true;
+        }
+        let corners = mesh.vertices.iter().zip(used);
+        let hull = convex_hull(
+            corners
+                .filter_map(|(v, used)| used.then_some([v[0], v[1]]))
+                .collect(),
+        );
         Ok(Self {
             name: name.into(),
             hull,
             size,
+            volume: mesh.volume(),
             mesh,
         })
     }
 }
 
 impl Model {
+    /// Whether `other` is a copy of this model: the same name, triangles and
+    /// painting, and every point in the same place but for the rounding that
+    /// comes from moving the copies to their places and back.
+    pub fn is_copy_of(&self, other: &Model) -> bool {
+        const ROUNDING: f64 = 1e-6;
+        let (a, b) = (&self.mesh, &other.mesh);
+        self.name == other.name
+            && a.vertices.len() == b.vertices.len()
+            && a.triangles == b.triangles
+            && a.extruders == b.extruders
+            && a.seams == b.seams
+            && a.supports == b.supports
+            && (a.vertices.iter().flatten())
+                .zip(b.vertices.iter().flatten())
+                .all(|(a, b)| (a - b).abs() <= ROUNDING)
+    }
+
     /// The model with `m` applied to every point, standing on the bed
     /// again with its centre on the Z axis. Mirroring maps keep the
     /// outside out.
@@ -1671,6 +1696,21 @@ mod tests {
         // Somewhere off the origin, as models in files often are.
         mesh.translate([37.0, -12.0, 5.0]);
         Model::from_mesh("cube", mesh).unwrap()
+    }
+
+    #[test]
+    fn model_ignores_unused_vertices_and_keeps_its_volume() {
+        let mut mesh = Mesh::cuboid(10.0, 20.0, 30.0);
+        let clean = Model::from_mesh("cube", mesh.clone()).unwrap();
+        // A vertex no triangle uses must not widen the outline.
+        mesh.vertices.insert(0, [500.0, 500.0, 0.0]);
+        for i in mesh.triangles.iter_mut().flatten() {
+            *i += 1;
+        }
+        let model = Model::from_mesh("cube", mesh).unwrap();
+        assert_eq!(model.hull, clean.hull);
+        assert_eq!(model.hull.len(), 4);
+        assert!((model.volume - 6000.0).abs() < 1e-9);
     }
 
     /// Two 10 mm cubes, the second moved by `dx` millimetres in X, on a

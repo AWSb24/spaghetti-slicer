@@ -166,7 +166,11 @@ impl Strands {
 /// The triangles of a mesh in its own coordinates. Triangles without area
 /// are left out; their normal is undefined.
 pub fn mesh_triangles(mesh: &Mesh) -> Triangles {
-    let mut triangles = Triangles::default();
+    let corners = 3 * mesh.triangles.len();
+    let mut triangles = Triangles {
+        positions: Vec::with_capacity(corners),
+        normals: Vec::with_capacity(corners),
+    };
     let corner = |i: u32| {
         let v = mesh.vertices.get(i as usize).copied().unwrap_or_default();
         [v[0] as f32, v[1] as f32, v[2] as f32]

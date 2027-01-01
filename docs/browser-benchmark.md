@@ -10,14 +10,53 @@ and how much memory it takes, measured on 1 January 2027 with
   the page's process, slicing worker included, peaks at about 600 MB. The
   memory of the WebAssembly module stays at 267 MB, of at most 4 GB.
 - The app's own work per frame while the view turns is 7 to 13 ms (median),
-  which leaves room for 60 frames per second (16.7 ms). With the 41 MB model
-  one frame in twenty takes longer than about 30 ms.
+  which leaves room for 60 frames per second (16.7 ms).
 - **How smooth this is on a graphics card is still not measured.** The machine
   has none; the frame rates below are software rendering, a worst case.
-- The page freezes for 0.8 s when the 41 MB model is opened, and for at least
-  1.2 s around its slice.
+- Opening a file no longer freezes the page: the longest block is
+  0.1 to 0.25 s (medians), before 0.8 s for a 41 MB STL and 2.8 s for an 11 MB
+  project file, see
+  [Opening files](#opening-files-before-and-after). Around a slice of the 41 MB
+  model the page still freezes for more than a second.
+
+## Opening files, before and after
+
+Since the evening of 1 January 2027 files are read in a Web Worker, as slices
+are; the page only takes over the finished model. The page blocked for at most
+(medians of three runs, old and new build in turn):
+
+| File | Triangles in the file | Before | After | Visible before | Visible after |
+|---|---|---|---|---|---|
+| 3DBenchy, STL, 11 MB | 225,706 | 0.36 s | 0.11 s | 0.43 s | 0.60 s |
+| 3DBenchy, 17 parts, STL, 17 MB | 330,630 | 0.42 s | 0.16 s | 0.53 s | 0.71 s |
+| Tiny Penguin Keychain, STL, 41 MB | 814,878 | 0.80 s | 0.15 s | 0.92 s | 0.95 s |
+| Tiny Baby Axolotl, project, 8 MB | 654,186 | 2.52 s | 0.21 s | 2.56 s | 2.58 s |
+| Tiny Penguin, project, 11 MB | 900,746 | 2.82 s | 0.24 s | 2.95 s | 3.07 s |
+
+- Small files appear up to 0.2 s later than before, because the worker has to
+  start first.
+- About 0.1 s of the first opening was not the model: some button symbols were
+  missing in the built-in fonts, so the browser drew them and the page waited
+  for the pixels. The app now brings the symbol fonts (0.7 MB more to load).
+- The WebAssembly memory of the page with the 41 MB model is 141 MB instead of
+  267 MB; page and worker together peak at 500 MB instead of 600 MB while it
+  is sliced.
+- Turning the 41 MB model costs the app 7 to 8 ms per frame instead of 13 to
+  15 ms (median), since it no longer works out the volume in every frame.
+- A project with 23 copies of a model of 918,000 triangles (Tiny Penguin
+  Keychain as 3MF, 12 MB) ended the app with "out of memory". Copies now share
+  their model: it opens in 8 s, the page's process peaks at 860 MB and the
+  longest block is 0.35 s (one run). Drawing 63 million vertices per frame is
+  slow without a graphics card, and slicing that plate was not tried.
+
+What the page still does itself is mostly preparing and uploading the vertices
+for the graphics card.
 
 ## Results
+
+Measured before files were read in a worker (build of pull request #49). The
+rows under *Opening* and *Turning the model* and the memory of the page and the
+process are out of date, see above.
 
 | | 3DBenchy | 3DBenchy, 17 parts | Tiny Penguin Keychain |
 |---|---|---|---|
@@ -69,8 +108,10 @@ What the numbers do not say:
 
 - *App's work per frame* is the time of the app's code including its WebGL
   calls, not the time the graphics card needs.
-- *Longest frame* leaves out work between frames. Unpacking the slice result
-  is such work, so the freeze around slicing is longer than the value.
+- *Longest frame* leaves out work between frames, such as unpacking the slice
+  result. The script now also prints the longest task of the page, which
+  counts such work. For the 41 MB model both are the same around the slice:
+  1.1 to 2.0 s in six runs, no clear change between the old and new build.
 - *Exporting* is that short because the G-code view was open: the text had
   already been written, as part of the freeze after the slice.
 - WebAssembly memory never shrinks, so after the first large model the page

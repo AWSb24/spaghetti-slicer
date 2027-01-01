@@ -119,20 +119,30 @@ impl Mesh {
     pub fn used_extruders(&self) -> Vec<u32> {
         // Triangles beyond the end of `extruders` belong to extruder 0.
         let tail = (self.extruders.len() < self.triangles.len()).then_some(0);
-        let used: std::collections::BTreeSet<u32> = self
+        let mut used = std::collections::BTreeSet::new();
+        // Neighbours mostly share their extruder, and the window asks in
+        // every frame: only look up where it changes.
+        let mut last = None;
+        for extruder in self
             .extruders
             .iter()
             .take(self.triangles.len())
             .copied()
             .chain(tail)
-            .collect();
+        {
+            if last.replace(extruder) != Some(extruder) {
+                used.insert(extruder);
+            }
+        }
         used.into_iter().collect()
     }
 
     /// Builds a mesh from unconnected triangles, merging vertices with
     /// identical coordinates and dropping degenerate triangles.
     pub fn from_triangle_soup(triangles: &[[[f32; 3]; 3]]) -> Self {
-        let mut index: HashMap<[u32; 3], u32> = HashMap::new();
+        // Closed surfaces have about half as many corners as triangles.
+        let mut index: HashMap<[u32; 3], u32, foldhash::fast::RandomState> =
+            HashMap::with_capacity_and_hasher(triangles.len() / 2, Default::default());
         let mut mesh = Mesh::default();
         for tri in triangles {
             let mut ids = [0u32; 3];
