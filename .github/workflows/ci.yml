@@ -72,6 +72,15 @@ jobs:
           done
           # Two filaments, for the tool change G-code of the profile.
           "$slicer" slice examples/steps.stl -c "$x1c" -c examples/two-filaments.toml -o gcode/steps-bambu-x1c-two-filaments.gcode
+          # Printer, material and process profiles together, the runs of
+          # PROFILES in crates/slicer-cli/tests/corpus.rs.
+          for run in generic-220+pla+standard-0.20 generic-220+petg+draft-0.28 bambu-x1c+pla+fine-0.12 bambu-x1c+petg+standard-0.20; do
+            IFS=+ read -r printer material process <<< "$run"
+            "$slicer" slice examples/gear_with_hub.stl -c "profiles/printers/$printer.toml" -c "profiles/materials/$material.toml" -c "profiles/processes/$process.toml" -o "gcode/gear_with_hub-$run.gcode"
+          done
+          # The project file a Bambu Lab printer takes, with one filament and with two.
+          "$slicer" slice examples/cube_20mm.stl -c "$x1c" -o gcode/cube_20mm-bambu-x1c.gcode.3mf
+          "$slicer" slice examples/steps.stl -c "$x1c" -c examples/two-filaments.toml -o gcode/steps-bambu-x1c-two-filaments.gcode.3mf
 
       # Time and peak memory per model, shown on the summary page of the run.
       - name: Benchmark
@@ -121,10 +130,18 @@ jobs:
       - name: Compare
         run: |
           sha256sum gcode/*/*.gcode
+          # Project files are compared unpacked, since zlib may pack the same
+          # content differently on another processor. For the same reason
+          # their pictures are left out; the test project_files_match_golden
+          # compares the pixels on every platform.
+          for package in gcode/*/*.gcode.3mf; do
+            unzip -q "$package" -d "${package%.gcode.3mf}-package"
+            rm "$package"
+          done
           for other in windows-latest macos-latest; do
-            if ! diff -rq gcode/gcode-ubuntu-latest "gcode/gcode-$other"; then
+            if ! diff -rq -x '*.png' gcode/gcode-ubuntu-latest "gcode/gcode-$other"; then
               echo "::error::G-code from $other differs from ubuntu-latest"
-              diff -r gcode/gcode-ubuntu-latest "gcode/gcode-$other" | head -n 40
+              diff -r -x '*.png' gcode/gcode-ubuntu-latest "gcode/gcode-$other" | head -n 40
               exit 1
             fi
           done
