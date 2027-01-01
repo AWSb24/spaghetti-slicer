@@ -74,11 +74,14 @@ const send = (method, params = {}, sessionId) =>
   });
 
 // In the page: every frame that draws, with its start, the time the app
-// took, and the vertices drawn; and the memory of the WebAssembly module.
+// took, and the vertices drawn; every task over 50 ms, in or outside a
+// frame; and the memory of the WebAssembly module.
 const PAGE = `(() => {
   localStorage.setItem("setup", "done=true");
   localStorage.setItem("language", "en");
-  const b = (self.bench = { frames: [], memory: null, draws: 0, vertices: 0 });
+  const b = (self.bench = { frames: [], tasks: [], memory: null, draws: 0, vertices: 0 });
+  new PerformanceObserver((list) => b.tasks.push(...list.getEntries().map((e) => e.duration)))
+    .observe({ type: "longtask" });
   const keep = (r) => ((b.memory = r.instance.exports.memory), r);
   for (const f of ["instantiate", "instantiateStreaming"]) {
     const original = WebAssembly[f];
@@ -192,7 +195,7 @@ const shot = async (step) => {
   const { data } = await send("Page.captureScreenshot", { format: "png" }, page);
   fs.writeFileSync(path.join(out, `${name}-${step}.png`), Buffer.from(data, "base64"));
 };
-const forget = () => js("bench.frames.length = 0");
+const forget = () => js("bench.frames.length = bench.tasks.length = 0");
 // Until nothing has been drawn for a second and a half.
 const idle = async () => {
   for (const end = Date.now() + 120000; Date.now() < end; await sleep(200)) {
@@ -208,7 +211,12 @@ const memory = async (step) => {
 };
 const longest = async (step) => {
   const times = (await js("bench.frames")).map((f) => f[1]);
-  report(`page blocked ${step}`, { longest_ms: Math.round(Math.max(...times)) });
+  const tasks = await js("bench.tasks");
+  report(`page blocked ${step}`, {
+    longest_frame_ms: Math.round(Math.max(...times)),
+    longest_task_ms: Math.round(Math.max(0, ...tasks)),
+    tasks_over_50_ms: tasks.length,
+  });
 };
 // Turns the view by dragging from an empty place for some seconds.
 const turn = async (step, x, y, ms = 5000) => {

@@ -1,8 +1,8 @@
 //! The browser build: starts the app on the page's canvas and replaces the
 //! file system with the browser's file picker, dropped files and
 //! downloads. The desktop build has the same functions in `native.rs`.
-//! The same module also runs in the slicing worker, which only calls
-//! [`slice_in_worker`].
+//! The same module also runs in the background worker, which only calls
+//! [`run_in_worker`].
 //!
 //! Browsers read files asynchronously, so picking or dropping a file does
 //! not open it at once: its bytes are kept here under its name, and
@@ -38,7 +38,7 @@ thread_local! {
 }
 
 /// Starts the app on the canvas with the id `slicer`. Does nothing in the
-/// slicing worker, which has no window.
+/// background worker, which has no window.
 pub fn start() {
     let Some(window) = web_sys::window() else {
         return;
@@ -73,10 +73,10 @@ pub fn start() {
     });
 }
 
-/// Entry point of the slicing worker: `worker.js` calls it with the
+/// Entry point of the background worker: `worker.js` calls it with the
 /// request the page posted (see `slicer_ui::worker`).
 #[wasm_bindgen]
-pub fn slice_in_worker(request: JsValue) {
+pub fn run_in_worker(request: JsValue) {
     slicer_ui::worker::serve(&request);
 }
 

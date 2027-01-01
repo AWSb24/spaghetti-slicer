@@ -23,7 +23,7 @@ use slicer_profiles::{
     orca_printer_name, orca_sequence_values,
 };
 
-use crate::plate::{Item, Model, Placement, Plate, Volume, VolumeKind};
+use crate::plate::{Item, Model, Placement, Plate, Volume, VolumeKind, load_model};
 use crate::settings::CommonSettings;
 
 pub use slicer_fdm::project::{
@@ -40,6 +40,48 @@ pub struct Project {
     /// What the project says about itself; empty for a project of Orca
     /// Slicer or Bambu Studio.
     pub info: ProjectInfo,
+}
+
+/// What a file opened in the window holds.
+#[derive(Debug, Clone)]
+pub enum Opened {
+    /// One model, for the plate shown.
+    Model(Model),
+    /// A project, which replaces the plates and the settings.
+    Project {
+        /// Its plates and settings.
+        project: Project,
+        /// Whether this program wrote it; `false` for a project of Orca
+        /// Slicer or Bambu Studio.
+        own: bool,
+        /// The printer preset such a foreign project was saved for (see
+        /// [`project_printer`]).
+        printer: Option<String>,
+    },
+}
+
+/// Reads a model or project file, told apart by what is in it. Returns the
+/// warnings of the reader along with it.
+pub fn open_file(name: &str, bytes: &[u8]) -> Result<(Opened, Diagnostics), Diagnostic> {
+    let own = is_project(bytes);
+    if !own && !is_orca_project(bytes) {
+        let (model, warnings) = load_model(name, bytes)?;
+        return Ok((Opened::Model(model), warnings));
+    }
+    let (project, warnings) = if own {
+        load_project(bytes)?
+    } else {
+        load_orca_project(bytes)?
+    };
+    let printer = if own { None } else { project_printer(bytes) };
+    Ok((
+        Opened::Project {
+            project,
+            own,
+            printer,
+        },
+        warnings,
+    ))
 }
 
 /// Whether `bytes` are a project of Orca Slicer or Bambu Studio, which
@@ -424,6 +466,11 @@ fn orca_plate(
                 scale: 1.0,
             },
         );
+        // The file places one mesh several times; a plate full of copies of
+        // a large model fits into memory only if they share it again.
+        if let Some(first) = (plate.items.iter()).find(|i| i.model.is_copy_of(&item.model)) {
+            item.model = Arc::clone(&first.model);
+        }
         if let Some(points) = profiles.get(&object.id) {
             item.layer_profile = slicer_fdm::project_layer_profile(
                 points,
@@ -579,7 +626,7 @@ pub fn with_project_extension(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
@@ -625,7 +672,7 @@ mod tests {
         Model::from_mesh(name, mesh).unwrap()
     }
 
-    fn sample() -> (Plate, ProjectSettings) {
+    pub(crate) fn sample() -> (Plate, ProjectSettings) {
         let mut cut = block("part (top).stl", [10.0, 20.0, 6.0]);
         cut.mesh.extruders = vec![0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 2];
         let cut = Arc::new(cut);
@@ -1003,6 +1050,42 @@ mod tests {
                 .any(|warning| warning.code == "project.print_sequence"),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn copies_in_an_orca_project_share_their_model() {
+        let mut package = ProjectPackage::default();
+        for (name, size) in [("cube", 10.1), ("slab", 30.0)] {
+            package.objects.push(ProjectObject {
+                name: name.into(),
+                mesh: block(name, [size, 10.0, 10.0]).mesh,
+            });
+        }
+        // Places that leave different rounding errors behind.
+        for (object, x) in [(0, 50.1), (0, 100.0 / 3.0), (1, 150.0), (0, 77.7)] {
+            package.items.push(ProjectItem {
+                object,
+                transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, 60.0, 0.0],
+            });
+        }
+        package.parts.push((
+            "Metadata/project_settings.config".into(),
+            r#"{ "layer_height": "0.16" }"#.into(),
+        ));
+        let bytes = slicer_formats::write_project(&package).unwrap();
+        let (project, _) = load_orca_project(&bytes).unwrap();
+        let items = &project.plates[0].items;
+        assert_eq!(items.len(), 4);
+        assert!(Arc::ptr_eq(&items[0].model, &items[1].model));
+        assert!(Arc::ptr_eq(&items[0].model, &items[3].model));
+        assert!(!Arc::ptr_eq(&items[0].model, &items[2].model));
+        assert!((items[1].placement.center[0] - 100.0 / 3.0).abs() < 1e-6);
+
+        // Painted differently, it is no copy.
+        let mut painted = (*items[0].model).clone();
+        assert!(painted.is_copy_of(&items[0].model));
+        painted.mesh.set_extruder(3, 1);
+        assert!(!painted.is_copy_of(&items[0].model));
     }
 
     #[test]

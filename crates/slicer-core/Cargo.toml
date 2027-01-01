@@ -12,5 +12,9 @@ workspace = true
 [dependencies]
 crc32fast = "1.5.5"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+# Merging the corners of large files hashes millions of points; several
+# times faster than the standard hasher, still seeded. Already built for
+# hashbrown.
+foldhash = "0.2.0"
 i_overlay = "9.1.0"
 serde = { version = "1.0.229", features = ["derive"] }

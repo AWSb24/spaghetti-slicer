@@ -40,12 +40,18 @@ toml = "1.2.1"
 # files in use between runs (in the browser: local storage). X11 and Wayland libraries are loaded at run time, so building on
 # Linux needs no system packages.
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "links", "persistence", "x11", "wayland"] }
+# Only for the symbols on buttons (✖, ⏷, 👁): without these fonts the desktop
+# shows boxes, and the browser draws every symbol itself and reads it back,
+# which can stop the page for 0.4 s.
+egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 # File dialogs: native on Windows and macOS, the desktop portal over D-Bus on
 # Linux (no GTK needed).
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 # Decodes the pictures of project files shown on the Home tab; already
 # built for slicer-formats.
 png = "0.18.1"
+# Vertex data as bytes for the GPU without copying; already built for egui.
+bytemuck = "1.25.2"
 # A clock that also works in the browser (the std one panics there); on the
 # desktop it is the std one.
 web-time = "1.1.0"

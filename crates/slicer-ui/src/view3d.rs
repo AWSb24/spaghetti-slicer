@@ -1109,13 +1109,9 @@ impl View3d {
         if self.models_sent != Some(scene.serial) {
             self.models_sent = Some(scene.serial);
             self.overlay_sent = None;
-            gpu.pending_models = Some(
-                scene
-                    .models
-                    .iter()
-                    .map(|(model, ..)| mesh_triangles(&model.mesh))
-                    .collect(),
-            );
+            let (distinct, shown) = distinct(&scene.models);
+            let triangles = distinct.iter().map(|model| mesh_triangles(&model.mesh));
+            gpu.pending_models = Some((triangles.collect(), shown));
             gpu.pending_volumes = Some(
                 scene
                     .volumes
@@ -1141,10 +1137,10 @@ impl View3d {
             // ponytail: all models again on every step of a stroke; upload
             // only the painted one if large plates make the brush lag.
             gpu.pending_overlays = Some(
-                scene
-                    .models
+                distinct(&scene.models)
+                    .0
                     .iter()
-                    .map(|(model, ..)| match shown {
+                    .map(|model| match shown {
                         Some((brush, colours)) => paint::overlay(&model.mesh, brush, colours)
                             .into_iter()
                             .map(|(colour, triangles)| (rgb(colour), triangles))
@@ -1159,6 +1155,25 @@ impl View3d {
 
 fn rgb(c: [u8; 3]) -> [f32; 3] {
     c.map(|v| f32::from(v) / 255.0)
+}
+
+/// The models of a scene without the copies that share one, and for every
+/// model of the scene its place among them.
+fn distinct<'a>(models: &[(&'a Model, Placement, bool, bool)]) -> (Vec<&'a Model>, Vec<usize>) {
+    let mut distinct: Vec<&Model> = Vec::new();
+    let places = models
+        .iter()
+        .map(|&(model, ..)| {
+            let known = distinct
+                .iter()
+                .position(|other| std::ptr::eq(*other, model));
+            known.unwrap_or_else(|| {
+                distinct.push(model);
+                distinct.len() - 1
+            })
+        })
+        .collect();
+    (distinct, places)
 }
 
 /// Everything a frame needs from the app, copied into the paint callback.
@@ -1186,13 +1201,16 @@ struct Gpu {
     error: Option<String>,
     plate: Option<Buffers>,
     grid: Option<Buffers>,
+    /// The models without copies.
     models: Vec<Buffers>,
+    /// For every model in plate order, its place in `models` and `overlays`.
+    shown: Vec<usize>,
     volumes: Vec<Buffers>,
-    /// Painted triangles over every model, with their colours.
+    /// Painted triangles over every entry of `models`, with their colours.
     overlays: Vec<Vec<(Buffers, [f32; 3])>>,
     paths: Option<Buffers>,
     pending_bed: Option<(Triangles, Lines)>,
-    pending_models: Option<Vec<Triangles>>,
+    pending_models: Option<(Vec<Triangles>, Vec<usize>)>,
     pending_volumes: Option<Vec<Triangles>>,
     pending_overlays: Option<Vec<Painted>>,
     pending_paths: Option<Strands>,
@@ -1355,15 +1373,6 @@ impl Program {
     }
 }
 
-/// Positions as bytes for a vertex buffer.
-fn f32_bytes(values: &[[f32; 3]]) -> Vec<u8> {
-    values
-        .as_flattened()
-        .iter()
-        .flat_map(|v| v.to_ne_bytes())
-        .collect()
-}
-
 impl Buffers {
     /// Uploads vertex attributes: (bytes, components, type, normalized).
     fn new(
@@ -1399,8 +1408,18 @@ impl Buffers {
         Self::new(
             gl,
             &[
-                (&f32_bytes(&triangles.positions), 3, glow::FLOAT, false),
-                (&f32_bytes(&triangles.normals), 3, glow::FLOAT, false),
+                (
+                    bytemuck::cast_slice(&triangles.positions),
+                    3,
+                    glow::FLOAT,
+                    false,
+                ),
+                (
+                    bytemuck::cast_slice(&triangles.normals),
+                    3,
+                    glow::FLOAT,
+                    false,
+                ),
             ],
             triangles.positions.len(),
         )
@@ -1410,7 +1429,12 @@ impl Buffers {
         Self::new(
             gl,
             &[
-                (&f32_bytes(&lines.positions), 3, glow::FLOAT, false),
+                (
+                    bytemuck::cast_slice(&lines.positions),
+                    3,
+                    glow::FLOAT,
+                    false,
+                ),
                 (lines.colors.as_flattened(), 4, glow::UNSIGNED_BYTE, true),
             ],
             lines.positions.len(),
@@ -1421,22 +1445,31 @@ impl Buffers {
         let buffers = Self::new(
             gl,
             &[
-                (&f32_bytes(&strands.positions), 3, glow::FLOAT, false),
-                (&f32_bytes(&strands.normals), 3, glow::FLOAT, false),
+                (
+                    bytemuck::cast_slice(&strands.positions),
+                    3,
+                    glow::FLOAT,
+                    false,
+                ),
+                (
+                    bytemuck::cast_slice(&strands.normals),
+                    3,
+                    glow::FLOAT,
+                    false,
+                ),
                 (strands.colors.as_flattened(), 4, glow::UNSIGNED_BYTE, true),
             ],
             strands.indices.len(),
         )?;
-        let bytes: Vec<u8> = strands
-            .indices
-            .iter()
-            .flat_map(|i| i.to_ne_bytes())
-            .collect();
         unsafe {
             let elements = gl.create_buffer()?;
             gl.bind_vertex_array(Some(buffers.vao));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(elements));
-            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
+            gl.buffer_data_u8_slice(
+                glow::ELEMENT_ARRAY_BUFFER,
+                bytemuck::cast_slice(&strands.indices),
+                glow::STATIC_DRAW,
+            );
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
             // Only the layer ends are needed from here on.
@@ -1530,13 +1563,14 @@ impl Gpu {
                 }
             };
             solid(self.plate.as_ref(), &identity, &frame.plate, 1.0);
-            for (buffers, (model, color)) in self.models.iter().zip(&frame.models) {
-                solid(Some(buffers), model, color, 1.0);
+            for (&place, (model, color)) in self.shown.iter().zip(&frame.models) {
+                solid(self.models.get(place), model, color, 1.0);
             }
             // The same triangles at the same depth, which LEQUAL lets through.
-            for (index, (overlays, (model, _))) in
-                self.overlays.iter().zip(&frame.models).enumerate()
-            {
+            for (index, (&place, (model, _))) in self.shown.iter().zip(&frame.models).enumerate() {
+                let Some(overlays) = self.overlays.get(place) else {
+                    continue;
+                };
                 let mark = frame.marks.get(index).copied().flatten();
                 for (buffers, color) in overlays {
                     let color = match mark {
@@ -1616,7 +1650,8 @@ impl Gpu {
                 self.overlays.push(buffers);
             }
         }
-        if let Some(models) = self.pending_models.take() {
+        if let Some((models, shown)) = self.pending_models.take() {
+            self.shown = shown;
             for old in self.models.drain(..) {
                 old.delete(gl);
             }
@@ -1670,7 +1705,26 @@ fn on_tower([x, y, width]: [f64; 3], shape: &[Vec<[f64; 2]>], point: [f32; 3]) -
 
 #[cfg(test)]
 mod tests {
-    use super::on_tower;
+    #![allow(clippy::unwrap_used)]
+
+    use super::{distinct, on_tower};
+    use slicer_core::Mesh;
+    use slicer_ui::plate::{Model, Placement};
+
+    #[test]
+    fn copies_of_a_model_are_sent_once() {
+        let cube = |size| Model::from_mesh("cube", Mesh::cuboid(size, 10.0, 10.0)).unwrap();
+        let (a, b) = (cube(10.0), cube(20.0));
+        let at = Placement {
+            center: [0.0, 0.0],
+            rotation_deg: 0.0,
+            scale: 1.0,
+        };
+        let scene = [&a, &b, &a, &a].map(|model| (model, at, false, true));
+        let (models, places) = distinct(&scene);
+        assert_eq!(models.len(), 2);
+        assert_eq!(places, [0, 1, 0, 0]);
+    }
 
     #[test]
     fn the_prime_tower_is_grabbed_by_its_square() {

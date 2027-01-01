@@ -6,7 +6,7 @@
 //! Messages show at the bottom right of the plate.
 
 use slicer_ui::i18n::{Language, language, set_language, tr};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
@@ -21,14 +21,13 @@ use slicer_profiles::Settings;
 use slicer_ui::camera::CameraView;
 use slicer_ui::filaments;
 use slicer_ui::job::{
-    CheckJob, SliceJob, SliceRequest, SliceResult, encode_output, format_duration, gcode_text,
-    object_usage_rows, with_output_extension,
+    CheckJob, LoadJob, OpenedFile, SliceJob, SliceRequest, SliceResult, encode_output,
+    format_duration, gcode_text, object_usage_rows, with_output_extension,
 };
 use slicer_ui::paint::stroke;
 use slicer_ui::plate::{
     Combine, Cut, HeightRange, Item, MODEL_EXTENSIONS, MeshTransform, Model, Placement, Plate,
-    SCALE_RANGE, VolumeKind, bed_center, check_placement, face_normal, load_model, load_volume,
-    placed_mesh,
+    SCALE_RANGE, VolumeKind, bed_center, check_placement, face_normal, load_volume, placed_mesh,
 };
 use slicer_ui::plates::{self, Plates};
 use slicer_ui::profiles::{
@@ -36,8 +35,8 @@ use slicer_ui::profiles::{
     profile_name, replace_profiles, standard_process,
 };
 use slicer_ui::project::{
-    ProjectInfo, ProjectSettings, is_orca_project, is_project, load_orca_project, load_project,
-    project_file_name, project_printer, save_project, with_project_extension,
+    Opened, Project, ProjectInfo, ProjectSettings, project_file_name, save_project,
+    with_project_extension,
 };
 use slicer_ui::scene::{mesh_matrix, segment_owner};
 use slicer_ui::settings::{CommonSettings, SettingsFile, load_settings};
@@ -317,6 +316,10 @@ pub struct App {
     /// The check of the plate before slicing, for its repair warnings and
     /// for errors that would stop the slice.
     check: Option<PlateCheck>,
+    /// Models and projects still to be opened, see [`App::poll_load`].
+    to_open: VecDeque<PathBuf>,
+    /// The file being read in the background.
+    loading: Option<(PathBuf, LoadJob)>,
     /// The plates still to slice after the running job, for "Slice all
     /// plates".
     queue: Vec<usize>,
@@ -444,6 +447,8 @@ impl App {
             job: None,
             job_request: None,
             check: None,
+            to_open: VecDeque::new(),
+            loading: None,
             queue: Vec::new(),
             sliced: None,
             project_path: None,
@@ -617,9 +622,7 @@ impl App {
             let settings: Vec<PathBuf> = settings.into_iter().cloned().collect();
             self.add_settings_files(&settings);
         }
-        for path in models {
-            self.open_model(path);
-        }
+        self.to_open.extend(models.into_iter().cloned());
     }
 
     /// Converts Orca Slicer profiles (JSON) into one settings file, keeps it
@@ -650,58 +653,80 @@ impl App {
         self.add_settings_files(&[path]);
     }
 
-    /// Opens a model, or a project file in place of the plate and the
-    /// settings.
-    fn open_model(&mut self, path: &Path) {
+    /// Opens the files of `to_open` one after the other, in the order they
+    /// were picked, since a project replaces what was opened before it.
+    /// They are read in the background, so that a large one does not freeze
+    /// the window; a model goes onto the plate shown when it is ready.
+    fn poll_load(&mut self, ctx: &egui::Context) {
+        // Not under the pointer while it drags, paints or cuts.
+        if ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
+        if let Some((path, job)) = &self.loading {
+            let Some(opened) = job.try_result() else {
+                return;
+            };
+            let path = path.clone();
+            self.loading = None;
+            self.show_opened(&path, opened);
+            ctx.request_repaint();
+        }
+        while self.loading.is_none()
+            && let Some(path) = self.to_open.pop_front()
+        {
+            match platform::read(&path) {
+                Ok(bytes) => {
+                    let notify = ctx.clone();
+                    let job =
+                        LoadJob::start(file_name(&path), bytes, move || notify.request_repaint());
+                    self.loading = Some((path, job));
+                }
+                Err(e) => self.note(Level::Error, format!("{}: {e}", path.display())),
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Puts a model that was read onto the plate or a project in place of
+    /// the plates, or says why the file could not be read.
+    fn show_opened(&mut self, path: &Path, opened: OpenedFile) {
         let name = file_name(path);
-        let bytes = match platform::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) => return self.note(Level::Error, format!("{}: {e}", path.display())),
+        let (opened, warnings) = match opened {
+            Ok(opened) => opened,
+            Err(error) => return self.note(Level::Error, format!("{name}: {}", error.message)),
         };
-        if is_project(&bytes) {
-            self.open_project(path, &name, &bytes, true);
-            return;
-        }
-        if is_orca_project(&bytes) {
-            self.open_project(path, &name, &bytes, false);
-            return;
-        }
-        let loaded = load_model(&name, &bytes).map_err(|e| format!("{name}: {}", e.message));
-        match loaded {
-            Ok((model, warnings)) => {
+        match opened {
+            Opened::Model(model) => {
                 self.note(
                     Level::Info,
                     format!("Opened {name} ({} triangles)", model.mesh.triangles.len()),
                 );
-                self.notes
-                    .extend(warnings.as_slice().iter().map(Note::from));
                 let settings = self.current.as_ref().unwrap_or(&self.base);
                 self.plate.add(model, settings);
                 self.sliced = None;
                 self.job = None;
                 self.tab = Tab::Plate;
             }
-            Err(text) => self.note(Level::Error, text),
+            Opened::Project {
+                project,
+                own,
+                printer,
+            } => {
+                self.project_printer = printer;
+                self.show_project(path, &name, project, own);
+            }
         }
+        self.notes
+            .extend(warnings.as_slice().iter().map(Note::from));
     }
 
     /// Replaces the plate and the settings with those of a project file.
     /// If its settings files cannot be used, the settings stay as they are.
     /// `own` is false for a project of Orca Slicer or Bambu Studio, whose
     /// file is not overwritten by Ctrl+S.
-    fn open_project(&mut self, path: &Path, name: &str, bytes: &[u8], own: bool) {
-        let loaded = if own {
-            load_project(bytes)
-        } else {
-            load_orca_project(bytes)
-        };
-        let (project, warnings) = match loaded {
-            Ok(loaded) => loaded,
-            Err(error) => return self.note(Level::Error, format!("{name}: {}", error.message)),
-        };
+    fn show_project(&mut self, path: &Path, name: &str, project: Project, own: bool) {
         remember(&mut self.recent, path);
         self.recent_entries.remove(path);
-        self.project_printer = (!own).then(|| project_printer(bytes)).flatten();
         let settings = project.settings;
         self.info = project.info;
         self.use_settings_files(settings.files.clone());
@@ -736,8 +761,6 @@ impl App {
             )
         };
         self.note(Level::Info, note);
-        self.notes
-            .extend(warnings.as_slice().iter().map(Note::from));
     }
 
     /// The project settings as the window keeps them.
@@ -841,6 +864,8 @@ impl App {
         self.sliced = None;
         self.job = None;
         self.queue.clear();
+        self.to_open.clear();
+        self.loading = None;
         self.check = None;
         self.cut = None;
         self.face_mode = false;
@@ -986,18 +1011,22 @@ impl App {
             .as_ref()
             .is_some_and(|check| !check.started && now - check.since >= CHECK_DELAY);
         if due {
-            let request = self.plate.own_settings(&settings).map(|own| SliceRequest {
-                objects: self.plate.meshes(),
-                settings,
-                own,
-                keep_text: false,
-            });
+            let own = self.plate.own_settings(&settings);
             let Some(check) = &mut self.check else {
                 return;
             };
             check.started = true;
-            match request {
-                Ok(request) => {
+            match own {
+                // Placing large models for a check that never runs would
+                // only hold up the page.
+                Ok(_) if !CheckJob::AVAILABLE => {}
+                Ok(own) => {
+                    let request = SliceRequest {
+                        objects: self.plate.meshes(),
+                        settings,
+                        own,
+                        keep_text: false,
+                    };
                     let ctx = ctx.clone();
                     check.job = CheckJob::start(request, move || ctx.request_repaint());
                 }
@@ -1035,8 +1064,17 @@ impl App {
         Some(self.plate.apply(settings))
     }
 
+    /// The name of the file being opened, if any.
+    fn opening(&self) -> Option<String> {
+        self.loading.as_ref().map(|(path, _)| file_name(path))
+    }
+
     /// Why slicing is not possible now, if it is not.
     fn slice_blocker(&self) -> Option<String> {
+        // What it holds would end the slice when it arrives.
+        if let Some(name) = self.opening() {
+            return Some(format!("{} {name}…", tr("Opening")));
+        }
         let settings = match &self.current {
             Ok(settings) => settings,
             Err(error) if !self.plate.items.is_empty() => return Some(error.message.clone()),
@@ -1092,6 +1130,15 @@ impl App {
     /// Shows the next plate of the queue that needs slicing and starts it;
     /// plates that cannot be sliced are named and passed over.
     fn slice_next(&mut self, ctx: &egui::Context) {
+        // A file being opened ends the slices when it arrives, and belongs
+        // on the plate shown now.
+        if self.opening().is_some() {
+            if !self.queue.is_empty() {
+                self.queue.clear();
+                self.note(Level::Info, tr("Slicing cancelled"));
+            }
+            return;
+        }
         while let Some(index) = self.queue.pop() {
             self.show_plate(index);
             if self.slice_is_current() {
@@ -1850,7 +1897,7 @@ impl App {
                     .corner_radius(4)
                     .inner_margin(8)
                     .show(ui, |ui| {
-                        let title = if open { "G-code  ▾" } else { "G-code  ▸" };
+                        let title = if open { "G-code  ⏷" } else { "G-code  ⏵" };
                         if ui
                             .add(
                                 egui::Label::new(RichText::new(title).strong())
@@ -1923,9 +1970,8 @@ impl App {
     }
 
     fn pick_models(&mut self, ctx: &egui::Context) {
-        for path in platform::pick_files(ctx, "Models", &MODEL_EXTENSIONS, true) {
-            self.open_model(&path);
-        }
+        let paths = platform::pick_files(ctx, "Models", &MODEL_EXTENSIONS, true);
+        self.to_open.extend(paths);
     }
 
     fn pick_settings_files(&mut self, ctx: &egui::Context) {
@@ -2145,7 +2191,7 @@ impl App {
                             action = Some(TreeAction::AddVolume(index, kind));
                         }
                         if ui
-                            .small_button("▭")
+                            .small_button("⬜")
                             .on_hover_text(tr("Add a box"))
                             .clicked()
                         {
@@ -3232,7 +3278,7 @@ impl App {
         if self.notes.iter().any(|note| note.level == Level::Info) {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        if self.notes.is_empty() {
+        if self.notes.is_empty() && self.loading.is_none() {
             return;
         }
         let mut dismiss = None;
@@ -3269,7 +3315,7 @@ impl App {
                                     .wrap(),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                                    if ui.small_button("✕").clicked() {
+                                    if ui.small_button("✖").clicked() {
                                         dismiss = Some(index);
                                     }
                                 });
@@ -3284,6 +3330,20 @@ impl App {
                 }
                 if self.notes.len() > 1 && ui.small_button(tr("Clear all")).clicked() {
                     clear = true;
+                }
+                if let Some(name) = self.opening() {
+                    let text = format!("{} {name}…", tr("Opening"));
+                    egui::Frame::new()
+                        .fill(theme::POPUP)
+                        .corner_radius(3)
+                        .inner_margin(egui::Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(354.0);
+                            // No spinner: it would redraw the whole plate
+                            // all the time.
+                            let text = RichText::new(text).small().color(theme::TEXT);
+                            ui.add(egui::Label::new(text).truncate());
+                        });
                 }
             });
         if let Some(index) = dismiss {
@@ -3726,7 +3786,7 @@ impl App {
                             size[1] * s,
                             size[2] * s,
                             tr("Volume"),
-                            item.model.mesh.volume() * s * s * s,
+                            item.model.volume * s * s * s,
                             tr("Triangles"),
                             item.model.mesh.triangles.len()
                         );
@@ -4844,6 +4904,7 @@ impl eframe::App for App {
             self.wizard = None;
             self.finish_setup(end);
         }
+        self.poll_load(&ctx);
         // A change is one step once the mouse is let go, and a text once it
         // is left.
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
@@ -4858,6 +4919,7 @@ mod tests {
 
     use super::*;
     use slicer_ui::plate::Model;
+    use slicer_ui::project::{is_project, load_project};
 
     #[test]
     fn toggle_mode_switches_modes_and_puts_tools_away() {
@@ -4877,6 +4939,133 @@ mod tests {
         assert!(app.measure.is_none());
         app.toggle_mode(Mode::Rotate);
         assert_eq!(app.mode, Mode::All);
+    }
+
+    /// A symbol the built-in fonts lack shows as a box on the desktop; the
+    /// browser draws it itself, which can stop the page for 0.4 s.
+    #[test]
+    fn the_fonts_have_every_symbol_in_the_source() {
+        fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        sources(&folder, &mut files);
+        assert!(files.len() > 20);
+
+        let ctx = egui::Context::default();
+        // The fonts are loaded in the first frame.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        let font = FontId::proportional(12.0);
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let code = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"));
+            for symbol in code.flat_map(str::chars).filter(|c| !c.is_ascii()) {
+                let known = ctx.fonts_mut(|fonts| fonts.has_glyph(&font, symbol));
+                assert!(known, "{symbol:?} in {}", path.display());
+            }
+        }
+    }
+
+    /// Files for the tests below, in a folder of their own.
+    fn files(test: &str, files: &[(&str, Vec<u8>)]) -> (PathBuf, Vec<PathBuf>) {
+        let folder = std::env::temp_dir().join(format!("spaghetti-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let paths = files.iter().map(|(name, bytes)| {
+            let path = folder.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        });
+        let paths = paths.collect();
+        (folder, paths)
+    }
+
+    fn cube_stl(size: f64) -> Vec<u8> {
+        slicer_formats::write_stl_binary(&Mesh::cuboid(size, size, size))
+    }
+
+    #[test]
+    fn files_open_in_the_background_in_their_order() {
+        let (folder, paths) = files(
+            "open",
+            &[
+                ("large.stl", cube_stl(20.0)),
+                ("broken.stl", b"no model".to_vec()),
+                ("small.stl", cube_stl(5.0)),
+            ],
+        );
+        let mut app = App::new(&paths, None);
+        let ctx = egui::Context::default();
+        app.poll_load(&ctx);
+        assert_eq!(app.opening().as_deref(), Some("large.stl"));
+        assert!(app.slice_blocker().unwrap().contains("large.stl"));
+
+        let started = std::time::Instant::now();
+        while app.opening().is_some() && started.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll_load(&ctx);
+        }
+        let names: Vec<&str> = (app.plate.items.iter())
+            .map(|item| item.model.name.as_str())
+            .collect();
+        assert_eq!(names, ["large.stl", "small.stl"]);
+        let errors: Vec<&Note> = (app.notes.iter())
+            .filter(|note| note.level == Level::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{:?}", app.notes);
+        assert!(errors[0].text.starts_with("broken.stl: "));
+        assert!(app.slice_blocker().is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn slicing_all_plates_waits_for_a_file_being_opened() {
+        let (folder, paths) = files("plates", &[("a.stl", cube_stl(20.0))]);
+        let mut app = App::new(&[], None);
+        let ctx = egui::Context::default();
+        let cube = || Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 2.0)).unwrap();
+        app.plate.add(cube(), &app.base);
+        app.change_plates(|plates, plate, sliced| {
+            let index = plates.push();
+            plates.switch(index, plate, sliced);
+        });
+        app.plate.add(cube(), &app.base);
+        app.show_plate(0);
+
+        app.open_paths(&paths);
+        app.poll_load(&ctx);
+        assert!(app.opening().is_some());
+        app.slice_all(&ctx);
+        assert!(app.job.is_none() && app.queue.is_empty());
+        assert_eq!(app.plates.current(), 0);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_new_project_drops_files_still_being_opened() {
+        let (folder, paths) = files(
+            "drop",
+            &[("a.stl", cube_stl(20.0)), ("b.stl", cube_stl(5.0))],
+        );
+        let mut app = App::new(&paths, None);
+        let ctx = egui::Context::default();
+        app.poll_load(&ctx);
+        app.new_project();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        app.poll_load(&ctx);
+        assert!(app.opening().is_none());
+        assert!(app.plate.items.is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
