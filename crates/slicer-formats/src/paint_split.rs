@@ -2,6 +2,40 @@
 
 use std::collections::HashMap;
 
+/// Whose paint codes: they differ in the states from 17 on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Codes {
+    /// Orca Slicer and Bambu Studio (`paint_color` and the like).
+    Orca,
+    /// PrusaSlicer (`mmu_segmentation` and the like), which since version
+    /// 2.9.6 writes the states 17 to 255 in eight bits of their own.
+    Prusa,
+}
+
+/// The state of a triangle that is not split, whose first four bits are
+/// `node`; `next` gives the following ones. None if they are missing or the
+/// state is none the slicer has.
+// The long states of PrusaSlicer are taken from it (AGPL-3.0),
+// src/libslic3r/TriangleSelector.cpp, `decode_leaf_state`, version 2.9.8,
+// commit 9d6d12461f0ac466fa3f923a266a6ba818ef464a.
+pub(crate) fn leaf_state(
+    node: u32,
+    codes: Codes,
+    mut next: impl FnMut() -> Option<u32>,
+) -> Option<u32> {
+    if node >> 2 != 3 {
+        return Some(node >> 2);
+    }
+    let state = match (next()?, codes) {
+        (0b1110, Codes::Prusa) => {
+            let low = next()?;
+            17 + (low | next()? << 4)
+        }
+        (more, _) => 3 + more,
+    };
+    (state <= 255).then_some(state)
+}
+
 /// Midpoint cache: key is the edge's vertex indices, smaller first.
 pub(crate) type Midpoints = HashMap<(u32, u32), u32>;
 
@@ -31,6 +65,7 @@ pub(crate) fn midpoint(
 /// The leaves of the paint code of a triangle: corners and state. None for a code that cannot be read.
 pub(crate) fn split(
     code: &str,
+    codes: Codes,
     corners: [u32; 3],
     vertices: &mut Vec<[f64; 3]>,
     midpoints: &mut Midpoints,
@@ -42,14 +77,16 @@ pub(crate) fn split(
     let mut pos = 0usize;
     let mut out = Vec::new();
     node(
-        &nibbles, &mut pos, corners, 0, vertices, midpoints, &mut out,
+        &nibbles, codes, &mut pos, corners, 0, vertices, midpoints, &mut out,
     )?;
     Some(out)
 }
 
 /// Reads one node (and its subtrees) from `nibbles` at `pos`, appending leaves to `out`.
+#[allow(clippy::too_many_arguments)]
 fn node(
     nibbles: &[u8],
+    codes: Codes,
     pos: &mut usize,
     c: [u32; 3],
     depth: u32,
@@ -65,14 +102,11 @@ fn node(
     let sides = n & 3;
     let special = n >> 2;
     if sides == 0 {
-        let state = if special == 3 {
-            3 + *nibbles.get(*pos)? as u32
-        } else {
-            special as u32
-        };
-        if special == 3 {
+        let state = leaf_state(u32::from(n), codes, || {
+            let next = *nibbles.get(*pos)?;
             *pos += 1;
-        }
+            Some(u32::from(next))
+        })?;
         out.push((c, state));
         return Some(());
     }
@@ -99,7 +133,16 @@ fn node(
         }
     };
     for child in children.into_iter().rev() {
-        node(nibbles, pos, child, depth + 1, vertices, midpoints, out)?;
+        node(
+            nibbles,
+            codes,
+            pos,
+            child,
+            depth + 1,
+            vertices,
+            midpoints,
+            out,
+        )?;
     }
     Some(())
 }
@@ -151,18 +194,18 @@ mod tests {
     #[test]
     fn single_leaves() {
         let (mut v, mut m) = tri();
-        let r = split("4", [0, 1, 2], &mut v, &mut m).unwrap();
+        let r = split("4", Codes::Orca, [0, 1, 2], &mut v, &mut m).unwrap();
         assert_eq!(r, vec![([0, 1, 2], 1)]);
-        let r = split("8", [0, 1, 2], &mut v, &mut m).unwrap();
+        let r = split("8", Codes::Orca, [0, 1, 2], &mut v, &mut m).unwrap();
         assert_eq!(r, vec![([0, 1, 2], 2)]);
-        let r = split("0C", [0, 1, 2], &mut v, &mut m).unwrap();
+        let r = split("0C", Codes::Orca, [0, 1, 2], &mut v, &mut m).unwrap();
         assert_eq!(r, vec![([0, 1, 2], 3)]);
     }
 
     #[test]
     fn one_split_side() {
         let (mut v, mut m) = tri();
-        let r = split("841", [0, 1, 2], &mut v, &mut m).unwrap();
+        let r = split("841", Codes::Orca, [0, 1, 2], &mut v, &mut m).unwrap();
         assert_eq!(r.len(), 2);
         assert_eq!(v.len(), 4);
         let mid = 3;
@@ -171,9 +214,29 @@ mod tests {
     }
 
     #[test]
+    fn long_states_of_prusaslicer() {
+        // Split on three sides; the third part read has state 18.
+        let code = "401EC443";
+        let (mut v, mut m) = tri();
+        let r = split(code, Codes::Prusa, [0, 1, 2], &mut v, &mut m).unwrap();
+        let states: Vec<u32> = r.iter().map(|leaf| leaf.1).collect();
+        assert_eq!(states, [1, 1, 18, 1]);
+        // To Orca Slicer the same bits are state 17 and then a part split
+        // on one side, so the codes must not be mixed up.
+        let (mut v, mut m) = tri();
+        let r = split(code, Codes::Orca, [0, 1, 2], &mut v, &mut m).unwrap();
+        let states: Vec<u32> = r.iter().map(|leaf| leaf.1).collect();
+        assert_eq!(states, [1, 1, 17, 0, 1]);
+        // There E is state 17 by itself.
+        let r = split("4EC443", Codes::Orca, [0, 1, 2], &mut v, &mut m).unwrap();
+        let states: Vec<u32> = r.iter().map(|leaf| leaf.1).collect();
+        assert_eq!(states, [1, 1, 17, 1]);
+    }
+
+    #[test]
     fn truncated_is_none() {
         let (mut v, mut m) = tri();
-        assert!(split("3", [0, 1, 2], &mut v, &mut m).is_none());
+        assert!(split("3", Codes::Orca, [0, 1, 2], &mut v, &mut m).is_none());
     }
 
     #[test]
