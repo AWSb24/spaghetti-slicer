@@ -1,11 +1,107 @@
-# Browser memory benchmark (F8)
+# Browser benchmark: 3D view and memory (F8)
+
+How smoothly the browser app turns its 3D view, how long it blocks the page
+and how much memory it takes, measured on 1 January 2027 with
+[tools/web-benchmark.mjs](../tools/web-benchmark.mjs).
+
+**In short**
+
+- Memory is no problem for these models: with a 41 MB STL (815,000 triangles)
+  the page's process, slicing worker included, peaks at about 600 MB. The
+  memory of the WebAssembly module stays at 267 MB, of at most 4 GB.
+- The app's own work per frame while the view turns is 7 to 13 ms (median),
+  which leaves room for 60 frames per second (16.7 ms). With the 41 MB model
+  one frame in twenty takes longer than about 30 ms.
+- **How smooth this is on a graphics card is still not measured.** The machine
+  has none; the frame rates below are software rendering, a worst case.
+- The page freezes for 0.8 s when the 41 MB model is opened, and for at least
+  1.2 s around its slice.
+
+## Results
+
+| | 3DBenchy | 3DBenchy, 17 parts | Tiny Penguin Keychain |
+|---|---|---|---|
+| STL file | 11 MB | 17 MB | 41 MB |
+| Triangles | 225,706 | 330,630 | 814,878 |
+| **Opening** | | | |
+| Model visible after | 0.37 s | 0.45 s | 0.89 s |
+| Longest frame (page frozen) | 0.31 s | 0.39 s | 0.79 s |
+| **Turning the model** | | | |
+| App's work per frame, median / 95 % | 9 / 13 ms | 10 / 16 ms | 13 / 32 ms |
+| Vertices drawn per frame | 0.70 million | 1.02 million | 2.47 million |
+| Frames per second, software rendering | 8.5 | 6.8 | 3.9 |
+| **Slicing** | | | |
+| Time in the worker | 7.7 s | 11.1 s | 13.3 s |
+| Longest frame (page frozen at least) | 0.30 s | 0.42 s | 1.15 s |
+| **Turning the sliced preview** | | | |
+| App's work per frame, median / 95 % | 8 / 10 ms | 9 / 11 ms | 8 / 11 ms |
+| Vertices drawn per frame | 1.87 million | 1.99 million | 2.56 million |
+| Frames per second, software rendering | 4.3 | 4.0 | 3.5 |
+| **Exporting `.gcode.3mf`** | | | |
+| Longest frame | 31 ms | 26 ms | 16 ms |
+| **Memory** | | | |
+| WebAssembly memory of the page, model open | 81 MB | 97 MB | 267 MB |
+| WebAssembly memory of the page, sliced | 117 MB | 121 MB | 267 MB |
+| WebAssembly memory of the worker, peak | 56 MB | 105 MB | 186 MB |
+| Process of page and worker, peak | 303 MB | 367 MB | 602 MB |
+
+Without a model the page's process takes about 170 MB (7 MB of it
+WebAssembly memory) and the empty plate turns at 20 frames per second.
+
+For comparison, the command line program on the same machine, one run each:
+2.1, 3.1 and 4.9 s and 83, 131 and 240 MB for slicing the three files, reading
+and writing included. It uses all cores; the browser's worker has one thread.
+
+## How it was measured
+
+- Chrome for Testing 161.0.8219.4 without a window, 1600 x 900, in a Linux
+  container on an Intel Core i3-10100T, drawing with SwiftShader (WebGL on the
+  processor). The app is the build of the CI for pull request #49.
+- Default settings, no printer chosen. The view was turned by dragging for 5 s.
+- Values are medians of three runs. The machine was shared and busy, so only
+  runs count in which the empty plate reached 19 frames per second. Four of 13
+  runs did not: there the frame rates were up to 43 % lower and the longest
+  frames up to 2.4 times as long, while memory was the same within 15 MB. In
+  one of them the script failed to open the export menu; it now waits for the
+  app after every click.
+
+What the numbers do not say:
+
+- *App's work per frame* is the time of the app's code including its WebGL
+  calls, not the time the graphics card needs.
+- *Longest frame* leaves out work between frames. Unpacking the slice result
+  is such work, so the freeze around slicing is longer than the value.
+- *Exporting* is that short because the G-code view was open: the text had
+  already been written, as part of the freeze after the slice.
+- WebAssembly memory never shrinks, so after the first large model the page
+  keeps its size. Opening many models one after another was not measured.
+- Only Chrome was measured, no Firefox or Safari and no phone or tablet.
+
+## Measure on your own machine
+
+Needs Node 22 or later and Chrome. Get the built app from the artifact
+`web-app` of a CI run, or build it (see below), then:
+
+```sh
+node tools/web-benchmark.mjs /usr/bin/google-chrome target/web /tmp/bench corpus/3dbenchy/3dbenchy.stl
+```
+
+It prints the values, and writes them with screenshots to `/tmp/bench`. Check
+the line `renderer`: it must name your graphics card. If it says SwiftShader,
+the frame rates are software rendering again. Flags for Chrome go at the end;
+in a container without graphics card the runs above needed
+`--use-angle=swiftshader --enable-unsafe-swiftshader --no-sandbox --disable-dev-shm-usage`
+(`--no-sandbox` only because the script opens nothing but this app).
+
+## By hand: memory before and after the preview without text
 
 Acceptance of UI-G08 asks for a large model that slices in the browser
-without exceeding the tab's memory budget. It needs a browser, so it is done by
-hand. On the desktop the text is about 1 % of the peak (see
-`docs/ui-engine-interface.md`, U8); this checks whether the browser agrees.
+without exceeding the tab's memory budget; the results above show that. What
+the preview without text (PR #29) saved in the browser has not been measured.
+On the desktop the text is about 1 % of the peak (see
+`docs/ui-engine-interface.md`, U8). The steps below compare the two versions.
 
-## With Docker (no Rust needed on the machine)
+### With Docker (no Rust needed on the machine)
 
 `Dockerfile.web` builds the server with the browser app (untested here: there
 is no Docker on the machine this was written on, so the first build may need a
@@ -31,7 +127,7 @@ With Compose (ports 18457 and 18458 instead of 8080): `docker compose up -d
 
 Open the address and continue with "Run and measure" step 1.
 
-## Build the two versions without Docker
+### Build the two versions without Docker
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -41,7 +137,7 @@ git checkout main                              && bash tools/build-web.sh && cp 
 git checkout feature/stream-with-thumbnails    && bash tools/build-web.sh && cp -r target/web /tmp/web-after
 ```
 
-## Run and measure
+### Run and measure
 
 For each of the two directories:
 
@@ -59,7 +155,7 @@ SPAGHETTI_LISTEN=127.0.0.1:8080 SPAGHETTI_WEB_DIR=/tmp/web-before cargo run --re
 4. In `after`, also click "Export .gcode.3mf…" and the plain G-code export and
    note the peak during the save.
 
-## What to report
+### What to report
 
 A table of page and worker peaks (MB), before and after, per model, and
 whether the UI stayed responsive (progress bar moving, cancel working). On the
