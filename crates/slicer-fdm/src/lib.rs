@@ -243,7 +243,8 @@ pub struct Path {
     /// Whether the path returns to its first point after the last one.
     pub closed: bool,
     /// Whether the move from the end of the previous path to the start of
-    /// this one stays over the part, so that it needs no retraction.
+    /// this one stays over the part and off the top surface already printed
+    /// on the layer, so that it needs no retraction.
     pub travel_inside: bool,
     /// Extruder that prints the path, counted from 0.
     pub extruder: u32,
@@ -2300,16 +2301,18 @@ fn generate_together(
         } else {
             Vec::new()
         };
+        let over = travels_over_tops(&layers[index], &flags, &routes, settings);
         progress.advance();
-        (flags, routes)
+        (flags, routes, over)
     });
-    for (layer, (flags, routes)) in layers.iter_mut().zip(inside) {
+    for (layer, (flags, routes, over)) in layers.iter_mut().zip(inside) {
         for (index, (path, flag)) in layer.paths.iter_mut().zip(flags).enumerate() {
             path.travel_inside = flag;
             if let Some(Some((route, inside))) = routes.get(index) {
                 path.travel.clone_from(route);
                 path.travel_inside = *inside;
             }
+            path.travel_inside &= !over[index];
         }
     }
     // The writer extrudes the wider lines of the first layer by their width.
@@ -3656,6 +3659,107 @@ fn travels_inside(layer: &Layer, slice: &Shapes, support: Option<&Shapes>) -> Ve
         });
     }
     flags
+}
+
+/// Which paths of `layer` are reached by a travel without retraction that
+/// passes over top surface printed before it on the same layer, where the
+/// nozzle would leave a visible string or scratch: those need a retraction
+/// after all. `flags` and `routes` are what [`travels_inside`] and
+/// [`combed`] found. Up to a line width does not count, since the nozzle
+/// starts on the line it has just printed.
+fn travels_over_tops(
+    layer: &Layer,
+    flags: &[bool],
+    routes: &[Option<(Vec<Point>, bool)>],
+    settings: &Settings,
+) -> Vec<bool> {
+    let mut over = vec![false; layer.paths.len()];
+    // The lines of top surface printed so far, with their widths.
+    let mut tops: Vec<(Point, Point, f64)> = Vec::new();
+    for (index, path) in layer.paths.iter().enumerate() {
+        let route = routes.get(index).and_then(Option::as_ref);
+        let inside = route.map_or(flags[index], |(_, inside)| *inside);
+        let from = index
+            .checked_sub(1)
+            .and_then(|previous| path_end(&layer.paths[previous]));
+        if let (true, false, Some(&from), Some(&to)) =
+            (inside, tops.is_empty(), from, path.points.first())
+        {
+            let corners = route.map_or(&[][..], |(corners, _)| corners);
+            let mut last = from;
+            let mut length = 0.0;
+            for &corner in corners.iter().chain(std::iter::once(&to)) {
+                length += tops
+                    .iter()
+                    .map(|&line| length_over(line, last, corner))
+                    .sum::<f64>();
+                last = corner;
+            }
+            over[index] = length > settings.line_width;
+        }
+        if path.kind == PathKind::TopSurface {
+            let width = path.width.unwrap_or(settings.line_width);
+            let closing = path
+                .closed
+                .then(|| Some((*path.points.last()?, *path.points.first()?)))
+                .flatten();
+            tops.extend(
+                path.points
+                    .windows(2)
+                    .map(|pair| (pair[0], pair[1]))
+                    .chain(closing)
+                    .map(|(a, b)| (a, b, width)),
+            );
+        }
+    }
+    over
+}
+
+/// Length of the part of the straight way from `a` to `b` that lies over
+/// the printed `line` (its ends and its width).
+fn length_over(line: (Point, Point, f64), a: Point, b: Point) -> f64 {
+    let (p, q, width) = line;
+    let half = width / 2.0;
+    if (0..2)
+        .any(|i| a[i].max(b[i]) < p[i].min(q[i]) - half || a[i].min(b[i]) > p[i].max(q[i]) + half)
+    {
+        return 0.0;
+    }
+    let length = distance(p, q);
+    if length <= 0.0 {
+        return 0.0;
+    }
+    let along = [(q[0] - p[0]) / length, (q[1] - p[1]) / length];
+    let start = [a[0] - p[0], a[1] - p[1]];
+    let way = [b[0] - a[0], b[1] - a[1]];
+    // The share of the way, from 0 to 1, that lies between the ends of the
+    // line and between its sides.
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    for (at, step, low, high) in [
+        (
+            start[0] * along[0] + start[1] * along[1],
+            way[0] * along[0] + way[1] * along[1],
+            0.0,
+            length,
+        ),
+        (
+            start[1] * along[0] - start[0] * along[1],
+            way[1] * along[0] - way[0] * along[1],
+            -half,
+            half,
+        ),
+    ] {
+        if step == 0.0 {
+            if at < low || at > high {
+                return 0.0;
+            }
+            continue;
+        }
+        let (one, other) = ((low - at) / step, (high - at) / step);
+        enter = enter.max(one.min(other));
+        leave = leave.min(one.max(other));
+    }
+    (leave - enter).max(0.0) * distance(a, b)
 }
 
 /// Where supports go on every layer, and which part of that is filled
@@ -9374,6 +9478,78 @@ mod tests {
                 .filter(|w| distance(w[0].points[0], w[1].points[0]) > 20.0)
                 .all(|w| !w[1].travel_inside)
         );
+    }
+
+    #[test]
+    fn length_over_a_line_is_what_lies_within_its_width() {
+        let line = ([0.0, 0.0], [10.0, 0.0], 0.4);
+        let over = |a, b| length_over(line, a, b);
+        // Across, along, beside, beyond the end, and at 45 degrees.
+        assert!((over([5.0, -3.0], [5.0, 3.0]) - 0.4).abs() < 1e-9);
+        assert!((over([2.0, 0.1], [12.0, 0.1]) - 8.0).abs() < 1e-9);
+        assert!(over([0.0, 0.3], [10.0, 0.3]) < 1e-9);
+        assert!(over([11.0, -1.0], [11.0, 1.0]) < 1e-9);
+        assert!((over([4.0, -1.0], [6.0, 1.0]) - 0.4 * 2.0_f64.sqrt()).abs() < 1e-9);
+        assert!(over([5.0, 0.0], [5.0, 0.0]) < 1e-9);
+    }
+
+    #[test]
+    fn travel_over_printed_top_surface_retracts() {
+        // Length of the way over the top lines `tops`, looked at every
+        // 0.02 mm.
+        let sampled = |way: &[Point], tops: &[(Point, Point)], width: f64| -> f64 {
+            let mut length = 0.0;
+            for pair in way.windows(2) {
+                let steps = (distance(pair[0], pair[1]) / 0.02).ceil().max(1.0) as usize;
+                let on = (0..steps)
+                    .filter(|&k| {
+                        let f = (k as f64 + 0.5) / steps as f64;
+                        let at = |i: usize| pair[0][i] + (pair[1][i] - pair[0][i]) * f;
+                        let point = [at(0), at(1)];
+                        tops.iter().any(|&(p, q)| {
+                            let d = [q[0] - p[0], q[1] - p[1]];
+                            let square = d[0] * d[0] + d[1] * d[1];
+                            let t = ((point[0] - p[0]) * d[0] + (point[1] - p[1]) * d[1]) / square;
+                            (0.0..=1.0).contains(&t)
+                                && distance(point, [p[0] + d[0] * t, p[1] + d[1] * t]) < width / 2.0
+                        })
+                    })
+                    .count();
+                length += on as f64 / steps as f64 * distance(pair[0], pair[1]);
+            }
+            length
+        };
+        for (pattern, avoid) in [
+            (SurfacePattern::Rectilinear, false),
+            (SurfacePattern::Rectilinear, true),
+            (SurfacePattern::Monotonic, false),
+        ] {
+            let settings = Settings {
+                skirt_loops: 0,
+                top_surface_pattern: pattern,
+                avoid_crossing_walls: avoid,
+                ..Settings::default()
+            };
+            let toolpaths = generate(&Mesh::cuboid(20.0, 20.0, 4.0), &settings).unwrap();
+            let paths = &toolpaths.layers.last().unwrap().paths;
+            let mut tops: Vec<(Point, Point)> = Vec::new();
+            let mut crossings = 0;
+            for (index, path) in paths.iter().enumerate() {
+                if index > 0 {
+                    let mut way = vec![*path_end(&paths[index - 1]).unwrap()];
+                    way.extend_from_slice(&path.travel);
+                    way.push(path.points[0]);
+                    if sampled(&way, &tops, settings.line_width) > settings.line_width + 0.05 {
+                        crossings += 1;
+                        assert!(!path.travel_inside, "{pattern:?}, {avoid}, path {index}");
+                    }
+                }
+                if path.kind == PathKind::TopSurface {
+                    tops.extend(path.points.windows(2).map(|w| (w[0], w[1])));
+                }
+            }
+            assert!(crossings > 0, "{pattern:?}, {avoid}");
+        }
     }
 
     #[test]
