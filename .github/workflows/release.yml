@@ -157,5 +157,8 @@ jobs:
           # A tag with a suffix (v0.1.0-test) is published as a pre-release.
           pre=()
           case "$GITHUB_REF_NAME" in *-*) pre=(--prerelease) ;; esac
+          # Goes above the generated notes (PRD R8). Keep it in step with the
+          # status line at the top of README.md.
+          notes="**Marlin and Klipper: not verified on hardware.** Only a Bambu Lab X1 Carbon has printed G-code of this program, with the profile \`bambu-x1c.toml\`. Output for every other printer, including all printer presets, has only been checked by tests. Do not print unattended."
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" --generate-notes "${pre[@]}" spaghetti-slicer-* SHA256SUMS
+            --title "$GITHUB_REF_NAME" --notes "$notes" --generate-notes "${pre[@]}" spaghetti-slicer-* SHA256SUMS

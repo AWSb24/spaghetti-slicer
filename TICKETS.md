@@ -249,7 +249,7 @@ Die beiden Spikes **T-003** und **T-004** zuerst erledigen: Beide können den Pl
 - [x] Flavor-Schnittstelle; Marlin und Klipper umgesetzt; relative und absolute Extrusion
 - [x] Kommentare zum Linientyp, Kopf mit Version und Einstellungen
 - [ ] Neuer Flavor erfordert keine Änderung an `slicer-fdm`
-- [ ] Im Release als „nicht an Hardware verifiziert" gekennzeichnet
+- [x] Im Release als „nicht an Hardware verifiziert" gekennzeichnet (fester Absatz über den erzeugten Notizen, `release.yml`; greift ab dem nächsten Release)
 
 **T-042 Bambu-Flavor**
 - [ ] Ausgabe in der in T-004 ermittelten Dateiform; Start-/Endsequenz aus T-004
