@@ -554,7 +554,7 @@ GcodeMap), GcodeError>` writes the same bytes as `write_gcode_mapped`, with
 only the layer being written in memory; finished layers wait in a temporary
 file until the header is written. `preview_gcode(...) -> Result<(Stats,
 GcodeMap), GcodeError>` gives statistics and the path map without the G-code
-text. **Remaining:** no browser memory benchmark yet (F8). In the browser,
+text. Browser memory is measured (F8, `docs/browser-benchmark.md`). **Remaining:** in the browser,
 `write_gcode_to` needs a temporary file; check that it works in the Worker or
 use `preview_gcode` there and write the export separately (part of U8).
 
@@ -577,7 +577,8 @@ keeps the text (`keep_text` is `true`), since it edits it. Saving plain G-code o
 (`job::write_gcode_stream`, `write_gcode_with_pictures_to`) without a complete
 text; in the browser (no files) and for `.gcode.3mf` the text is written
 again whole. **Open:** the G-code view's text is written whole, not per layer; the
-rewrite blocks the UI thread for a large model; no browser benchmark (F8) yet.
+rewrite blocks the UI thread for a large model. In the browser it is part of the
+freeze after a slice (F8, `docs/browser-benchmark.md`); its share was not measured.
 **Measured on the desktop (20 December 2026, release build, peak resident
 memory of the process, `job::tests::peak_memory_of_a_slice_with_and_without_text`,
 run by hand once per mode):** 3dbenchy (240 layers, text 2.5 MB) 103 MB with the
