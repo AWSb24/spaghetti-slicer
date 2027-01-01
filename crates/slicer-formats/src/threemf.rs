@@ -35,7 +35,7 @@
 //! reported as `model.paint_approximated`. Painting that cannot be read is
 //! reported as `model.paint_ignored`.
 
-use crate::paint_split;
+use crate::paint_split::{self, Codes};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::{Cursor, Read, Write};
@@ -330,8 +330,8 @@ pub(crate) struct Object {
     /// empty if none is painted.
     colours: Vec<u32>,
     /// The triangles painted only in part: index, kind of painting (see
-    /// [`Painting::split`]) and code.
-    partial: Vec<(usize, usize, String)>,
+    /// [`Painting::split`]), code and whose code it is.
+    partial: Vec<(usize, usize, String, Codes)>,
     /// The object's `pid` and `pindex`: the property of triangles that
     /// name none.
     pid: Option<u32>,
@@ -734,8 +734,8 @@ fn parse_part(name: &str, text: &str) -> Result<Part, ThreeMfError> {
                                 object.colours.resize(at, 0);
                                 object.colours.push(found.colour);
                             }
-                            if let Some((kind, code)) = found.split {
-                                object.partial.push((at, kind, code));
+                            if let Some((kind, code, codes)) = found.split {
+                                object.partial.push((at, kind, code, codes));
                             }
                             object.triangles.push(triangle);
                         }
@@ -768,8 +768,8 @@ struct Painting {
     /// states that are not all kept, else 0.
     approximated: usize,
     /// The code the triangle is split by and its kind: 0 seam, 1 support,
-    /// 2 colour.
-    split: Option<(usize, String)>,
+    /// 2 colour; and whose code it is.
+    split: Option<(usize, String, Codes)>,
 }
 
 /// The painting of a `<triangle>`: its `seam` and `support` attributes in
@@ -816,7 +816,12 @@ fn paint(
                 continue;
             }
         };
-        let Some((state, mixed)) = decode_painting(value) else {
+        let codes = if local.starts_with("paint_") {
+            Codes::Orca
+        } else {
+            Codes::Prusa
+        };
+        let Some((state, mixed)) = decode_painting(value, codes) else {
             *unread.entry(local.to_string()).or_default() += 1;
             continue;
         };
@@ -824,13 +829,13 @@ fn paint(
             // The triangle is split by one of its codes, the colour before
             // the support before the seam; the others count as a whole.
             match &found.split {
-                Some((other, _)) => {
+                Some((other, ..)) => {
                     found.approximated = 1;
                     if *other < kind {
-                        found.split = Some((kind, value.to_owned()));
+                        found.split = Some((kind, value.to_owned(), codes));
                     }
                 }
-                None => found.split = Some((kind, value.to_owned())),
+                None => found.split = Some((kind, value.to_owned(), codes)),
             }
         }
         match kind {
@@ -884,9 +889,9 @@ fn split_partly_painted(object: &mut Object) {
         })
         .collect();
     let mut midpoints = paint_split::Midpoints::new();
-    for (at, kind, code) in partial {
+    for (at, kind, code, codes) in partial {
         let corners = object.triangles[at];
-        let split = paint_split::split(&code, corners, &mut object.vertices, &mut midpoints);
+        let split = paint_split::split(&code, codes, corners, &mut object.vertices, &mut midpoints);
         for (i, (triangle, state)) in split.into_iter().flatten().enumerate() {
             let mut own = of[at];
             match kind {
@@ -927,17 +932,19 @@ fn split_partly_painted(object: &mut Object) {
 /// the lowest two bits are the number of split sides (0 for a triangle
 /// that is not split, which has one more than that many parts), for one
 /// that is not split the upper two bits are its state, where 3 means the
-/// state is 3 more than the next four bits.
+/// state is 3 more than the next four bits. In the codes of PrusaSlicer
+/// 14 in these four bits means the state is 17 more than the eight bits
+/// after them ([`paint_split::leaf_state`]).
 // Taken from PrusaSlicer (src/libslic3r/TriangleSelector.cpp,
 // TriangleSelector::deserialize, and src/libslic3r/Model.cpp,
 // FacetsAnnotation::set_triangle_from_string; AGPL-3.0), whose format Orca
 // Slicer and Bambu Studio keep. The commit read was not recorded; the format
 // is that of version 2.9.4, commit
-// 69c8e569410efe82259e706cd09a05ea82da9359.
+// 69c8e569410efe82259e706cd09a05ea82da9359, except for the long states.
 // ponytail: the parts of a split triangle count alike, while a triangle
 // split on one or two sides has parts of different sizes; the state that
 // covers most is then only nearly right.
-fn decode_painting(code: &str) -> Option<(u32, bool)> {
+fn decode_painting(code: &str, codes: Codes) -> Option<(u32, bool)> {
     let mut bits = Vec::with_capacity(code.len() * 4);
     for digit in code.chars().rev() {
         let digit = digit.to_digit(16)?;
@@ -963,10 +970,7 @@ fn decode_painting(code: &str) -> Option<(u32, bool)> {
             }
             open.push((sides + 1, share / f64::from(sides + 1)));
         } else {
-            let state = match node >> 2 {
-                3 => nibble()? + 3,
-                state => state,
-            };
+            let state = paint_split::leaf_state(node, codes, &mut nibble)?;
             *shares.entry(state).or_default() += share;
             loop {
                 match open.last_mut() {
@@ -3254,19 +3258,66 @@ mod tests {
 
     #[test]
     fn painting_codes_of_other_slicers_are_decoded() {
-        assert_eq!(decode_painting("4"), Some((1, false)));
-        assert_eq!(decode_painting("8"), Some((2, false)));
+        assert_eq!(decode_painting("4", Codes::Orca), Some((1, false)));
+        assert_eq!(decode_painting("8", Codes::Orca), Some((2, false)));
         // State 3 and up: 3 more than the next four bits.
-        assert_eq!(decode_painting("1C"), Some((4, false)));
+        assert_eq!(decode_painting("1C", Codes::Orca), Some((4, false)));
         // Split on all three sides into four: three parts enforce, one
         // blocks.
-        assert_eq!(decode_painting("84443"), Some((1, true)));
+        assert_eq!(decode_painting("84443", Codes::Orca), Some((1, true)));
         // The first quarter split again into three enforcing and one
         // blocking part, the other quarters block.
-        assert_eq!(decode_painting("888844433"), Some((2, true)));
+        assert_eq!(decode_painting("888844433", Codes::Orca), Some((2, true)));
         for broken in ["", "G", "3", "843"] {
-            assert_eq!(decode_painting(broken), None, "{broken}");
+            assert_eq!(decode_painting(broken, Codes::Orca), None, "{broken}");
         }
+    }
+
+    #[test]
+    fn long_painting_codes_of_prusaslicer_are_decoded() {
+        let prusa = |code| decode_painting(code, Codes::Prusa);
+        // The last state in six bits, then those in fourteen.
+        for (code, state) in [
+            ("DC", 16),
+            ("00EC", 17),
+            ("01EC", 18),
+            ("0FEC", 32),
+            ("10EC", 33),
+            ("EEEC", 255),
+        ] {
+            assert_eq!(prusa(code), Some((state, false)), "{code}");
+        }
+        // One of four parts, with parts after it still read rightly.
+        assert_eq!(prusa("401EC443"), Some((1, true)));
+        // Cut off, or above the states there are.
+        for broken in ["EC", "1EC", "EFEC", "FFEC"] {
+            assert_eq!(prusa(broken), None, "{broken}");
+        }
+        // In Orca Slicer and Bambu Studio the same four bits are state 17.
+        assert_eq!(decode_painting("EC", Codes::Orca), Some((17, false)));
+    }
+
+    #[test]
+    fn painting_with_many_filaments_follows_the_slicer_that_wrote_it() {
+        let body = tetrahedron_with([
+            "slic3rpe:mmu_segmentation=\"01EC\"",
+            "slic3rpe:mmu_segmentation=\"DC\"",
+            "paint_color=\"EC\"",
+            "slic3rpe:mmu_segmentation=\"401EC443\"",
+        ]);
+        let text = model(
+            "xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\"",
+            &format!(
+                "<resources><object id=\"1\">{body}</object></resources><build><item objectid=\"1\"/></build>"
+            ),
+        );
+        let (mesh, diagnostics) = parse(&[("3D/3dmodel.model", &text)]).unwrap();
+        assert!(diagnostics.is_empty(), "{:?}", diagnostics.codes());
+        // Extruders count from 0. The last triangle is split into four,
+        // its three neighbours in two each.
+        let count = |extruder| mesh.extruders.iter().filter(|&&e| e == extruder).count();
+        assert_eq!(mesh.triangles.len(), 10);
+        assert_eq!([count(17), count(15), count(16), count(0)], [3, 2, 2, 3]);
     }
 
     #[test]
