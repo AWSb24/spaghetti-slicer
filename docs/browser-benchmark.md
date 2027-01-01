@@ -16,8 +16,9 @@ and how much memory it takes, measured on 1 January 2027 with
 - Opening a file no longer freezes the page: the longest block is
   0.1 to 0.25 s (medians), before 0.8 s for a 41 MB STL and 2.8 s for an 11 MB
   project file, see
-  [Opening files](#opening-files-before-and-after). Around a slice of the 41 MB
-  model the page still freezes for more than a second.
+  [Opening files](#opening-files-before-and-after).
+- Nor does a finished slice: the longest block around it is below 0.1 s, before
+  1.1 s with the 41 MB model, see [After a slice](#after-a-slice-before-and-after).
 
 ## Opening files, before and after
 
@@ -52,11 +53,49 @@ are; the page only takes over the finished model. The page blocked for at most
 What the page still does itself is mostly preparing and uploading the vertices
 for the graphics card.
 
+## After a slice, before and after
+
+Medians of three runs, old and new build in turn, in software rendering:
+
+| File | Longest block before | After | Preview drawn before | After |
+|---|---|---|---|---|
+| 3DBenchy | 0.31 s | 0.05 s | 1.3 s | 2.0 s |
+| 3DBenchy, 17 parts | 0.37 s | 0.06 s | 1.6 s | 2.3 s |
+| Tiny Penguin Keychain | 1.10 s | 0.07 s | 2.8 s | 3.6 s |
+
+*Preview drawn* counts from the last frame with the model until the renderer has
+finished the first frame with the preview. `tools/web-benchmark.mjs` does not
+print it; it was taken with a changed copy of the script.
+
+- While a slice runs, the page draws the model again for the progress bar, and
+  frames wait for the renderer. Sending the preview to it made the page wait for
+  all of them. The page now asks in every frame whether the renderer has caught
+  up (a WebGL fence), then sends the preview in parts of at most 10 MB and shows
+  it when it is complete.
+- This costs 0.7 to 0.8 s until the preview is there. The page can be used
+  meanwhile; the bed is shown empty.
+- Hiding a line type or choosing other colours sends the preview again. With the
+  41 MB model that blocked the page for 0.24 to 1.25 s, now for less than
+  0.05 s (three runs). The old preview stays until the new one is complete.
+- The G-code text for the open G-code view was written by the page, 0.2 s with
+  the 41 MB model. The worker now writes it with the slice. It is still written
+  by the page when it is first needed later, such as when the view is opened
+  after the slice.
+- The preview takes 160 instead of 320 bytes per line segment on the graphics
+  card, and the page's WebAssembly memory after the slice is 57, 70 and 141 MB
+  instead of 99, 110 and 154 MB.
+- Turning the preview is as fast as before within the spread (3.3 and 3.5 frames
+  per second with the 41 MB model, one run each).
+- With a graphics card the wait was probably much shorter, and so is the gain;
+  neither is measured.
+- Exporting a `.gcode.3mf` of the 41 MB model still blocks the page for 0.9 s,
+  between frames (one run each, old and new alike).
+
 ## Results
 
 Measured before files were read in a worker (build of pull request #49). The
-rows under *Opening* and *Turning the model* and the memory of the page and the
-process are out of date, see above.
+rows under *Opening* and *Turning the model*, the longest frame under *Slicing*
+and the memory of the page and the process are out of date, see above.
 
 | | 3DBenchy | 3DBenchy, 17 parts | Tiny Penguin Keychain |
 |---|---|---|---|
@@ -110,10 +149,10 @@ What the numbers do not say:
   calls, not the time the graphics card needs.
 - *Longest frame* leaves out work between frames, such as unpacking the slice
   result. The script now also prints the longest task of the page, which
-  counts such work. For the 41 MB model both are the same around the slice:
-  1.1 to 2.0 s in six runs, no clear change between the old and new build.
+  counts such work.
 - *Exporting* is that short because the G-code view was open: the text had
-  already been written, as part of the freeze after the slice.
+  already been written. It also leaves out the packing of the file, see
+  [After a slice](#after-a-slice-before-and-after).
 - WebAssembly memory never shrinks, so after the first large model the page
   keeps its size. Opening many models one after another was not measured.
 - Only Chrome was measured, no Firefox or Safari and no phone or tablet.

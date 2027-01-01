@@ -1104,7 +1104,9 @@ impl App {
             objects: self.plate.meshes(),
             settings,
             own,
-            keep_text: false,
+            // The open G-code view shows the text with the preview. Plates
+            // sliced one after the other are not all looked at.
+            keep_text: self.gcode_open && self.queue.is_empty(),
         };
         let request = self.calibrated(request);
         self.job_request = Some(request.clone());
@@ -1192,6 +1194,7 @@ impl App {
                     });
                     self.layer = self.top_layer();
                     self.tab = Tab::Preview;
+                    self.view3d.clear_toolpaths();
                     self.upload_paths();
                 }
                 self.slice_next(ctx);
@@ -1220,7 +1223,7 @@ impl App {
     /// Writes the G-code text of the shown slice again if it is a preview
     /// without one, and indexes it for the G-code view. Done in the calling
     /// thread, once per slice, when the view, a save or the device page
-    /// first needs the text.
+    /// first needs the text. A slice made while the view is open brings it.
     fn ensure_gcode_text(&mut self) {
         let Some(sliced) = &mut self.sliced else {
             return;
@@ -3657,6 +3660,7 @@ impl App {
         self.layer = self.top_layer();
         self.moves = None;
         self.view3d.forget_models();
+        self.view3d.clear_toolpaths();
         self.upload_paths();
     }
 
@@ -5087,6 +5091,42 @@ mod tests {
         assert!(layers > 1);
         assert_eq!(app.layer, layers - 1);
         assert_eq!(app.top_layer(), layers - 1);
+    }
+
+    #[test]
+    fn a_slice_brings_the_text_only_for_the_open_gcode_view() {
+        let mut app = App::new(&[], None);
+        let model = Model::from_mesh("cube", Mesh::cuboid(10.0, 10.0, 2.0)).unwrap();
+        app.plate.add(model, &app.base);
+        let ctx = egui::Context::default();
+        let mut slice = |open: bool| {
+            app.gcode_open = open;
+            app.sliced = None;
+            app.start_slice(&ctx);
+            let started = std::time::Instant::now();
+            while app.sliced.is_none() && started.elapsed().as_secs() < 120 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                app.poll_job(&ctx);
+            }
+            let brought = app.sliced.as_ref().unwrap().result.output.gcode.clone();
+            let lines = app.sliced.as_ref().unwrap().gcode.len();
+            app.ensure_gcode_text();
+            let sliced = app.sliced.as_ref().unwrap();
+            (brought, lines, sliced.result.output.gcode.clone())
+        };
+        let (brought, lines, text) = slice(true);
+        assert_eq!(brought, text);
+        assert_eq!(lines, text.lines().count());
+        // With the view closed the text is written when it is needed, and
+        // is the same.
+        let (brought, _, later) = slice(false);
+        assert!(brought.is_empty());
+        assert_eq!(later, text);
+        // Nor does a plate with others to slice after it bring it.
+        app.gcode_open = true;
+        app.queue = vec![0];
+        app.start_slice(&ctx);
+        assert!(!app.job_request.as_ref().unwrap().keep_text);
     }
 
     #[test]

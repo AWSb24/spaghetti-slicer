@@ -576,10 +576,13 @@ view is opened, a file is saved or the Device page is shown. A calibration slice
 keeps the text (`keep_text` is `true`), since it edits it. Saving plain G-code on the desktop streams into the file
 (`job::write_gcode_stream`, `write_gcode_with_pictures_to`) without a complete
 text; in the browser (no files) and for `.gcode.3mf` the text is written
-again whole. **Open:** the G-code view's text is written whole, not per layer; the
-rewrite blocks the UI thread for a large model. In the browser it is part of the
-freeze after a slice (F8, `docs/browser-benchmark.md`): 0.3 s of 2.0 s with the
-41 MB model (one profiled run).
+again whole. **Text with the slice while the view is open (1 January 2027).** The G-code
+view is open by default and wrote the text in the page right after the slice,
+0.2 s with the 41 MB model. A slice started while the view is open, and not
+followed by other plates, now has `keep_text` `true`, so the thread or worker
+that slices writes it. **Open:** the text is written whole, not per layer, and
+still by the UI thread when it is first needed later: the view opened after the
+slice, another plate after "slice all", the Device page, or a save without it.
 **Measured on the desktop (20 December 2026, release build, peak resident
 memory of the process, `job::tests::peak_memory_of_a_slice_with_and_without_text`,
 run by hand once per mode):** 3dbenchy (240 layers, text 2.5 MB) 103 MB with the
